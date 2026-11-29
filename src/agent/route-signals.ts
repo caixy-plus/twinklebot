@@ -350,6 +350,8 @@ export function decideEscalation(
 
   // 1. Hard rescue: 2+ consecutive hard errors or soft failures (bypasses deepCap, still budget-bound)
   if (rt.consecutiveErrors >= 2 || rt.softFailures >= 2) {
+    const hotBump = maybeHotCacheSameModelBump();
+    if (hotBump) return hotBump;
     if (rescueAllowed) {
       return { tier: "deep", reason: "连续失败 · Carbon 救援", thinkingLevel: "high" };
     }

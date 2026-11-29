@@ -775,3 +775,85 @@ test("Phase 6 P2-1: formatTierPath renders real model names and decideEscalation
   assert.equal(esc!.promoteBase, undefined);
   assert.match(esc!.reason, /热缓存保护/);
 });
+
+test("Hard rescue checks hotCacheContext same-model bump before escalating to deep", () => {
+  const makeHardRescueRt = (mode: "errors" | "soft") => {
+    const rt = createRouteRuntime();
+    if (mode === "errors") {
+      rt.consecutiveErrors = 2;
+    } else {
+      rt.softFailures = 2;
+    }
+    return rt;
+  };
+
+  // Hot cache + standard/medium -> bump thinking on standard without switching model family
+  const stdMedium = decideEscalation(makeHardRescueRt("errors"), {
+    baseTier: "standard",
+    hotCacheContext: true,
+    currentThinkingLevel: "medium",
+  });
+  assert.ok(stdMedium);
+  assert.equal(stdMedium!.tier, "standard");
+  assert.equal(stdMedium!.thinkingLevel, "high");
+  assert.match(stdMedium!.reason, /热缓存保护/);
+
+  // Soft failures (>= 2) also trigger hot-cache same-model bump first
+  const softHot = decideEscalation(makeHardRescueRt("soft"), {
+    baseTier: "standard",
+    hotCacheContext: true,
+    currentThinkingLevel: "low",
+  });
+  assert.ok(softHot);
+  assert.equal(softHot!.tier, "standard");
+  assert.equal(softHot!.thinkingLevel, "high");
+
+  // Boundary 1: baseTier=standard already at high or xhigh falls through to deep rescue
+  const stdHigh = decideEscalation(makeHardRescueRt("errors"), {
+    baseTier: "standard",
+    hotCacheContext: true,
+    currentThinkingLevel: "high",
+  });
+  assert.equal(stdHigh?.tier, "deep");
+  const stdXhigh = decideEscalation(makeHardRescueRt("errors"), {
+    baseTier: "standard",
+    hotCacheContext: true,
+    currentThinkingLevel: "xhigh",
+  });
+  assert.equal(stdXhigh?.tier, "deep");
+
+  // Boundary 2: baseTier=fast + sameFastStandard=true escalates fast high -> xhigh on same model before deep
+  const fastMedium = decideEscalation(makeHardRescueRt("errors"), {
+    baseTier: "fast",
+    sameFastStandard: true,
+    hotCacheContext: true,
+    currentThinkingLevel: "medium",
+  });
+  assert.equal(fastMedium?.tier, "fast");
+  assert.equal(fastMedium?.thinkingLevel, "high");
+
+  const fastHigh = decideEscalation(makeHardRescueRt("errors"), {
+    baseTier: "fast",
+    sameFastStandard: true,
+    hotCacheContext: true,
+    currentThinkingLevel: "high",
+  });
+  assert.equal(fastHigh?.tier, "fast");
+  assert.equal(fastHigh?.thinkingLevel, "xhigh");
+
+  const fastXhigh = decideEscalation(makeHardRescueRt("errors"), {
+    baseTier: "fast",
+    sameFastStandard: true,
+    hotCacheContext: true,
+    currentThinkingLevel: "xhigh",
+  });
+  assert.equal(fastXhigh?.tier, "deep");
+
+  // Cold cache + consecutiveErrors >= 2 still jumps straight to deep rescue
+  const cold = decideEscalation(makeHardRescueRt("errors"), {
+    baseTier: "standard",
+    hotCacheContext: false,
+    currentThinkingLevel: "medium",
+  });
+  assert.equal(cold?.tier, "deep");
+});
