@@ -581,3 +581,79 @@ export function tokenizeInlineMarkdown(input = "", depth = 0) {
   flushText();
   return tokens;
 }
+
+export interface AttachmentDisplayItem {
+  type?: string;
+  name?: string;
+  path?: string;
+  url?: string;
+  mimeType?: string;
+  isMedia?: boolean;
+}
+
+export function summarizeAttachmentsForSnippet(
+  attachments?: AttachmentDisplayItem[],
+  locale: "zh-CN" | "en" = "zh-CN"
+): string {
+  if (!Array.isArray(attachments) || attachments.length === 0) return "";
+  const isEn = locale === "en";
+  return attachments
+    .map((att) => {
+      const name = String(
+        att?.name || (att?.path ? att.path.split(/[\\/]/).pop() : "") || "attachment"
+      ).trim();
+      const isMedia =
+        Boolean(att?.isMedia) ||
+        att?.type === "image" ||
+        String(att?.mimeType || "").toLowerCase().startsWith("image/");
+      return isMedia
+        ? `[${isEn ? "Image" : "图片"}: ${name}]`
+        : `[${isEn ? "File" : "文件"}: ${name}]`;
+    })
+    .join(" ")
+    .trim();
+}
+
+/**
+ * Prepends structured attachment blocks (`![name](url)` / `[文件附件: ...]`) to
+ * user message text when `evt.attachments` was recorded without inline markdown
+ * (e.g. inbound Telegram / Feishu photos), while skipping attachments already embedded.
+ */
+export function formatUserMessageWithAttachments(
+  rawText: string,
+  attachments?: AttachmentDisplayItem[]
+): string {
+  const baseText = String(rawText || "");
+  if (!Array.isArray(attachments) || attachments.length === 0) return baseText;
+
+  const missingLines: string[] = [];
+  for (const att of attachments) {
+    if (!att || typeof att !== "object") continue;
+    const rawUrl = String(att.url || "").trim();
+    const rawPath = String(att.path || "").trim();
+    const resolvedUrl =
+      rawUrl || (rawPath ? `/api/workspace/file?path=${encodeURIComponent(rawPath)}` : "");
+    const safeName =
+      String(att.name || (rawPath ? rawPath.split(/[\\/]/).pop() : "") || "image")
+        .replace(/[\]\r\n]/g, "_")
+        .trim() || "image";
+    const alreadyEmbedded =
+      (resolvedUrl && baseText.includes(resolvedUrl)) ||
+      (rawUrl && baseText.includes(rawUrl)) ||
+      (rawPath && baseText.includes(rawPath));
+    if (alreadyEmbedded) continue;
+
+    const isMedia =
+      Boolean(att.isMedia) ||
+      att.type === "image" ||
+      String(att.mimeType || "").toLowerCase().startsWith("image/");
+    if (isMedia && resolvedUrl) {
+      const safeUrl = resolvedUrl.replace(/\)/g, "%29");
+      missingLines.push(`![${safeName}](${safeUrl})`);
+    } else if (rawPath) {
+      missingLines.push(`[文件附件: ${safeName} · 路径: ${rawPath}]`);
+    }
+  }
+  if (missingLines.length === 0) return baseText;
+  return [missingLines.join("\n"), baseText.trim()].filter(Boolean).join("\n");
+}

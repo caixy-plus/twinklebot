@@ -42,6 +42,18 @@ export function createInitialNetworkHealth(): NetworkHealthState {
   };
 }
 
+export interface MessageAttachmentItem {
+  type?: string;
+  name?: string;
+  path?: string;
+  url?: string;
+  mimeType?: string;
+  size?: number;
+  isMedia?: boolean;
+  width?: number;
+  height?: number;
+}
+
 export type StreamItem =
   | { kind: "unread_divider"; id: string }
   | { kind: "date_divider"; id: string; label: string }
@@ -57,6 +69,7 @@ export type StreamItem =
       botAvatar?: any;
       replyTo?: { seq?: number | null; author?: string; botId?: string | null; snippet?: string } | null;
       quotes?: string[];
+      attachments?: MessageAttachmentItem[];
       clientSource?: { deviceKind: "mobile" | "desktop"; platform?: string } | null;
       channelMeta?: {
         channel: "feishu-bot" | "telegram-bot";
@@ -1110,6 +1123,10 @@ export function reduceSessionEvent(
           isUser: true,
           replyTo: evt.replyTo || null,
           quotes: Array.isArray(evt.quotes) ? evt.quotes : undefined,
+          attachments:
+            Array.isArray(evt.attachments) && evt.attachments.length > 0
+              ? evt.attachments
+              : undefined,
           clientSource:
             evt.clientSource &&
             typeof evt.clientSource === "object" &&

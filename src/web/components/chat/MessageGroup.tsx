@@ -1,6 +1,10 @@
 import { useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { resolveBotAvatar } from "../../avatars.js";
 import { isMobileViewport } from "../../mobile-ui.js";
+import {
+  formatUserMessageWithAttachments,
+  summarizeAttachmentsForSnippet,
+} from "../../markdown-utils.js";
 import { splitIntoMessageChunksWithMarkup } from "../../preview-utils.js";
 import {
   selectSession,
@@ -72,8 +76,11 @@ export function MessageGroup({
         ? activeSession.title
         : "Twinkle");
 
+  const displayText = isUser
+    ? formatUserMessageWithAttachments(item.text, item.attachments)
+    : String(item.text || "");
   const chunks = isUser
-    ? [String(item.text || "")]
+    ? [displayText]
     : splitIntoMessageChunksWithMarkup(item.text);
   const exactClock = formatClockTime(item.at, locale);
 
@@ -179,7 +186,12 @@ export function MessageGroup({
               seq: item.seq ?? null,
               author: authorName || t("chat.messageFallback"),
               botId: isUser ? null : item.botId || activeSessionId,
-              snippet: String(item.text || "").replace(/\s+/g, " ").slice(0, 64),
+              snippet: (
+                String(item.text || "").trim() ||
+                summarizeAttachmentsForSnippet(item.attachments, locale)
+              )
+                .replace(/\s+/g, " ")
+                .slice(0, 64),
             },
             replyQuote: null,
           });
@@ -196,7 +208,7 @@ export function MessageGroup({
         onClick={async () => {
           setState({ mobileActionsOpenSeq: null });
           try {
-            await navigator.clipboard.writeText(String(item.text || ""));
+            await navigator.clipboard.writeText(String(item.text || displayText || ""));
           } catch {}
           showToast(t("chat.copiedToast"));
         }}

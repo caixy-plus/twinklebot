@@ -681,3 +681,75 @@ test("Cross-client error dismissal: replay filtering, live WS removal, and optim
     globalThis.fetch = origFetch;
   }
 });
+
+test("reduceSessionEvent & MessageGroup render channel inbound user image attachments without duplicating web uploads", () => {
+  const imgPath = "/tmp/tb/workspaces/bots/admin/uploads/1795939512_photo.jpg";
+  const imgUrl = `/api/workspace/file?path=${encodeURIComponent(imgPath)}`;
+  const att = {
+    type: "image",
+    name: "photo.jpg",
+    path: imgPath,
+    url: imgUrl,
+    mimeType: "image/jpeg",
+    size: 12345,
+    isMedia: true,
+    width: 1280,
+    height: 960,
+  };
+
+  // 1. Live & replay reduceSessionEvent preserve attachments on pure-image user event
+  let state = ssr.createInitialState();
+  state = ssr.reduceSessionEvent(state, {
+    type: "user",
+    seq: 201,
+    text: "",
+    attachments: [att],
+    channelMeta: { channel: "telegram-bot", chatId: "chat_1" },
+  }).next;
+  assert.equal(state.streamItems.length, 1);
+  assert.deepEqual(state.streamItems[0].attachments, [att]);
+
+  const replayed = ssr.reduceSessionEvent(
+    ssr.createInitialState(),
+    {
+      type: "user",
+      seq: 201,
+      text: "",
+      attachments: [att],
+    },
+    { replay: true }
+  ).next;
+  assert.deepEqual(replayed.streamItems[0].attachments, [att]);
+
+  // 2. Pure-image channel user message renders <img> inside .msg-media-grid (never empty black bubble)
+  const pureImgHtml = ssr.renderStreamItemToStaticMarkup(state.streamItems[0]);
+  assert.ok(pureImgHtml.includes('class="msg-media-grid"'));
+  assert.ok(pureImgHtml.includes(`src="${imgUrl}"`));
+  assert.ok(pureImgHtml.includes('alt="photo.jpg"'));
+
+  // 3. Channel image + caption renders both image and caption text
+  const capHtml = ssr.renderStreamItemToStaticMarkup({
+    kind: "message",
+    id: "m-tg-cap",
+    seq: 202,
+    text: "帮我看看这张图",
+    isUser: true,
+    attachments: [att],
+  });
+  assert.ok(capHtml.includes('class="msg-media-grid"'));
+  assert.ok(capHtml.includes(`src="${imgUrl}"`));
+  assert.ok(capHtml.includes("帮我看看这张图"));
+
+  // 4. Web UI message that already embeds [图片附件: ...](url) in text does NOT render a duplicate <img>
+  const webHtml = ssr.renderStreamItemToStaticMarkup({
+    kind: "message",
+    id: "m-web-att",
+    seq: 203,
+    text: `[图片附件: photo.jpg](${imgUrl})\n(工作区路径: ${imgPath})\n请分析`,
+    isUser: true,
+    attachments: [att],
+  });
+  const imgMatches = webHtml.match(/<img\b/g) || [];
+  assert.equal(imgMatches.length, 1);
+  assert.ok(webHtml.includes("请分析"));
+});
