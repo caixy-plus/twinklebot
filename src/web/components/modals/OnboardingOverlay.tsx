@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   applyLanguagePreference,
   refreshSettingsFromServer,
@@ -6,6 +6,7 @@ import {
 } from "../../services/actions.js";
 import { apiJson } from "../../services/api-client.js";
 import { useI18n } from "../../services/i18n.js";
+import { hasConnectedNodeCapability } from "../../services/ota-updater.js";
 import { getProviderPresetUi } from "../../state/constants.js";
 import { parseModelsCsv } from "../../state/helpers.js";
 import { useStore } from "../../state/store.js";
@@ -22,9 +23,19 @@ export function OnboardingOverlay() {
   const required = useStore((s) => Boolean(s.settings?.onboardingRequired));
   const gcpVertexActive = useStore((s) => Boolean(s.settings?.gcpVertexActive));
   const blockedVertexReason = useStore((s) => String(s.settings?.blockedVertexReason || ""));
+  const diagnostics = useStore((s) => s.diagnostics);
+  const supportsOpenAiChatGptOAuth = hasConnectedNodeCapability("openai-chatgpt-oauth-v1", {
+    diagnostics,
+  });
   const { language: currentLanguage, locale, t } = useI18n();
 
   const [type, setType] = useState("gemini");
+  const [openAiAuthMode, setOpenAiAuthMode] = useState<"api-key" | "chatgpt-oauth">("api-key");
+  const [oauthConnected, setOauthConnected] = useState(false);
+  const [oauthEmail, setOauthEmail] = useState("");
+  const [oauthBusy, setOauthBusy] = useState(false);
+  const [oauthWaiting, setOauthWaiting] = useState(false);
+  const [oauthAuthorizeUrl, setOauthAuthorizeUrl] = useState("");
   const [name, setName] = useState("Google Gemini");
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
@@ -34,12 +45,32 @@ export function OnboardingOverlay() {
   const [fastModel, setFastModel] = useState("gemini-4-hydrogen");
   const [mediumModel, setMediumModel] = useState("gemini-4-argon");
   const [advancedModel, setAdvancedModel] = useState("gemini-4-carbon");
+  const [refreshingModels, setRefreshingModels] = useState(false);
   const [testing, setTesting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; kind: "info" | "ok" | "error" }>({
     text: "",
     kind: "info",
   });
+  const oauthPollRef = useRef<number | null>(null);
+
+  const stopOAuthPolling = () => {
+    if (oauthPollRef.current !== null) {
+      window.clearInterval(oauthPollRef.current);
+      oauthPollRef.current = null;
+    }
+    setOauthWaiting(false);
+    setOauthAuthorizeUrl("");
+  };
+
+  useEffect(() => {
+    return () => {
+      if (oauthPollRef.current !== null) {
+        window.clearInterval(oauthPollRef.current);
+        oauthPollRef.current = null;
+      }
+    };
+  }, []);
 
   const parsedModels = parseModelsCsv(modelsInput);
 
@@ -61,13 +92,81 @@ export function OnboardingOverlay() {
     );
   }, [modelsInput]);
 
+  const isOpenAiOAuthMode =
+    type === "openai" && openAiAuthMode === "chatgpt-oauth" && supportsOpenAiChatGptOAuth;
+  const onboardingOAuthPid = "openai-chatgpt";
+
   const handleTypeChange = (nextType: string) => {
     const preset = getProviderPresetUi(nextType, locale);
     setType(nextType);
+    if (nextType !== "openai") {
+      setOpenAiAuthMode("api-key");
+      stopOAuthPolling();
+    }
     setName(preset.name);
     setBaseUrl(preset.baseUrl);
     setModelsInput(preset.models);
     setFeedback({ text: "", kind: "info" });
+  };
+
+  const handleOAuthLogin = async () => {
+    stopOAuthPolling();
+    setOauthBusy(true);
+    setFeedback({ text: "", kind: "info" });
+    try {
+      const started = await apiJson("/api/providers/openai-oauth/start", {
+        method: "POST",
+        body: JSON.stringify({
+          providerId: onboardingOAuthPid,
+          name: name.trim() || undefined,
+        }),
+      });
+      const authUrl = String(started.authorizeUrl || "");
+      setOauthAuthorizeUrl(authUrl);
+      if (authUrl) {
+        window.open(authUrl, "_blank", "noopener");
+      }
+      setOauthWaiting(true);
+      const startedAt = Date.now();
+      const pollState = String(started.state || "");
+      oauthPollRef.current = window.setInterval(async () => {
+        if (Date.now() - startedAt > 180_000) {
+          stopOAuthPolling();
+          return;
+        }
+        try {
+          const st = await apiJson(
+            `/api/providers/openai-oauth/status?providerId=${encodeURIComponent(onboardingOAuthPid)}&state=${encodeURIComponent(pollState)}`
+          );
+          if (st?.flow?.status === "connected" || (st?.oauth?.connected && !st?.flow)) {
+            stopOAuthPolling();
+            setOauthConnected(true);
+            setOauthEmail(String(st?.oauth?.email || ""));
+            if (Array.isArray(st?.flow?.models) && st.flow.models.length > 0) {
+              setModelsInput(st.flow.models.join(", "));
+            }
+            setFeedback({
+              text: st?.oauth?.email
+                ? t("onboarding.openaiOAuthConnected", { email: st.oauth.email })
+                : t("onboarding.openaiOAuthConnectedAnon"),
+              kind: "ok",
+            });
+          } else if (st?.flow?.status === "error") {
+            stopOAuthPolling();
+            setFeedback({
+              text: t("settings.provOAuthFailedToast", { error: st.flow.error || "OAuth failed" }),
+              kind: "error",
+            });
+          }
+        } catch {
+          // ignore transient poll errors
+        }
+      }, 1500);
+    } catch (err: any) {
+      setFeedback({ text: `❌ ${err.message}`, kind: "error" });
+    } finally {
+      setOauthBusy(false);
+    }
   };
 
   const handleTest = async () => {
@@ -77,8 +176,10 @@ export function OnboardingOverlay() {
       const res = await apiJson("/api/providers/test", {
         method: "POST",
         body: JSON.stringify({
+          id: isOpenAiOAuthMode ? onboardingOAuthPid : undefined,
           type,
-          apiKey: apiKey.trim(),
+          ...(type === "openai" ? { authMode: openAiAuthMode } : {}),
+          apiKey: isOpenAiOAuthMode ? "" : apiKey.trim(),
           baseUrl: baseUrl.trim(),
           models: parsedModels,
           model: parsedModels[0],
@@ -105,7 +206,11 @@ export function OnboardingOverlay() {
   };
 
   const handleSubmit = async () => {
-    const pid = `${type}-primary`;
+    if (isOpenAiOAuthMode && !oauthConnected) {
+      setFeedback({ text: t("onboarding.openaiOAuthMissingNotice"), kind: "error" });
+      return;
+    }
+    const pid = isOpenAiOAuthMode ? onboardingOAuthPid : `${type}-primary`;
     const resolvedName = name.trim() || getProviderPresetUi(type, locale).name || type;
     setSubmitting(true);
     try {
@@ -115,8 +220,9 @@ export function OnboardingOverlay() {
           provider: {
             id: pid,
             type,
+            ...(type === "openai" ? { authMode: openAiAuthMode } : {}),
             name: resolvedName,
-            apiKey: apiKey.trim(),
+            apiKey: isOpenAiOAuthMode ? "" : apiKey.trim(),
             baseUrl: baseUrl.trim(),
             models: parsedModels,
           },
@@ -127,6 +233,7 @@ export function OnboardingOverlay() {
           },
         }),
       });
+      stopOAuthPolling();
       await refreshSettingsFromServer();
       showToast(t("onboarding.completedToast"));
     } catch (err: any) {
@@ -224,7 +331,10 @@ export function OnboardingOverlay() {
         )}
 
         <div className="onboarding-grid">
-          <label className="onboarding-field">
+          <label
+            className="onboarding-field"
+            style={isOpenAiOAuthMode ? { gridColumn: "1 / -1" } : undefined}
+          >
             <span>{t("onboarding.providerName")}</span>
             <input
               id="onboarding-provider-name"
@@ -235,40 +345,190 @@ export function OnboardingOverlay() {
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <label className="onboarding-field" id="onboarding-base-url-wrap">
-            <span>
-              {t("onboarding.baseUrl")} (
-              {type === "openai-compatible" ? t("onboarding.required") : t("common.optional")})
-            </span>
-            <input
-              id="onboarding-base-url"
-              type="url"
-              className="inline-text-input"
-              placeholder="https://api.openai.com/v1"
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-            />
-          </label>
+          {!isOpenAiOAuthMode && (
+            <label className="onboarding-field" id="onboarding-base-url-wrap">
+              <span>
+                {t("onboarding.baseUrl")} (
+                {type === "openai-compatible" ? t("onboarding.required") : t("common.optional")})
+              </span>
+              <input
+                id="onboarding-base-url"
+                type="url"
+                className="inline-text-input"
+                placeholder="https://api.openai.com/v1"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+              />
+            </label>
+          )}
         </div>
 
-        <label className="onboarding-field">
-          <span>
-            {t("onboarding.apiKey")}
-            {type === "gemini" && gcpVertexActive ? t("onboarding.apiKeyVertexOptional") : ""}
-          </span>
-          <input
-            id="onboarding-api-key"
-            type="password"
-            className="inline-text-input"
-            placeholder={t("onboarding.apiKeyPlaceholder")}
-            autoComplete="off"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-          />
-        </label>
+        {type === "openai" && supportsOpenAiChatGptOAuth && (
+          <div className="onboarding-field">
+            <span>{t("onboarding.openaiAuthMode")}</span>
+            <div className="provider-preset-pills is-two-cols" role="radiogroup" aria-label={t("onboarding.openaiAuthMode")}>
+              {(["api-key", "chatgpt-oauth"] as const).map((modeVal) => {
+                const active = openAiAuthMode === modeVal;
+                return (
+                  <button
+                    key={modeVal}
+                    type="button"
+                    role="radio"
+                    aria-checked={active ? "true" : "false"}
+                    className={`provider-preset-pill${active ? " is-active" : ""}`}
+                    data-onboarding-openai-auth-mode={modeVal}
+                    onClick={() => {
+                      setOpenAiAuthMode(modeVal);
+                      if (modeVal === "chatgpt-oauth") {
+                        setName("OpenAI (ChatGPT)");
+                        setBaseUrl("https://api.openai.com/v1");
+                        setModelsInput("gpt-6-luna, gpt-6.1-terra, gpt-6.2-sol, gpt-6.2-astra");
+                      } else {
+                        stopOAuthPolling();
+                        const preset = getProviderPresetUi("openai", locale);
+                        setName(preset.name);
+                        setModelsInput(preset.models);
+                      }
+                      setFeedback({ text: "", kind: "info" });
+                    }}
+                  >
+                    {modeVal === "chatgpt-oauth"
+                      ? t("onboarding.openaiAuthOAuth")
+                      : t("onboarding.openaiAuthApiKey")}
+                  </button>
+                );
+              })}
+            </div>
+            {isOpenAiOAuthMode && (
+              <div
+                id="onboarding-openai-oauth-panel"
+                className={`oauth-auth-card${oauthConnected ? " is-connected" : ""}`}
+              >
+                <div className="oauth-auth-card-desc">
+                  {oauthConnected
+                    ? oauthEmail
+                      ? t("onboarding.openaiOAuthConnected", { email: oauthEmail })
+                      : t("onboarding.openaiOAuthConnectedAnon")
+                    : t("onboarding.openaiOAuthHint")}
+                </div>
+                <div className="oauth-auth-card-actions">
+                  <button
+                    id="onboarding-openai-oauth-login-btn"
+                    type="button"
+                    className="settings-blue-pill"
+                    disabled={oauthBusy}
+                    onClick={handleOAuthLogin}
+                  >
+                    {oauthConnected
+                      ? t("onboarding.openaiOAuthReauthBtn")
+                      : t("onboarding.openaiOAuthLoginBtn")}
+                  </button>
+                </div>
+                {oauthWaiting && (
+                  <div id="onboarding-openai-oauth-waiting-bar" className="oauth-auth-waiting-bar">
+                    <span>{t("onboarding.openaiOAuthWaiting")}</span>
+                    <div className="oauth-auth-waiting-actions">
+                      {oauthAuthorizeUrl && (
+                        <button
+                          id="onboarding-openai-oauth-reopen-btn"
+                          type="button"
+                          className="skill-pill-btn"
+                          onClick={() => window.open(oauthAuthorizeUrl, "_blank", "noopener")}
+                        >
+                          {t("settings.provOAuthReopenBtn")}
+                        </button>
+                      )}
+                      <button
+                        id="onboarding-openai-oauth-cancel-wait-btn"
+                        type="button"
+                        className="skill-pill-btn"
+                        onClick={() => {
+                          stopOAuthPolling();
+                          setFeedback({ text: "", kind: "info" });
+                        }}
+                      >
+                        {t("settings.provOAuthCancelWaitBtn")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
-        <label className="onboarding-field">
-          <span>{t("onboarding.modelsLabel")}</span>
+        {!isOpenAiOAuthMode && (
+          <label className="onboarding-field">
+            <span>
+              {t("onboarding.apiKey")}
+              {type === "gemini" && gcpVertexActive ? t("onboarding.apiKeyVertexOptional") : ""}
+            </span>
+            <input
+              id="onboarding-api-key"
+              type="password"
+              className="inline-text-input"
+              placeholder={t("onboarding.apiKeyPlaceholder")}
+              autoComplete="off"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+            />
+          </label>
+        )}
+
+        <div className="onboarding-field">
+          <div className="mail-label-row">
+            <span>{t("onboarding.modelsLabel")}</span>
+            {!isOpenAiOAuthMode && (
+              <button
+                id="onboarding-refresh-models-btn"
+                type="button"
+                className="mail-secret-toggle"
+                disabled={refreshingModels || testing || submitting}
+                onClick={async () => {
+                  setRefreshingModels(true);
+                  try {
+                    const res = await apiJson("/api/providers/models", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        type,
+                        ...(type === "openai" ? { authMode: openAiAuthMode } : {}),
+                        apiKey: apiKey.trim(),
+                        baseUrl: baseUrl.trim(),
+                        save: false,
+                      }),
+                    });
+                    if (!res.ok || !Array.isArray(res.models) || res.models.length === 0) {
+                      setFeedback({
+                        text: t("settings.provModelsRefreshFailedToast", {
+                          error: res.error || t("onboarding.testErrorDefault"),
+                        }),
+                        kind: "error",
+                      });
+                      return;
+                    }
+                    setModelsInput(res.models.join(", "));
+                    setFeedback({
+                      text: t("settings.provModelsRefreshedToast", { count: res.models.length }),
+                      kind: "ok",
+                    });
+                  } catch (err: any) {
+                    setFeedback({
+                      text: t("settings.provModelsRefreshFailedToast", {
+                        error: err?.message || t("onboarding.testErrorDefault"),
+                      }),
+                      kind: "error",
+                    });
+                  } finally {
+                    setRefreshingModels(false);
+                  }
+                }}
+              >
+                {refreshingModels
+                  ? t("settings.provRefreshingModels")
+                  : t("settings.provRefreshModelsBtn")}
+              </button>
+            )}
+          </div>
           <input
             id="onboarding-models-input"
             type="text"
@@ -276,7 +536,7 @@ export function OnboardingOverlay() {
             value={modelsInput}
             onChange={(e) => setModelsInput(e.target.value)}
           />
-        </label>
+        </div>
 
         <div className="onboarding-tiers-box">
           <div className="onboarding-tiers-title">{t("onboarding.tiersHeading")}</div>
@@ -344,7 +604,7 @@ export function OnboardingOverlay() {
             id="onboarding-test-btn"
             type="button"
             className="settings-pill-btn"
-            disabled={testing || submitting}
+            disabled={testing || submitting || (isOpenAiOAuthMode && !oauthConnected)}
             onClick={handleTest}
           >
             {testing ? t("common.testing") : t("onboarding.testBtn")}
@@ -353,7 +613,7 @@ export function OnboardingOverlay() {
             id="onboarding-submit-btn"
             type="button"
             className="settings-blue-pill"
-            disabled={submitting}
+            disabled={submitting || (isOpenAiOAuthMode && !oauthConnected)}
             onClick={handleSubmit}
           >
             {submitting ? t("onboarding.submitting") : t("onboarding.submitBtn")}

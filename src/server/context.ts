@@ -3,6 +3,7 @@ import type { updateBotComputer } from "../lib/bot-computer-updater.js";
 import type { probeBotComputerState } from "../lib/bot-computer-provisioner.js";
 import type { testProviderConnection } from "../agent/providers/registry.js";
 import type { GeminiVertexRuntime } from "../lib/gcp-env.js";
+import type { OpenAiOAuthManager } from "../lib/openai-oauth.js";
 
 export interface ServerContext {
   projectRoot: string;
@@ -46,6 +47,7 @@ export interface ServerContext {
   server: http.Server & { hostBridge?: any };
   finalConfig: Record<string, any>;
   geminiVertexRuntime: GeminiVertexRuntime;
+  openAiOAuth?: OpenAiOAuthManager;
   effectiveNovncProxyTarget: string;
   runtimeState: any;
   deviceAuth: any;

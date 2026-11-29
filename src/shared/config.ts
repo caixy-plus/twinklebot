@@ -9,6 +9,19 @@ export type ProviderType =
   | "openai-compatible";
 
 export type BillingCurrency = "USD" | "CNY";
+export type OpenAiAuthMode = "api-key" | "chatgpt-oauth";
+
+export interface SanitizedChatGptOAuthStatus {
+  connected: boolean;
+  email?: string;
+  name?: string;
+  planType?: string;
+  clientId?: string;
+  grantedPlanUsage?: boolean;
+  expiresAt?: number;
+  updatedAt?: number;
+  lastError?: string;
+}
 
 export interface ProviderEntry {
   id: string;
@@ -19,16 +32,18 @@ export interface ProviderEntry {
   models: string[];
   imageModels: string[];
   billingCurrency?: BillingCurrency;
+  authMode?: OpenAiAuthMode;
   enabled: boolean;
 }
 
-export interface SanitizedProvider extends Omit<ProviderEntry, "apiKey"> {
+export interface SanitizedProvider extends Omit<ProviderEntry, "apiKey" | "authMode"> {
   hasApiKey: boolean;
   apiKeySource: "env" | "literal" | "";
   apiKeyEnvName?: string;
   maskedApiKey: string;
-  authMode?: "ai-studio" | "gcp-vertex";
+  authMode?: "ai-studio" | "gcp-vertex" | "api-key" | "chatgpt-oauth";
   gcpVertexLabel?: string;
+  chatgptOauth?: SanitizedChatGptOAuthStatus;
 }
 
 export interface RoutingTierRef {

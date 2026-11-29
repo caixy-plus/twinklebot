@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   PROVIDER_TYPES,
+  fetchProviderModels,
   normalizeProvidersConfig,
   sanitizeProvidersForClient,
   testProviderConnection,
@@ -53,7 +54,7 @@ test("normalizeProvidersConfig & sanitizeProvidersForClient mask secrets and nor
   assert.equal(list.length, 2);
   assert.equal(list[0].baseUrl, "https://api.openai.com/v1");
   assert.equal(list[1].baseUrl, "https://api.deepseek.com/v1");
-  assert.ok(list[1].models.includes("deepseek-chat"));
+  assert.deepEqual(list[1].models, ["deepseek-flash", "deepseek-v4-pro"]);
 
   const sanitized = sanitizeProvidersForClient(list);
   assert.equal(sanitized[0].hasApiKey, true);
@@ -1054,4 +1055,90 @@ test("Phase 4 P0-3 & P0-6: canonicalToOpenAiMessages drops old-turn reasoning_co
   assert.equal(friendly.status, 402);
   assert.equal(friendly.message.includes("httpMeta"), false);
   assert.match(friendly.message, /402/);
+});
+
+test("fetchProviderModels discovers & sorts DeepSeek, OpenAI, Compat, and Gemini models cleanly", async () => {
+  const seenUrls: string[] = [];
+  const dsRes = await fetchProviderModels(
+    { type: "deepseek", apiKey: "sk-ds-123" },
+    {
+      fetchImpl: async (url) => {
+        seenUrls.push(String(url));
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "deepseek-reasoner" },
+              { id: "deepseek-chat" },
+              { id: "deepseek-v4-pro" },
+              { id: "deepseek-flash" },
+              { id: "deepseek-v5-flash" },
+              { id: "deepseek-embed-v1" },
+            ],
+          }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+  assert.equal(dsRes.ok, true);
+  assert.equal(dsRes.source, "remote");
+  assert.equal(seenUrls[0], "https://api.deepseek.com/v1/models");
+  assert.deepEqual(dsRes.models, [
+    "deepseek-flash",
+    "deepseek-v4-pro",
+    "deepseek-v5-flash",
+    "deepseek-chat",
+    "deepseek-reasoner",
+  ]);
+
+  const geminiRes = await fetchProviderModels(
+    { type: "gemini", apiKey: "gem-key" },
+    {
+      fetchImpl: async (url) => {
+        seenUrls.push(String(url));
+        return new Response(
+          JSON.stringify({
+            models: [
+              { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-4-carbon", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-3.1-flash-image", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
+            ],
+          }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+  assert.equal(geminiRes.ok, true);
+  assert.deepEqual(geminiRes.models, ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-2.5-flash"]);
+  assert.deepEqual(geminiRes.imageModels, ["gemini-3.1-flash-image"]);
+
+  const compatRes = await fetchProviderModels(
+    { type: "openai-compatible", baseUrl: "http://127.0.0.1:11434/v1/chat/completions" },
+    {
+      fetchImpl: async (url) => {
+        seenUrls.push(String(url));
+        return new Response(
+          JSON.stringify({ data: [{ id: "qwen3-coder" }, { id: "nomic-embed-text" }] }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+  assert.equal(compatRes.ok, true);
+  assert.equal(seenUrls[2], "http://127.0.0.1:11434/v1/models");
+  assert.deepEqual(compatRes.models, ["qwen3-coder"]);
+
+  const errRes = await fetchProviderModels(
+    { type: "deepseek", apiKey: "bad-key" },
+    {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: { message: "Authentication Fails" } }), { status: 401 }),
+    }
+  );
+  assert.equal(errRes.ok, false);
+  assert.equal(errRes.upstreamStatus, 401);
+  assert.match(String(errRes.error), /Authentication Fails/);
 });

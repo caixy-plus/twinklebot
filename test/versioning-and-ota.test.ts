@@ -292,6 +292,7 @@ test("evaluateUpdateCompatibility decouples Desktop/Android/iOS shells, selects 
     "experience-reflector-v1",
     "schedule-optimizer-v1",
     "memory-governance-v1",
+    "openai-chatgpt-oauth-v1",
     "swarm-v2",
   ]);
   // v1.2.0 baseline features stay 100% enabled on LAN 1.2.0 while 1.3.0-only feature gracefully gates!

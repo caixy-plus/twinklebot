@@ -99,6 +99,7 @@ export function getModelContextWindow(modelName = ""): number {
 
   if (clean.includes("gemini")) return 200_000;
   if (clean.includes("claude")) return 200_000;
+  if (/(?:^|\/)gpt-[6-9](?:\b|[.\-_])/.test(clean)) return 1_050_000;
   if (/(?:^|\/)gpt-4\.1(?:\b|[-_])|(?:^|\/)gpt-5(?:\b|[-_])/.test(clean)) return 400_000;
   if (/(?:^|\/)o[134](?:\b|-)/.test(clean)) return 200_000;
   if (

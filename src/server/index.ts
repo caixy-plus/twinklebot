@@ -54,6 +54,7 @@ import {
 } from "../agent/providers/registry.js";
 import { normalizeRoutingSettings } from "../agent/route-stats.js";
 import { normalizeGoogleBillingSettings } from "../lib/gcp-billing.js";
+import { createOpenAiOAuthManager, type OpenAiOAuthManager } from "../lib/openai-oauth.js";
 import { resolveProjectRoot } from "../lib/project-root.js";
 import {
   DEFAULT_POLICY,
@@ -125,6 +126,7 @@ export function createServer({
   getEffectivePublicDir,
   otaController,
   desktopController,
+  openAiOAuth,
   env = process.env,
 }: {
   config?: Record<string, any>;
@@ -142,6 +144,7 @@ export function createServer({
   getEffectivePublicDir?: () => string;
   otaController?: ServerContext["otaController"];
   desktopController?: ServerContext["desktopController"];
+  openAiOAuth?: OpenAiOAuthManager;
   env?: Record<string, string | undefined>;
 } = {}): http.Server & { hostBridge?: any } {
   const hostPlatform = String(config?.hostPlatform || process.platform);
@@ -214,6 +217,13 @@ export function createServer({
     deployEnv: finalConfig.deployEnv,
     initialRole: finalConfig.initialRole,
   });
+  const activeOpenAiOAuth =
+    openAiOAuth ??
+    createOpenAiOAuthManager({
+      dataDir: String(finalConfig.dataDir || store?.dataDir || path.join(os.homedir(), "TwinkleBot", "data")),
+      fetchImpl: billingFetchImpl || fetch,
+    });
+
   const deviceAuth = createDeviceAuthManager(store, {
     dataDir: finalConfig.dataDir,
   });
@@ -493,7 +503,7 @@ export function createServer({
 
   function hasUsableProviderConfig(providers: any[] = []) {
     return (Array.isArray(providers) ? providers : []).some((p) =>
-      isProviderUsable(p, effectiveEnv, geminiVertexRuntime)
+      isProviderUsable(p, effectiveEnv, geminiVertexRuntime, activeOpenAiOAuth)
     );
   }
 
@@ -545,13 +555,15 @@ export function createServer({
           rawProviders,
           raw.routing,
           effectiveEnv,
-          geminiVertexRuntime
+          geminiVertexRuntime,
+          activeOpenAiOAuth
         ).routing
       ),
       providers: sanitizeProvidersForClient(
         rawProviders,
         effectiveEnv,
-        geminiVertexRuntime
+        geminiVertexRuntime,
+        activeOpenAiOAuth
       ),
       gcpVertexActive: geminiVertexRuntime.vertexActive,
       ...(geminiVertexRuntime.vertexActive
@@ -689,9 +701,10 @@ export function createServer({
       }
 
       const isExternalChannelWebhook =
-        method === "POST" &&
-        (pathname === "/api/channels/telegram/webhook" ||
-          pathname === "/api/channels/feishu/webhook");
+        (method === "POST" &&
+          (pathname === "/api/channels/telegram/webhook" ||
+            pathname === "/api/channels/feishu/webhook")) ||
+        (method === "GET" && pathname === "/api/providers/openai-oauth/callback");
 
       if (relayIngress && !isExternalChannelWebhook) {
         const relayAuthorized = deviceAuth.isAuthorized(req, url, {
@@ -993,6 +1006,7 @@ export function createServer({
     server,
     finalConfig,
     geminiVertexRuntime,
+    openAiOAuth: activeOpenAiOAuth,
     effectiveNovncProxyTarget,
     runtimeState,
     deviceAuth,
@@ -1141,9 +1155,11 @@ if (
     console.warn(`[TwinkleBot] ${geminiVertexRuntime.blockedReason}`);
   }
   const store = createStore(config.dataDir);
+  const openAiOAuth = createOpenAiOAuthManager({ dataDir: config.dataDir });
   const model = createModel({
     apiKey: config.geminiApiKey,
     geminiVertexRuntime,
+    openAiOAuth,
     getProviders: () => store.readSettings()?.providers || [],
     getRouting: () => store.readSettings()?.routing || {},
   });
@@ -1165,6 +1181,7 @@ if (
     model,
     scheduler,
     gcpProbe,
+    openAiOAuth,
   });
   server.listen(config.port, config.host, () => {
     console.log(

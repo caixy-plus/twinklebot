@@ -30,11 +30,45 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "多供应商 UI/API CRUD(含 PATCH/测速/启停/4档绑定/删除重平衡/vertex 400) + 429(冷却)/404(永久屏蔽)自动无感故障转移",
+      title: "多供应商 UI/API CRUD(含 PATCH/测速/启停/4档绑定/删除重平衡/vertex 400/ChatGPT OAuth openai-chatgpt-oauth-v1) + 429(冷却)/404(永久屏蔽)自动无感故障转移",
       module: "Providers & Failover Router",
     },
     async () => {
-      // 1. Direct API validation: unsupported provider type "vertex" must return 400
+      // 1. Direct API validation: unsupported provider type "vertex" must return 400,
+      // and openai-chatgpt-oauth-v1 capability & OAuth contract endpoints respond cleanly
+      const diagRes: any = await (await fetch(`${ws.baseUrl}/api/system/diagnostics`)).json();
+      assert.ok(
+        Array.isArray(diagRes?.apiCapabilities) &&
+          diagRes.apiCapabilities.includes("openai-chatgpt-oauth-v1"),
+        "Diagnostics must advertise openai-chatgpt-oauth-v1 capability"
+      );
+      const oauthStartRes = await fetch(`${ws.baseUrl}/api/providers/openai-oauth/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId: "e2e-chatgpt-oauth" }),
+      });
+      assert.equal(oauthStartRes.status, 200);
+      const oauthStartJson: any = await oauthStartRes.json();
+      assert.ok(String(oauthStartJson.authorizeUrl || "").includes("https://auth.openai.com/api/accounts/authorize"));
+      const oauthStatusRes: any = await (
+        await fetch(`${ws.baseUrl}/api/providers/openai-oauth/status?providerId=e2e-chatgpt-oauth&state=${encodeURIComponent(oauthStartJson.state)}`)
+      ).json();
+      assert.equal(oauthStatusRes.flow?.status, "pending");
+      const badCb = await fetch(`${ws.baseUrl}/api/providers/openai-oauth/callback?state=invalid-state`);
+      assert.equal(badCb.status, 400);
+      const noConnModels = await fetch(`${ws.baseUrl}/api/providers/openai-oauth/models`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId: "e2e-chatgpt-oauth" }),
+      });
+      assert.equal(noConnModels.status, 400);
+      const oauthDisc = await fetch(`${ws.baseUrl}/api/providers/openai-oauth/disconnect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId: "e2e-chatgpt-oauth" }),
+      });
+      assert.equal(oauthDisc.status, 200);
+
       const badVertex = await fetch(`${ws.baseUrl}/api/providers`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -53,6 +87,12 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
 
       await chrome!.click("#add-provider-btn");
       await chrome!.waitFor(`!document.querySelector('#provider-form')?.hidden || Boolean(document.querySelector('#provider-name-input'))`, 4000);
+      // Briefly verify OpenAI preset exposes ChatGPT OAuth toggle & sign-in panel cleanly
+      await chrome!.click('[data-provider-preset="openai"]');
+      await chrome!.waitFor(`Boolean(document.querySelector('[data-openai-auth-mode="chatgpt-oauth"]'))`, 4000);
+      await chrome!.click('[data-openai-auth-mode="chatgpt-oauth"]');
+      await chrome!.waitFor(`Boolean(document.querySelector('#openai-oauth-login-btn')) && !document.querySelector('#provider-api-key-input')`, 4000);
+      await chrome!.click('[data-provider-preset="openai-compatible"]');
       await chrome!.selectOption("#provider-type-select", "openai-compatible").catch(() => {});
       await chrome!.fill("#provider-name-input", "UI Backup Provider");
       await chrome!.fill("#provider-api-key-input", "sk-ui-backup-999");
@@ -61,6 +101,26 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       await chrome!.evalJs(`document.querySelector('#provider-api-key-input')?.closest('.field-group')?.querySelector('.mail-secret-toggle')?.click()`);
       assert.equal(await chrome!.evalJs<string>(`document.querySelector('#provider-api-key-input')?.type`), "text");
       await chrome!.fill("#provider-base-url-input", ws.mockLlm.openaiBaseUrl);
+      assert.equal(
+        await chrome!.evalJs<boolean>(`Boolean(document.querySelector('#provider-refresh-models-btn'))`),
+        true,
+        "#provider-refresh-models-btn must render for API-key/compat providers"
+      );
+      ws.mockLlm.enqueue({ rawJson: { data: [{ id: "bk-fast" }, { id: "bk-med" }] } });
+      const mockModelsRes: any = await (
+        await fetch(`${ws.baseUrl}/api/providers/models`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "openai-compatible",
+            apiKey: "sk-ui-backup-999",
+            baseUrl: ws.mockLlm.openaiBaseUrl,
+            save: false,
+          }),
+        })
+      ).json();
+      assert.equal(mockModelsRes.ok, true);
+      assert.ok(Array.isArray(mockModelsRes.models) && mockModelsRes.models.length > 0);
       await chrome!.fill("#provider-models-input", "bk-fast, bk-med");
 
       ws.mockLlm.enqueue({ text: "OK" });

@@ -12,6 +12,7 @@ import { createModel } from "../agent/model.js";
 import { createRunner } from "../agent/runner.js";
 import { createScheduler } from "../agent/scheduler.js";
 import { createLocalAwareExecutorClient } from "../lib/bot-computer-provisioner.js";
+import { createOpenAiOAuthManager } from "../lib/openai-oauth.js";
 import { resolveProjectRoot } from "../lib/project-root.js";
 import { stopWslKeepalive } from "../lib/wsl-ubuntu.js";
 import { createServer } from "./index.js";
@@ -206,8 +207,12 @@ export async function runDesktopBackendWorker(): Promise<void> {
 
     const store = createStore(cfg.dataDir);
     backendStore = store;
+    const openAiOAuth = createOpenAiOAuthManager({
+      dataDir: String(cfg.dataDir || path.join(os.homedir(), "TwinkleBot", "data")),
+    });
     const model = createModel({
       apiKey: cfg.geminiApiKey || "",
+      openAiOAuth,
       getProviders: () => store.readSettings()?.providers || [],
       getRouting: () => store.readSettings()?.routing || {},
     });
@@ -243,6 +248,7 @@ export async function runDesktopBackendWorker(): Promise<void> {
       executor,
       model,
       scheduler,
+      openAiOAuth,
       getEffectivePublicDir: () => resolvedPublicDir,
       otaController: {
         getStatus: () => {

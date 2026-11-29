@@ -12,11 +12,13 @@ import {
 import {
   createDriverForProvider,
   isGeminiUsingGcpVertex,
+  isOpenAiUsingChatGptOAuth,
   isProviderUsable,
   normalizeProvidersConfig,
   resolveProviderApiKey,
 } from "./providers/registry.js";
 import type { GeminiVertexRuntime } from "../lib/gcp-env.js";
+import type { OpenAiOAuthManager } from "../lib/openai-oauth.js";
 import {
   createGeminiDriver,
   inferImageMimeType,
@@ -136,6 +138,10 @@ export interface CreateModelOptions {
   apiKey?: string;
   geminiVertexRuntime?: GeminiVertexRuntime | null;
   getGeminiVertexRuntime?: () => GeminiVertexRuntime | null | undefined;
+  openAiOAuth?: Pick<
+    OpenAiOAuthManager,
+    "hasConnectedAccount" | "getSanitizedAccount" | "getValidAccessToken"
+  > | null;
   client?: any;
   providers?: ProviderEntry[];
   getProviders?: () => ProviderEntry[];
@@ -148,6 +154,7 @@ export function createModel({
   apiKey,
   geminiVertexRuntime,
   getGeminiVertexRuntime,
+  openAiOAuth,
   client,
   providers = [],
   getProviders,
@@ -195,7 +202,7 @@ export function createModel({
       (p) =>
         p.enabled !== false &&
         p.type === "gemini" &&
-        isProviderUsable(p, process.env, vRuntime)
+        isProviderUsable(p, process.env, vRuntime, openAiOAuth)
     );
     if (gemProvider) {
       return {
@@ -230,16 +237,19 @@ export function createModel({
 
   function getDriverForProvider(provider: ProviderEntry) {
     const vRuntime = activeVertexRuntime();
-    const resolvedKey = resolveProviderApiKey(provider.apiKey);
+    const resolvedKey = isOpenAiUsingChatGptOAuth(provider)
+      ? "chatgpt-oauth"
+      : resolveProviderApiKey(provider.apiKey);
     const vFlag = isGeminiUsingGcpVertex(provider, process.env, vRuntime)
       ? `gcp-vertex:${vRuntime?.project}:${vRuntime?.location}`
       : "std";
-    const cacheKey = `${provider.id}:${provider.type}:${provider.baseUrl}:${vFlag}:${resolvedKey}`;
+    const cacheKey = `${provider.id}:${provider.type}:${provider.authMode || "api-key"}:${provider.baseUrl}:${vFlag}:${resolvedKey}`;
     if (driverCache.has(cacheKey)) {
       return driverCache.get(cacheKey);
     }
     const driver = createDriverForProvider(provider, {
       geminiVertexRuntime: vRuntime,
+      openAiOAuth,
       client: provider.type === "gemini" ? client : undefined,
       fetchImpl,
       timeoutMs,
@@ -279,7 +289,7 @@ export function createModel({
         };
       }
       const firstEnabled = list.find((p) =>
-        isProviderUsable(p, process.env, activeVertexRuntime())
+        isProviderUsable(p, process.env, activeVertexRuntime(), openAiOAuth)
       );
       if (firstEnabled && (hasExplicitConfiguredProviders() || !apiKey)) {
         return {

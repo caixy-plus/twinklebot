@@ -8,8 +8,10 @@ import type {
   SanitizedProvider,
 } from "../../shared/config.js";
 import type { GeminiVertexRuntime } from "../../lib/gcp-env.js";
+import { filterAndSortChatGptModels, type OpenAiOAuthManager } from "../../lib/openai-oauth.js";
 import { createGeminiDriver } from "./gemini-driver.js";
 import { createOpenAiCompatDriver } from "./openai-compat-driver.js";
+import { createOpenAiResponsesDriver } from "./openai-responses-driver.js";
 
 export const PROVIDER_TYPES: ProviderType[] = [
   "gemini",
@@ -45,7 +47,7 @@ export const DEFAULT_PROVIDER_PRESETS: Record<string, ProviderPreset> = Object.f
     name: "OpenAI",
     baseUrl: "https://api.openai.com/v1",
     billingCurrency: "USD",
-    models: ["gpt-4o-mini", "gpt-4o", "o4-mini"],
+    models: ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"],
     imageModels: [],
   }),
   deepseek: Object.freeze({
@@ -53,7 +55,7 @@ export const DEFAULT_PROVIDER_PRESETS: Record<string, ProviderPreset> = Object.f
     name: "DeepSeek",
     baseUrl: "https://api.deepseek.com/v1",
     billingCurrency: "CNY",
-    models: ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"],
+    models: ["deepseek-flash", "deepseek-v4-pro"],
     imageModels: [],
   }),
   "openai-compatible": Object.freeze({
@@ -125,8 +127,17 @@ export function normalizeProviderEntry(raw: Record<string, any> = {}): ProviderE
     models,
     imageModels,
     billingCurrency: normalizeBillingCurrency(src.billingCurrency, type),
+    ...(type === "openai"
+      ? { authMode: src.authMode === "chatgpt-oauth" ? ("chatgpt-oauth" as const) : ("api-key" as const) }
+      : {}),
     enabled: src.enabled !== false,
   };
+}
+
+export function isOpenAiUsingChatGptOAuth(
+  provider: ProviderEntry | null | undefined
+): boolean {
+  return Boolean(provider && provider.type === "openai" && provider.authMode === "chatgpt-oauth");
 }
 
 export function parseApiKeyEnvRef(rawValue = ""): string | null {
@@ -169,7 +180,8 @@ export function isGeminiUsingGcpVertex(
 export function isProviderUsable(
   provider: ProviderEntry | null | undefined,
   env: Record<string, string | undefined> = process.env,
-  geminiVertexRuntime?: GeminiVertexRuntime | null
+  geminiVertexRuntime?: GeminiVertexRuntime | null,
+  openAiOAuth?: Pick<OpenAiOAuthManager, "hasConnectedAccount"> | null
 ): boolean {
   if (!provider || provider.enabled === false) return false;
   const hasModels = Array.isArray(provider.models) && provider.models.length > 0;
@@ -178,6 +190,9 @@ export function isProviderUsable(
   if (!hasModels && !hasImageModels) return false;
   if (isGeminiUsingGcpVertex(provider, env, geminiVertexRuntime)) {
     return true;
+  }
+  if (isOpenAiUsingChatGptOAuth(provider)) {
+    return Boolean(openAiOAuth?.hasConnectedAccount?.(provider.id));
   }
   const resolvedKey = resolveProviderApiKey(provider.apiKey, env);
   if (provider.type === "openai-compatible") {
@@ -244,7 +259,8 @@ export function maskSecretTail(secret = ""): string {
 export function sanitizeProvidersForClient(
   providers: ProviderEntry[] = [],
   env: Record<string, string | undefined> = process.env,
-  geminiVertexRuntime?: GeminiVertexRuntime | null
+  geminiVertexRuntime?: GeminiVertexRuntime | null,
+  openAiOAuth?: Pick<OpenAiOAuthManager, "getSanitizedAccount"> | null
 ): SanitizedProvider[] {
   return (Array.isArray(providers) ? providers : []).map((p) => {
     const clean: any = { ...p };
@@ -253,11 +269,15 @@ export function sanitizeProvidersForClient(
     const envName = parseApiKeyEnvRef(key);
     const resolvedKey = resolveProviderApiKey(key, env);
     const gcpVertex = isGeminiUsingGcpVertex(p, env, geminiVertexRuntime);
+    const chatGptOAuth = isOpenAiUsingChatGptOAuth(p);
+    const oauthStatus = chatGptOAuth
+      ? openAiOAuth?.getSanitizedAccount?.(p.id) || { connected: false }
+      : undefined;
     return {
       ...clean,
-      hasApiKey: Boolean(resolvedKey),
-      apiKeySource: envName ? "env" : key ? "literal" : "",
-      ...(envName ? { apiKeyEnvName: envName } : {}),
+      hasApiKey: chatGptOAuth ? Boolean(oauthStatus?.connected) : Boolean(resolvedKey),
+      apiKeySource: chatGptOAuth ? "" : envName ? "env" : key ? "literal" : "",
+      ...(envName && !chatGptOAuth ? { apiKeyEnvName: envName } : {}),
       ...(p.type === "gemini"
         ? {
             authMode: gcpVertex ? ("gcp-vertex" as const) : ("ai-studio" as const),
@@ -267,14 +287,25 @@ export function sanitizeProvidersForClient(
                 }
               : {}),
           }
-        : {}),
+        : p.type === "openai"
+          ? {
+              authMode: chatGptOAuth ? ("chatgpt-oauth" as const) : ("api-key" as const),
+              ...(chatGptOAuth ? { chatgptOauth: oauthStatus } : {}),
+            }
+          : {}),
       maskedApiKey: gcpVertex
         ? "GCP 服务账号 (ADC)"
-        : envName
-          ? resolvedKey
-            ? `ENV:${envName} (${maskSecretTail(resolvedKey)})`
-            : `ENV:${envName} (未设置)`
-          : maskSecretTail(resolvedKey),
+        : chatGptOAuth
+          ? oauthStatus?.connected
+            ? oauthStatus.email
+              ? `ChatGPT (${oauthStatus.email})`
+              : "ChatGPT OAuth"
+            : ""
+          : envName
+            ? resolvedKey
+              ? `ENV:${envName} (${maskSecretTail(resolvedKey)})`
+              : `ENV:${envName} (未设置)`
+            : maskSecretTail(resolvedKey),
     };
   });
 }
@@ -282,6 +313,10 @@ export function sanitizeProvidersForClient(
 export interface CreateDriverOptions {
   env?: Record<string, string | undefined>;
   geminiVertexRuntime?: GeminiVertexRuntime | null;
+  openAiOAuth?: Pick<
+    OpenAiOAuthManager,
+    "hasConnectedAccount" | "getSanitizedAccount" | "getValidAccessToken"
+  > | null;
   client?: any;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
@@ -314,6 +349,18 @@ export function createDriverForProvider(
       timeoutMs: opts.timeoutMs,
     });
   }
+  if (isOpenAiUsingChatGptOAuth(provider)) {
+    if (!opts.openAiOAuth) {
+      throw new Error("ChatGPT OAuth 授权管理器未初始化");
+    }
+    const oAuth = opts.openAiOAuth;
+    return createOpenAiResponsesDriver({
+      getAccessToken: (tokenOpts) => oAuth.getValidAccessToken(provider.id, tokenOpts),
+      baseUrl: provider.baseUrl || DEFAULT_PROVIDER_PRESETS.openai.baseUrl,
+      fetchImpl: opts.fetchImpl,
+      timeoutMs: opts.timeoutMs,
+    });
+  }
   return createOpenAiCompatDriver({
     apiKey: resolvedApiKey,
     baseUrl: provider.baseUrl || DEFAULT_PROVIDER_PRESETS[provider.type]?.baseUrl,
@@ -343,29 +390,39 @@ export async function testProviderConnection(
     };
   }
   const provider = normalizeProviderEntry(rawProvider);
-  const envName = parseApiKeyEnvRef(provider.apiKey);
-  const resolvedApiKey = resolveProviderApiKey(provider.apiKey, opts.env);
-  if (envName && !resolvedApiKey) {
-    return {
-      ok: false,
-      latencyMs: 0,
-      error: `环境变量 ${envName} 未设置或为空`,
-    };
-  }
-  const gcpVertex = isGeminiUsingGcpVertex(
-    provider,
-    opts.env,
-    opts.geminiVertexRuntime
-  );
-  if (!resolvedApiKey && !gcpVertex && provider.type !== "openai-compatible") {
-    if (provider.type === "gemini" && opts.geminiVertexRuntime?.blockedReason) {
+  if (isOpenAiUsingChatGptOAuth(provider)) {
+    if (!opts.openAiOAuth?.hasConnectedAccount?.(provider.id)) {
       return {
         ok: false,
         latencyMs: 0,
-        error: opts.geminiVertexRuntime.blockedReason,
+        error: "尚未完成 ChatGPT 账号授权，请先点击登录授权",
       };
     }
-    return { ok: false, latencyMs: 0, error: "API Key 不能为空" };
+  } else {
+    const envName = parseApiKeyEnvRef(provider.apiKey);
+    const resolvedApiKey = resolveProviderApiKey(provider.apiKey, opts.env);
+    if (envName && !resolvedApiKey) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        error: `环境变量 ${envName} 未设置或为空`,
+      };
+    }
+    const gcpVertex = isGeminiUsingGcpVertex(
+      provider,
+      opts.env,
+      opts.geminiVertexRuntime
+    );
+    if (!resolvedApiKey && !gcpVertex && provider.type !== "openai-compatible") {
+      if (provider.type === "gemini" && opts.geminiVertexRuntime?.blockedReason) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          error: opts.geminiVertexRuntime.blockedReason,
+        };
+      }
+      return { ok: false, latencyMs: 0, error: "API Key 不能为空" };
+    }
   }
   if (provider.type === "openai-compatible" && !provider.baseUrl) {
     return { ok: false, latencyMs: 0, error: "自定义兼容接口必须填写 Base URL" };
@@ -404,6 +461,337 @@ export async function testProviderConnection(
   }
 }
 
+export interface FetchProviderModelsResult {
+  ok: boolean;
+  models: string[];
+  imageModels?: string[];
+  source: "remote" | "fallback";
+  upstreamStatus?: number;
+  warning?: string;
+  error?: string;
+}
+
+function buildModelsListUrl(rawBaseUrl: string): string {
+  const clean = String(rawBaseUrl || "")
+    .trim()
+    .replace(/\/+(?:chat\/completions|responses)\/?$/i, "")
+    .replace(/\/+$/, "");
+  return `${clean}/models`;
+}
+
+function rankDeepSeekModel(id: string): number {
+  const s = id.toLowerCase();
+  if (s === "deepseek-flash") return 1;
+  if (s === "deepseek-v4-pro") return 2;
+  const verMatch = /^deepseek-v(\d+)(?:\.(\d+))?(.*)$/.exec(s);
+  if (verMatch) {
+    const major = Number(verMatch[1] || 0);
+    const minor = Number(verMatch[2] || 0);
+    const tail = verMatch[3] || "";
+    const flashBoost = /flash/.test(tail) ? 0 : /pro/.test(tail) ? 1 : 2;
+    return 1_000 - major * 100 - minor * 10 + flashBoost;
+  }
+  if (/flash/.test(s)) return 1_200;
+  if (/pro/.test(s)) return 1_300;
+  if (s === "deepseek-chat") return 2_000;
+  if (s === "deepseek-reasoner") return 2_100;
+  return 3_000;
+}
+
+function rankGeminiModel(id: string): number {
+  const s = id.toLowerCase();
+  const verMatch = /^gemini-(\d+)(?:\.(\d+))?(.*)$/.exec(s);
+  if (verMatch) {
+    const major = Number(verMatch[1] || 0);
+    const minor = Number(verMatch[2] || 0);
+    const tail = verMatch[3] || "";
+    let tierRank = 5;
+    if (/hydrogen|flash-lite|nano/.test(tail)) tierRank = 1;
+    else if (/argon|flash/.test(tail)) tierRank = 2;
+    else if (/carbon|pro/.test(tail)) tierRank = 3;
+    else if (/neon|ultra/.test(tail)) tierRank = 4;
+    if (/exp|preview/.test(tail)) tierRank += 10;
+    return 10_000 - major * 1_000 - minor * 50 + tierRank;
+  }
+  return 20_000;
+}
+
+function filterAndSortDeepSeekModels(rawList: any[]): string[] {
+  const EXCLUDE_DS = /(?:embed|rerank|ocr|whisper|tts|audio)/i;
+  const seen = new Set<string>();
+  const picked: string[] = [];
+  for (const item of rawList) {
+    const id = typeof item === "string" ? item.trim() : String(item?.id || item?.slug || "").trim();
+    if (!id || seen.has(id)) continue;
+    if (EXCLUDE_DS.test(id)) continue;
+    seen.add(id);
+    picked.push(id);
+  }
+  picked.sort((a, b) => rankDeepSeekModel(a) - rankDeepSeekModel(b) || a.localeCompare(b));
+  return picked.slice(0, 24);
+}
+
+function filterGenericCompatModels(rawList: any[]): string[] {
+  const EXCLUDE_COMPAT = /(?:embed|embedding|whisper|tts|moderation|rerank)/i;
+  const seen = new Set<string>();
+  const allIds: string[] = [];
+  for (const item of rawList) {
+    const id = typeof item === "string" ? item.trim() : String(item?.id || item?.slug || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    allIds.push(id);
+  }
+  const chatOnly = allIds.filter((id) => !EXCLUDE_COMPAT.test(id));
+  return (chatOnly.length > 0 ? chatOnly : allIds).slice(0, 40);
+}
+
+/**
+ * Queries the provider's remote model listing endpoint (DeepSeek / OpenAI /
+ * OpenAI-Compatible `/models` or Gemini AI Studio `v1beta/models`).
+ */
+export async function fetchProviderModels(
+  rawProvider: Partial<ProviderEntry> & { id?: string } = {},
+  opts: {
+    env?: Record<string, string | undefined>;
+    geminiVertexRuntime?: GeminiVertexRuntime | null;
+    openAiOAuth?: OpenAiOAuthManager | null;
+    timeoutMs?: number;
+    fetchImpl?: typeof fetch;
+  } = {}
+): Promise<FetchProviderModelsResult> {
+  const fetchFn = opts.fetchImpl || globalThis.fetch;
+  const timeoutMs = Math.max(2_000, Number(opts.timeoutMs || 25_000));
+  const provider = normalizeProviderEntry({
+    ...rawProvider,
+    id: rawProvider.id || rawProvider.type || "tmp-models",
+    models: Array.isArray(rawProvider.models) ? rawProvider.models : [],
+  });
+
+  if (provider.type === "openai" && provider.authMode === "chatgpt-oauth") {
+    if (!opts.openAiOAuth) {
+      return {
+        ok: false,
+        models: [],
+        source: "fallback",
+        error: "OpenAI OAuth manager is not initialized",
+      };
+    }
+    const targetPid = String(rawProvider.id || provider.id || "openai-chatgpt").trim() || "openai-chatgpt";
+    if (!opts.openAiOAuth.hasConnectedAccount(targetPid)) {
+      return {
+        ok: false,
+        models: [],
+        source: "fallback",
+        error: "尚未完成 ChatGPT 账号授权",
+      };
+    }
+    const detailed = await opts.openAiOAuth.fetchAvailableModelsDetailed(targetPid);
+    return {
+      ok: true,
+      models: detailed.models,
+      source: detailed.source,
+      ...(detailed.status ? { upstreamStatus: detailed.status } : {}),
+      ...(detailed.error ? { warning: detailed.error } : {}),
+    };
+  }
+
+  const envName = parseApiKeyEnvRef(provider.apiKey);
+  const resolvedApiKey = resolveProviderApiKey(provider.apiKey, opts.env);
+  if (envName && !resolvedApiKey) {
+    return {
+      ok: false,
+      models: [],
+      source: "fallback",
+      error: `环境变量 ${envName} 未设置或为空`,
+    };
+  }
+
+  if (provider.type === "gemini") {
+    const gcpVertex = isGeminiUsingGcpVertex(provider, opts.env, opts.geminiVertexRuntime);
+    if (!resolvedApiKey) {
+      return {
+        ok: false,
+        models: [],
+        source: "fallback",
+        error: gcpVertex
+          ? "Vertex AI (ADC) 模式暂不支持自动拉取列表，请手动填写模型"
+          : "API Key 不能为空",
+      };
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetchFn(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(resolvedApiKey)}&pageSize=100`,
+        {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          signal: ctrl.signal,
+        }
+      );
+      if (!res.ok) {
+        const bodyText = await res.text().catch(() => "");
+        let parsed: any = null;
+        try {
+          parsed = bodyText ? JSON.parse(bodyText) : null;
+        } catch {
+          parsed = null;
+        }
+        return {
+          ok: false,
+          models: [],
+          source: "fallback",
+          upstreamStatus: res.status,
+          error: String(
+            parsed?.error?.message || parsed?.message || bodyText.slice(0, 180) || `HTTP ${res.status}`
+          ),
+        };
+      }
+      const json: any = await res.json();
+      const rawModels = Array.isArray(json?.models) ? json.models : [];
+      const EXCLUDE_GEMINI = /(?:embedding|aqa|tts|audio|live|robotics|computer-use|learnlm|gemma|bison|gecko)/i;
+      const textIds: string[] = [];
+      const imageIds: string[] = [];
+      const seenText = new Set<string>();
+      const seenImg = new Set<string>();
+
+      for (const item of rawModels) {
+        const rawName = String(item?.name || item?.id || "").trim();
+        const id = rawName.replace(/^models\//i, "").trim();
+        if (!id || EXCLUDE_GEMINI.test(id)) continue;
+        const methods = Array.isArray(item?.supportedGenerationMethods)
+          ? item.supportedGenerationMethods.map((m: any) => String(m || "").trim())
+          : null;
+        if (methods && !methods.includes("generateContent") && !/-image/i.test(id)) {
+          continue;
+        }
+        if (!methods && !/^gemini-/i.test(id)) continue;
+        if (/-image\b|imagen-/i.test(id)) {
+          if (!seenImg.has(id)) {
+            seenImg.add(id);
+            imageIds.push(id);
+          }
+        } else if (/^gemini-/i.test(id) && !seenText.has(id)) {
+          seenText.add(id);
+          textIds.push(id);
+        }
+      }
+      textIds.sort((a, b) => rankGeminiModel(a) - rankGeminiModel(b) || a.localeCompare(b));
+      imageIds.sort((a, b) => rankGeminiModel(a) - rankGeminiModel(b) || a.localeCompare(b));
+      if (textIds.length === 0 && imageIds.length === 0) {
+        return {
+          ok: false,
+          models: [],
+          source: "fallback",
+          upstreamStatus: res.status,
+          error: "接口未返回可用模型",
+        };
+      }
+      return {
+        ok: true,
+        models: textIds.slice(0, 16),
+        ...(imageIds.length > 0 ? { imageModels: imageIds.slice(0, 8) } : {}),
+        source: "remote",
+        upstreamStatus: res.status,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        models: [],
+        source: "fallback",
+        error: String(err?.message || err || "获取模型列表失败"),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (!resolvedApiKey && provider.type !== "openai-compatible") {
+    return { ok: false, models: [], source: "fallback", error: "API Key 不能为空" };
+  }
+  const baseUrl = provider.baseUrl || DEFAULT_PROVIDER_PRESETS[provider.type]?.baseUrl || "";
+  if (!baseUrl) {
+    return {
+      ok: false,
+      models: [],
+      source: "fallback",
+      error: "请先填写 Base URL 后再刷新模型列表",
+    };
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (resolvedApiKey) {
+      headers.Authorization = `Bearer ${resolvedApiKey}`;
+    }
+    const res = await fetchFn(buildModelsListUrl(baseUrl), {
+      method: "GET",
+      headers,
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const bodyText = await res.text().catch(() => "");
+      let parsed: any = null;
+      try {
+        parsed = bodyText ? JSON.parse(bodyText) : null;
+      } catch {
+        parsed = null;
+      }
+      return {
+        ok: false,
+        models: [],
+        source: "fallback",
+        upstreamStatus: res.status,
+        error: String(
+          parsed?.error?.message ||
+            parsed?.detail ||
+            parsed?.message ||
+            bodyText.slice(0, 180) ||
+            `HTTP ${res.status}`
+        ),
+      };
+    }
+    const json: any = await res.json();
+    const rawList = Array.isArray(json?.data)
+      ? json.data
+      : Array.isArray(json?.models)
+        ? json.models
+        : [];
+    const models =
+      provider.type === "openai"
+        ? filterAndSortChatGptModels(rawList)
+        : provider.type === "deepseek"
+          ? filterAndSortDeepSeekModels(rawList)
+          : filterGenericCompatModels(rawList);
+    if (models.length === 0) {
+      return {
+        ok: false,
+        models: [],
+        source: "fallback",
+        upstreamStatus: res.status,
+        error: "接口未返回可用模型",
+      };
+    }
+    return {
+      ok: true,
+      models,
+      source: "remote",
+      upstreamStatus: res.status,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      models: [],
+      source: "fallback",
+      error: String(err?.message || err || "获取模型列表失败"),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function pickTierCandidate(
   candidates: RoutingTierRef[],
   tierKey: "fast" | "medium" | "advanced"
@@ -411,9 +799,9 @@ function pickTierCandidate(
   if (!candidates.length) return null;
   if (candidates.length === 1) return candidates[0];
   const patterns: Record<"fast" | "medium" | "advanced", RegExp[]> = {
-    fast: [/hydrogen/i, /flash/i, /mini/i, /nano/i, /lite/i, /haiku/i, /fast/i],
-    medium: [/argon/i, /chat/i, /sonnet/i, /gpt-4o(?!-mini)/i, /pro(?!-image)/i],
-    advanced: [/carbon/i, /reasoner/i, /\bo[134]-/i, /opus/i, /ultra/i, /thinking/i, /pro/i],
+    fast: [/hydrogen/i, /flash/i, /\bluna\b|gpt-6(?:\.\d+)?-luna/i, /gpt-5[^a-z0-9]*(mini|nano)/i, /mini/i, /nano/i, /lite/i, /haiku/i, /fast/i],
+    medium: [/argon/i, /chat/i, /sonnet/i, /\bsol\b|gpt-6(?:\.\d+)?-sol/i, /\bterra\b|gpt-6(?:\.\d+)?-terra/i, /gpt-5(?!.*(mini|nano|pro|codex))/i, /gpt-4o(?!-mini)/i, /pro(?!-image)/i],
+    advanced: [/carbon/i, /reasoner/i, /\bastra\b|gpt-6(?:\.\d+)?-astra/i, /gpt-5.*(?:pro|codex)/i, /\bo[134]-/i, /opus/i, /ultra/i, /thinking/i, /pro/i],
   };
   for (const re of patterns[tierKey] || []) {
     const hit = candidates.find((c) => re.test(c.model));
@@ -428,10 +816,11 @@ export function reconcileRoutingTiers(
   providers: ProviderEntry[] = [],
   rawRouting: Partial<RoutingSettings> | Record<string, any> = {},
   env: Record<string, string | undefined> = process.env,
-  geminiVertexRuntime?: GeminiVertexRuntime | null
+  geminiVertexRuntime?: GeminiVertexRuntime | null,
+  openAiOAuth?: Pick<OpenAiOAuthManager, "hasConnectedAccount"> | null
 ): { routing: RoutingSettings; autoAssigned: boolean } {
   const usable = (Array.isArray(providers) ? providers : []).filter((p) =>
-    isProviderUsable(p, env, geminiVertexRuntime)
+    isProviderUsable(p, env, geminiVertexRuntime, openAiOAuth)
   );
   const candidates: RoutingTierRef[] = [];
   for (const p of usable) {

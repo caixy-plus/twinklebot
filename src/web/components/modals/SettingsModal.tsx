@@ -1055,6 +1055,9 @@ export function SettingsModal() {
   const supportsMemoryGovernance = hasConnectedNodeCapability("memory-governance-v1", {
     diagnostics,
   });
+  const supportsOpenAiChatGptOAuth = hasConnectedNodeCapability("openai-chatgpt-oauth-v1", {
+    diagnostics,
+  });
   const memorySettingsCfg = normalizeMemorySettings(settings?.memorySettings);
   const browserAutomationCfg = normalizeBrowserAutomationSettings(settings?.browserAutomation);
   const [browserPortDraft, setBrowserPortDraft] = useState<string>(
@@ -1296,6 +1299,7 @@ export function SettingsModal() {
   const [provFormOpen, setProvFormOpen] = useState(false);
   const [provId, setProvId] = useState("");
   const [provType, setProvType] = useState("gemini");
+  const [provAuthMode, setProvAuthMode] = useState<"api-key" | "chatgpt-oauth">("api-key");
   const [provName, setProvName] = useState("Google Gemini");
   const [provCurrency, setProvCurrency] = useState<"USD" | "CNY">("USD");
   const [provApiKey, setProvApiKey] = useState("");
@@ -1311,9 +1315,32 @@ export function SettingsModal() {
     text: "",
     kind: "info",
   });
+  const [oauthBusy, setOauthBusy] = useState(false);
+  const [oauthWaiting, setOauthWaiting] = useState(false);
+  const [oauthAuthorizeUrl, setOauthAuthorizeUrl] = useState("");
+  const [refreshingProvModels, setRefreshingProvModels] = useState(false);
   const [testingProviderId, setTestingProviderId] = useState<string | null>(null);
   const [pendingDeleteProviderId, setPendingDeleteProviderId] = useState<string | null>(null);
   const provNameRef = useRef<HTMLInputElement | null>(null);
+  const oauthPollTimerRef = useRef<number | null>(null);
+
+  const stopOAuthPolling = () => {
+    if (oauthPollTimerRef.current !== null) {
+      window.clearInterval(oauthPollTimerRef.current);
+      oauthPollTimerRef.current = null;
+    }
+    setOauthWaiting(false);
+    setOauthAuthorizeUrl("");
+  };
+
+  useEffect(() => {
+    return () => {
+      if (oauthPollTimerRef.current !== null) {
+        window.clearInterval(oauthPollTimerRef.current);
+        oauthPollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Policy rules forms
   const [askFormOpen, setAskFormOpen] = useState(false);
@@ -1379,6 +1406,10 @@ export function SettingsModal() {
   const applyProviderTypePreset = (nextType: string, keepCustomEdits = false) => {
     const preset = getProviderPresetUi(nextType, currentLocale);
     setProvType(nextType);
+    if (nextType !== "openai") {
+      setProvAuthMode("api-key");
+      stopOAuthPolling();
+    }
     if (!keepCustomEdits) {
       setProvName(preset.name);
       setProvCurrency(
@@ -1393,6 +1424,7 @@ export function SettingsModal() {
 
   const openProviderEditor = (p: any | null) => {
     const targetId = p?.id || "";
+    stopOAuthPolling();
     if (provFormOpen && provId === targetId) {
       setProvFormOpen(false);
       setProvId("");
@@ -1403,6 +1435,7 @@ export function SettingsModal() {
     const preset = getProviderPresetUi(tKey, currentLocale);
     setProvId(targetId);
     setProvType(tKey);
+    setProvAuthMode(tKey === "openai" && p?.authMode === "chatgpt-oauth" ? "chatgpt-oauth" : "api-key");
     setProvName(p?.name || preset.name);
     setProvCurrency(
       p?.billingCurrency || preset.billingCurrency || (tKey === "deepseek" ? "CNY" : "USD")
@@ -1928,6 +1961,86 @@ export function SettingsModal() {
     </div>
   );
 
+  const editingProvObj = provId ? providers.find((x: any) => x.id === provId) : null;
+  const isOpenAiOAuthMode =
+    provType === "openai" && provAuthMode === "chatgpt-oauth" && supportsOpenAiChatGptOAuth;
+  const oauthTargetProviderId = provId.trim() || "openai-chatgpt";
+  const oauthConnectedInfo = editingProvObj?.chatgptOauth;
+  const isOAuthConnected = Boolean(oauthConnectedInfo?.connected);
+
+  const startOpenAiOAuthLogin = async () => {
+    stopOAuthPolling();
+    setOauthBusy(true);
+    setProvFeedback({ text: "", kind: "info" });
+    const wasCreatingNew = !editingProvObj;
+    try {
+      const started = await apiJson("/api/providers/openai-oauth/start", {
+        method: "POST",
+        body: JSON.stringify({
+          providerId: oauthTargetProviderId,
+          name: provName.trim() || undefined,
+        }),
+      });
+      const authUrl = String(started.authorizeUrl || "");
+      setOauthAuthorizeUrl(authUrl);
+      if (authUrl) {
+        window.open(authUrl, "_blank", "noopener");
+      }
+      setOauthWaiting(true);
+      const startedAt = Date.now();
+      const pollState = String(started.state || "");
+      const pollPid = String(started.providerId || oauthTargetProviderId);
+      oauthPollTimerRef.current = window.setInterval(async () => {
+        if (Date.now() - startedAt > 180_000) {
+          stopOAuthPolling();
+          return;
+        }
+        try {
+          const st = await apiJson(
+            `/api/providers/openai-oauth/status?providerId=${encodeURIComponent(pollPid)}&state=${encodeURIComponent(pollState)}`
+          );
+          if (st?.flow?.status === "connected" || (st?.oauth?.connected && !st?.flow)) {
+            stopOAuthPolling();
+            if (Array.isArray(st?.flow?.models) && st.flow.models.length > 0) {
+              setProvModels(st.flow.models.join(", "));
+            }
+            await refreshSettingsFromServer();
+            refreshSystemDiagnostics(false);
+            showToast(t("settings.provOAuthConnectedToast"));
+            if (wasCreatingNew) {
+              setProvFormOpen(false);
+              setProvId("");
+              setProvFeedback({ text: "", kind: "info" });
+            } else {
+              setProvFeedback({
+                text: st?.oauth?.email
+                  ? t("settings.provOAuthConnectedBadge", { email: st.oauth.email })
+                  : t("settings.provOAuthConnectedBadgeAnon"),
+                kind: "ok",
+              });
+            }
+          } else if (st?.flow?.status === "error") {
+            stopOAuthPolling();
+            const errMsg = st.flow.error || "OAuth failed";
+            setProvFeedback({
+              text: t("settings.provOAuthFailedToast", { error: errMsg }),
+              kind: "error",
+            });
+          }
+        } catch {
+          // ignore transient poll errors
+        }
+      }, 1500);
+    } catch (err: any) {
+      setProvFeedback({
+        text: t("settings.provOAuthFailedToast", { error: err?.message || "unknown" }),
+        kind: "error",
+      });
+    } finally {
+      setOauthBusy(false);
+    }
+  };
+
   const renderProviderEditor = (inline: boolean, visible: boolean) => (
     <form
       id="provider-form"
@@ -1943,14 +2056,16 @@ export function SettingsModal() {
             body: JSON.stringify({
               id: provId.trim() || undefined,
               type: provType,
+              ...(provType === "openai" ? { authMode: provAuthMode } : {}),
               name: resolvedName,
               billingCurrency: provCurrency,
-              apiKey: provApiKey.trim(),
+              apiKey: isOpenAiOAuthMode ? "" : provApiKey.trim(),
               baseUrl: provBaseUrl.trim(),
               models: parseModelsCsv(provModels),
               imageModels: parseModelsCsv(provImageModels),
             }),
           });
+          stopOAuthPolling();
           setProvFormOpen(false);
           setProvId("");
           await refreshSettingsFromServer();
@@ -2033,8 +2148,8 @@ export function SettingsModal() {
             </div>
           )}
 
-        <div className="custom-skill-row-two">
-          <label className="field-group custom-skill-name-field">
+        {isOpenAiOAuthMode ? (
+          <label className="field-group">
             <span>{t("settings.provDisplayNameLabel")}</span>
             <input
               ref={provNameRef}
@@ -2046,89 +2161,336 @@ export function SettingsModal() {
               onChange={(e) => setProvName(e.target.value)}
             />
           </label>
-          <label className="field-group custom-skill-slug-field">
-            <span>{t("settings.provCurrencyLabel")}</span>
-            <select
-              id="provider-billing-currency-select"
-              aria-label={t("settings.provCurrencyLabel")}
-              value={provCurrency}
-              onChange={(e) => setProvCurrency(e.target.value as "USD" | "CNY")}
-            >
-              <option value="USD">{t("settings.provCurrencyUsd")}</option>
-              <option value="CNY">{t("settings.provCurrencyCny")}</option>
-            </select>
-          </label>
-        </div>
-
-        <div className="field-group">
-          <div className="mail-label-row">
-            <span>
-              {t("settings.provApiKeyLabel")}
-              {provId ? t("settings.provApiKeyKeepHint") : ""}
-            </span>
-            <button
-              type="button"
-              className="mail-secret-toggle"
-              onClick={() => setProvShowKey((v) => !v)}
-            >
-              {provShowKey ? t("common.hide") : t("common.show")}
-            </button>
+        ) : (
+          <div className="custom-skill-row-two">
+            <label className="field-group custom-skill-name-field">
+              <span>{t("settings.provDisplayNameLabel")}</span>
+              <input
+                ref={provNameRef}
+                id="provider-name-input"
+                type="text"
+                placeholder={t("settings.provDisplayNamePh")}
+                aria-label={t("settings.provDisplayNameAria")}
+                value={provName}
+                onChange={(e) => setProvName(e.target.value)}
+              />
+            </label>
+            <label className="field-group custom-skill-slug-field">
+              <span>{t("settings.provCurrencyLabel")}</span>
+              <select
+                id="provider-billing-currency-select"
+                aria-label={t("settings.provCurrencyLabel")}
+                value={provCurrency}
+                onChange={(e) => setProvCurrency(e.target.value as "USD" | "CNY")}
+              >
+                <option value="USD">{t("settings.provCurrencyUsd")}</option>
+                <option value="CNY">{t("settings.provCurrencyCny")}</option>
+              </select>
+            </label>
           </div>
-          <input
-            id="provider-api-key-input"
-            type={provShowKey ? "text" : "password"}
-            placeholder={t("settings.provApiKeyPh")}
-            aria-label={t("settings.provApiKeyAria")}
-            autoComplete="off"
-            value={provApiKey}
-            onChange={(e) => setProvApiKey(e.target.value)}
-          />
-        </div>
+        )}
 
-        <label className="field-group">
-          <span>
-            {t("settings.provBaseUrlLabel", {
-              hint:
-                provType === "openai-compatible"
-                  ? t("settings.provBaseUrlRequiredHint")
-                  : t("settings.provBaseUrlOptionalHint"),
-            })}
-          </span>
-          <input
-            id="provider-base-url-input"
-            type="url"
-            placeholder={t("settings.provBaseUrlPh")}
-            aria-label={t("settings.provBaseUrlAria")}
-            value={provBaseUrl}
-            onChange={(e) => setProvBaseUrl(e.target.value)}
-          />
-        </label>
+        {provType === "openai" && supportsOpenAiChatGptOAuth && (
+          <div className="field-group">
+            <span>{t("settings.provAuthModeLabel")}</span>
+            <div className="provider-preset-pills is-two-cols" role="radiogroup" aria-label={t("settings.provAuthModeLabel")}>
+              {(["api-key", "chatgpt-oauth"] as const).map((modeVal) => {
+                const active = provAuthMode === modeVal;
+                return (
+                  <button
+                    key={modeVal}
+                    type="button"
+                    role="radio"
+                    aria-checked={active ? "true" : "false"}
+                    className={`provider-preset-pill${active ? " is-active" : ""}`}
+                    data-openai-auth-mode={modeVal}
+                    onClick={() => {
+                      setProvAuthMode(modeVal);
+                      if (modeVal === "chatgpt-oauth") {
+                        if (!provBaseUrl.trim()) setProvBaseUrl("https://api.openai.com/v1");
+                        if (
+                          !provId &&
+                          (provModels === "gpt-4o-mini, gpt-4o, o4-mini" ||
+                            provModels === "gpt-5.4, gpt-5.4-mini, gpt-5.2, gpt-4o, o4-mini" ||
+                            !provModels.trim())
+                        ) {
+                          setProvModels("gpt-6-luna, gpt-6.1-terra, gpt-6.2-sol, gpt-6.2-astra");
+                        }
+                        if (!provId && provName === "OpenAI") {
+                          setProvName("OpenAI (ChatGPT)");
+                        }
+                      } else {
+                        stopOAuthPolling();
+                      }
+                      setProvFeedback({ text: "", kind: "info" });
+                    }}
+                  >
+                    {modeVal === "chatgpt-oauth"
+                      ? t("settings.provAuthChatGptOAuth")
+                      : t("settings.provAuthApiKey")}
+                  </button>
+                );
+              })}
+            </div>
+            {isOpenAiOAuthMode && (
+              <div
+                id="openai-oauth-panel"
+                className={`oauth-auth-card${isOAuthConnected ? " is-connected" : ""}`}
+              >
+                <div className="oauth-auth-card-desc">
+                  {isOAuthConnected
+                    ? oauthConnectedInfo?.email
+                      ? t("settings.provOAuthConnectedBadge", { email: oauthConnectedInfo.email })
+                      : t("settings.provOAuthConnectedBadgeAnon")
+                    : t("settings.provOAuthHint")}
+                </div>
+                <div className="oauth-auth-card-actions">
+                  <button
+                    id="openai-oauth-login-btn"
+                    type="button"
+                    className="skill-pill-btn is-primary"
+                    disabled={oauthBusy}
+                    onClick={startOpenAiOAuthLogin}
+                  >
+                    {isOAuthConnected
+                      ? t("settings.provOAuthReauthBtn")
+                      : t("settings.provOAuthLoginBtn")}
+                  </button>
+                  {isOAuthConnected && (
+                    <>
+                      <button
+                        id="openai-oauth-refresh-models-btn"
+                        type="button"
+                        className="skill-pill-btn"
+                        disabled={oauthBusy}
+                        onClick={async () => {
+                          setOauthBusy(true);
+                          try {
+                            const res = await apiJson("/api/providers/openai-oauth/models", {
+                              method: "POST",
+                              body: JSON.stringify({ providerId: oauthTargetProviderId }),
+                            });
+                            if (Array.isArray(res.models) && res.models.length > 0) {
+                              setProvModels(res.models.join(", "));
+                            }
+                            await refreshSettingsFromServer();
+                            const count = Array.isArray(res.models) ? res.models.length : 0;
+                            showToast(
+                              res.source === "fallback"
+                                ? t("settings.provOAuthModelsFallbackToast", {
+                                    count,
+                                    reason: res.warning || (res.upstreamStatus ? `HTTP ${res.upstreamStatus}` : "timeout"),
+                                  })
+                                : t("settings.provOAuthModelsRefreshedToast", { count })
+                            );
+                          } catch (err: any) {
+                            showToast(
+                              t("settings.provOAuthFailedToast", { error: err?.message || "unknown" })
+                            );
+                          } finally {
+                            setOauthBusy(false);
+                          }
+                        }}
+                      >
+                        {t("settings.provOAuthRefreshModelsBtn")}
+                      </button>
+                      <button
+                        id="openai-oauth-disconnect-btn"
+                        type="button"
+                        className="skill-pill-btn"
+                        disabled={oauthBusy}
+                        onClick={async () => {
+                          setOauthBusy(true);
+                          try {
+                            await apiJson("/api/providers/openai-oauth/disconnect", {
+                              method: "POST",
+                              body: JSON.stringify({ providerId: oauthTargetProviderId }),
+                            });
+                            await refreshSettingsFromServer();
+                            refreshSystemDiagnostics(false);
+                            showToast(t("settings.provOAuthDisconnectedToast"));
+                          } catch (err: any) {
+                            showToast(
+                              t("settings.provOAuthFailedToast", { error: err?.message || "unknown" })
+                            );
+                          } finally {
+                            setOauthBusy(false);
+                          }
+                        }}
+                      >
+                        {t("settings.provOAuthDisconnectBtn")}
+                      </button>
+                    </>
+                  )}
+                </div>
+                {oauthWaiting && (
+                  <div id="openai-oauth-waiting-bar" className="oauth-auth-waiting-bar">
+                    <span>{t("settings.provOAuthWaiting")}</span>
+                    <div className="oauth-auth-waiting-actions">
+                      {oauthAuthorizeUrl && (
+                        <button
+                          id="openai-oauth-reopen-btn"
+                          type="button"
+                          className="skill-pill-btn"
+                          onClick={() => window.open(oauthAuthorizeUrl, "_blank", "noopener")}
+                        >
+                          {t("settings.provOAuthReopenBtn")}
+                        </button>
+                      )}
+                      <button
+                        id="openai-oauth-cancel-wait-btn"
+                        type="button"
+                        className="skill-pill-btn"
+                        onClick={() => {
+                          stopOAuthPolling();
+                          setProvFeedback({ text: "", kind: "info" });
+                        }}
+                      >
+                        {t("settings.provOAuthCancelWaitBtn")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
-        <label className="field-group">
-          <span>{t("settings.provModelsLabel")}</span>
-          <textarea
-            id="provider-models-input"
-            className="is-compact-textarea"
-            rows={2}
-            placeholder={t("settings.provModelsPh")}
-            aria-label={t("settings.provModelsAria")}
-            value={provModels}
-            onChange={(e) => setProvModels(e.target.value)}
-          />
-        </label>
+        {!isOpenAiOAuthMode && (
+          <div className="field-group">
+            <div className="mail-label-row">
+              <span>
+                {t("settings.provApiKeyLabel")}
+                {provId ? t("settings.provApiKeyKeepHint") : ""}
+              </span>
+              <button
+                type="button"
+                className="mail-secret-toggle"
+                onClick={() => setProvShowKey((v) => !v)}
+              >
+                {provShowKey ? t("common.hide") : t("common.show")}
+              </button>
+            </div>
+            <input
+              id="provider-api-key-input"
+              type={provShowKey ? "text" : "password"}
+              placeholder={t("settings.provApiKeyPh")}
+              aria-label={t("settings.provApiKeyAria")}
+              autoComplete="off"
+              value={provApiKey}
+              onChange={(e) => setProvApiKey(e.target.value)}
+            />
+          </div>
+        )}
 
-        <label className="field-group">
-          <span>{t("settings.provImageModelsLabel")}</span>
-          <textarea
-            id="provider-image-models-input"
-            className="is-compact-textarea"
-            rows={1}
-            placeholder={t("settings.provImageModelsPh")}
-            aria-label={t("settings.provImageModelsAria")}
-            value={provImageModels}
-            onChange={(e) => setProvImageModels(e.target.value)}
-          />
-        </label>
+        {!isOpenAiOAuthMode && (
+          <label className="field-group">
+            <span>
+              {t("settings.provBaseUrlLabel", {
+                hint:
+                  provType === "openai-compatible"
+                    ? t("settings.provBaseUrlRequiredHint")
+                    : t("settings.provBaseUrlOptionalHint"),
+              })}
+            </span>
+            <input
+              id="provider-base-url-input"
+              type="url"
+              placeholder={t("settings.provBaseUrlPh")}
+              aria-label={t("settings.provBaseUrlAria")}
+              value={provBaseUrl}
+              onChange={(e) => setProvBaseUrl(e.target.value)}
+            />
+          </label>
+        )}
+
+        {(!isOpenAiOAuthMode || isOAuthConnected) && (
+          <div className="field-group">
+            <div className="mail-label-row">
+              <span>{t("settings.provModelsLabel")}</span>
+              {!isOpenAiOAuthMode && (
+                <button
+                  id="provider-refresh-models-btn"
+                  type="button"
+                  className="mail-secret-toggle"
+                  disabled={refreshingProvModels}
+                  onClick={async () => {
+                    setRefreshingProvModels(true);
+                    try {
+                      const res = await apiJson("/api/providers/models", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          id: provId.trim() || undefined,
+                          type: provType,
+                          ...(provType === "openai" ? { authMode: provAuthMode } : {}),
+                          apiKey: provApiKey.trim(),
+                          baseUrl: provBaseUrl.trim(),
+                          save: Boolean(editingProvObj),
+                        }),
+                      });
+                      if (!res.ok || !Array.isArray(res.models) || res.models.length === 0) {
+                        const errMsg = res.error || t("actions.requestError");
+                        setProvFeedback({
+                          text: t("settings.provModelsRefreshFailedToast", { error: errMsg }),
+                          kind: "error",
+                        });
+                        showToast(t("settings.provModelsRefreshFailedToast", { error: errMsg }));
+                        return;
+                      }
+                      setProvModels(res.models.join(", "));
+                      if (Array.isArray(res.imageModels) && res.imageModels.length > 0) {
+                        setProvImageModels(res.imageModels.join(", "));
+                      }
+                      if (editingProvObj) {
+                        await refreshSettingsFromServer();
+                      }
+                      const msg = t("settings.provModelsRefreshedToast", { count: res.models.length });
+                      setProvFeedback({ text: `✓ ${msg}`, kind: "ok" });
+                      showToast(msg);
+                    } catch (err: any) {
+                      const errMsg = err?.message || t("actions.requestError");
+                      setProvFeedback({
+                        text: t("settings.provModelsRefreshFailedToast", { error: errMsg }),
+                        kind: "error",
+                      });
+                      showToast(t("settings.provModelsRefreshFailedToast", { error: errMsg }));
+                    } finally {
+                      setRefreshingProvModels(false);
+                    }
+                  }}
+                >
+                  {refreshingProvModels
+                    ? t("settings.provRefreshingModels")
+                    : t("settings.provRefreshModelsBtn")}
+                </button>
+              )}
+            </div>
+            <textarea
+              id="provider-models-input"
+              className="is-compact-textarea"
+              rows={2}
+              placeholder={t("settings.provModelsPh")}
+              aria-label={t("settings.provModelsAria")}
+              value={provModels}
+              onChange={(e) => setProvModels(e.target.value)}
+            />
+          </div>
+        )}
+
+        {!isOpenAiOAuthMode && (
+          <label className="field-group">
+            <span>{t("settings.provImageModelsLabel")}</span>
+            <textarea
+              id="provider-image-models-input"
+              className="is-compact-textarea"
+              rows={1}
+              placeholder={t("settings.provImageModelsPh")}
+              aria-label={t("settings.provImageModelsAria")}
+              value={provImageModels}
+              onChange={(e) => setProvImageModels(e.target.value)}
+            />
+          </label>
+        )}
       </div>
 
       <div
@@ -2153,51 +2515,57 @@ export function SettingsModal() {
           type="button"
           className="skill-pill-btn"
           onClick={() => {
+            stopOAuthPolling();
             setProvFormOpen(false);
             setProvId("");
           }}
         >
           {t("common.cancel")}
         </button>
-        <button
-          id="provider-test-btn"
-          type="button"
-          className="skill-pill-btn"
-          onClick={async () => {
-            const models = parseModelsCsv(provModels);
-            setProvFeedback({ text: t("settings.provTestingConn"), kind: "info" });
-            try {
-              const res = await apiJson("/api/providers/test", {
-                method: "POST",
-                body: JSON.stringify({
-                  id: provId.trim() || undefined,
-                  type: provType,
-                  apiKey: provApiKey.trim(),
-                  baseUrl: provBaseUrl.trim(),
-                  models,
-                  model: models[0],
-                }),
-              });
-              setProvFeedback({
-                text: res.ok
-                  ? t("settings.provConnOk", { ms: res.latencyMs })
-                  : t("settings.provConnFail", { error: res.error }),
-                kind: res.ok ? "ok" : "error",
-              });
-            } catch (err: any) {
-              setProvFeedback({ text: `❌ ${err.message}`, kind: "error" });
-            }
-          }}
-        >
-          {t("settings.provTestBtn")}
-        </button>
-        <button
-          id="provider-save-btn"
-          type="submit"
-          className="skill-pill-btn is-primary"
-        >
-          {t("settings.provSaveBtn")}
-        </button>
+        {(!isOpenAiOAuthMode || isOAuthConnected) && (
+          <>
+            <button
+              id="provider-test-btn"
+              type="button"
+              className="skill-pill-btn"
+              onClick={async () => {
+                const models = parseModelsCsv(provModels);
+                setProvFeedback({ text: t("settings.provTestingConn"), kind: "info" });
+                try {
+                  const res = await apiJson("/api/providers/test", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      id: provId.trim() || undefined,
+                      type: provType,
+                      ...(provType === "openai" ? { authMode: provAuthMode } : {}),
+                      apiKey: isOpenAiOAuthMode ? "" : provApiKey.trim(),
+                      baseUrl: isOpenAiOAuthMode ? "https://api.openai.com/v1" : provBaseUrl.trim(),
+                      models,
+                      model: models[0],
+                    }),
+                  });
+                  setProvFeedback({
+                    text: res.ok
+                      ? t("settings.provConnOk", { ms: res.latencyMs })
+                      : t("settings.provConnFail", { error: res.error }),
+                    kind: res.ok ? "ok" : "error",
+                  });
+                } catch (err: any) {
+                  setProvFeedback({ text: `❌ ${err.message}`, kind: "error" });
+                }
+              }}
+            >
+              {t("settings.provTestBtn")}
+            </button>
+            <button
+              id="provider-save-btn"
+              type="submit"
+              className="skill-pill-btn is-primary"
+            >
+              {t("settings.provSaveBtn")}
+            </button>
+          </>
+        )}
       </div>
     </form>
   );
@@ -3886,7 +4254,11 @@ export function SettingsModal() {
               {t("settings.providersGroupTitle")}
             </div>
 
-            {(!provFormOpen || !provId) && renderProviderEditor(false, provFormOpen && !provId)}
+            {(!provFormOpen || !provId || !providers.some((x: any) => x.id === provId)) &&
+              renderProviderEditor(
+                false,
+                provFormOpen && (!provId || !providers.some((x: any) => x.id === provId))
+              )}
 
             <div id="providers-list" className="providers-list">
               {providers.length === 0 ? (
@@ -3947,6 +4319,20 @@ export function SettingsModal() {
                           {isGcpVertex ? (
                             <span className="provider-type-badge is-gcp-vertex">
                               GCP Vertex AI (ADC)
+                            </span>
+                          ) : p.authMode === "chatgpt-oauth" ? (
+                            <span
+                              className={`provider-type-badge${
+                                p.chatgptOauth?.connected ? " is-gcp-vertex" : ""
+                              }`}
+                            >
+                              {p.chatgptOauth?.connected
+                                ? p.chatgptOauth?.email
+                                  ? t("settings.provOAuthConnectedBadge", {
+                                      email: p.chatgptOauth.email,
+                                    })
+                                  : t("settings.provOAuthConnectedBadgeAnon")
+                                : t("settings.provOAuthNotConnectedBadge")}
                             </span>
                           ) : (
                             <span className="provider-type-badge">

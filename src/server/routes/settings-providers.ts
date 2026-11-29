@@ -20,13 +20,16 @@ import {
   sendJson,
 } from "../http-utils.js";
 import {
+  fetchProviderModels,
   isGeminiUsingGcpVertex,
+  isOpenAiUsingChatGptOAuth,
   normalizeProvidersConfig,
   normalizeProviderEntry,
   reconcileRoutingTiers,
   resolveProviderApiKey,
   sanitizeProvidersForClient,
 } from "../../agent/providers/registry.js";
+import { OPENAI_API_BASE } from "../../lib/openai-oauth.js";
 import {
   ROUTING_MODES,
   normalizeRoutingSettings,
@@ -48,6 +51,54 @@ import {
   normalizeMemorySettings,
 } from "../../shared/entities.js";
 import { normalizeScreenPoolSettings } from "../../shared/screen-pool.js";
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sendHtml(res: http.ServerResponse, status: number, html: string): true {
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(html);
+  return true;
+}
+
+function renderOAuthCallbackHtml(ok: boolean, title: string, detail: string): string {
+  const badgeColor = ok ? "#16a34a" : "#dc2626";
+  const badgeText = ok ? "✓" : "✕";
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeHtml(title)}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
+  .card { max-width: 460px; width: 100%; background: #1e293b; border: 1px solid rgba(148,163,184,0.2); border-radius: 16px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.35); text-align: center; }
+  .badge { width: 48px; height: 48px; line-height: 48px; border-radius: 999px; margin: 0 auto 14px; font-size: 24px; font-weight: 700; color: #fff; background: ${badgeColor}; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  p { font-size: 14px; line-height: 1.55; color: #cbd5e1; margin: 0 0 16px; word-break: break-word; }
+  .hint { font-size: 12px; color: #94a3b8; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">${badgeText}</div>
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(detail)}</p>
+    <div class="hint">${ok ? "您可以关闭此页面返回 TwinkleBot / You may close this tab and return to TwinkleBot." : "请关闭此页面并在 TwinkleBot 中重试 / Please close this tab and retry in TwinkleBot."}</div>
+  </div>
+  ${ok ? `<script>setTimeout(function(){try{window.close();}catch(e){}}, 1200);</script>` : ""}
+</body>
+</html>`;
+}
 
 export async function handleSettingsProvidersRoutes(
   req: http.IncomingMessage,
@@ -117,13 +168,20 @@ export async function handleSettingsProvidersRoutes(
               ...body,
               apiKey: incomingKey || existing?.apiKey || "",
             });
+            const chatGptOAuth = isOpenAiUsingChatGptOAuth(nextEntry);
             const resolvedKey = resolveProviderApiKey(nextEntry.apiKey);
             const gcpVertex = isGeminiUsingGcpVertex(
               nextEntry,
               process.env,
               ctx.geminiVertexRuntime
             );
-            if (!resolvedKey && !gcpVertex && nextEntry.type !== "openai-compatible") {
+            if (chatGptOAuth) {
+              if (!ctx.openAiOAuth?.hasConnectedAccount?.(nextEntry.id)) {
+                return sendJson(res, 400, {
+                  error: "尚未完成 ChatGPT 账号授权，请先点击登录授权",
+                });
+              }
+            } else if (!resolvedKey && !gcpVertex && nextEntry.type !== "openai-compatible") {
               return sendJson(res, 400, {
                 error:
                   nextEntry.type === "gemini" && ctx.geminiVertexRuntime?.blockedReason
@@ -142,7 +200,8 @@ export async function handleSettingsProvidersRoutes(
               nextList,
               rawRouting,
               process.env,
-              ctx.geminiVertexRuntime
+              ctx.geminiVertexRuntime,
+              ctx.openAiOAuth
             );
             ctx.store?.writeSettings?.({ providers: nextList, routing: nextRouting });
             const merged = ctx.getMergedSettings();
@@ -152,7 +211,8 @@ export async function handleSettingsProvidersRoutes(
               provider: sanitizeProvidersForClient(
                 [nextEntry],
                 process.env,
-                ctx.geminiVertexRuntime
+                ctx.geminiVertexRuntime,
+                ctx.openAiOAuth
               )[0],
               autoAssignedTiers: autoAssigned,
               ...merged,
@@ -181,9 +241,289 @@ export async function handleSettingsProvidersRoutes(
               ...body,
               apiKey: incomingKey || existing?.apiKey || "",
             },
-            { geminiVertexRuntime: ctx.geminiVertexRuntime }
+            {
+              geminiVertexRuntime: ctx.geminiVertexRuntime,
+              openAiOAuth: ctx.openAiOAuth,
+            }
           );
           return sendJson(res, 200, testResult);
+        }
+
+        if (method === "POST" && pathname === "/api/providers/models") {
+          let body: any;
+          try {
+            body = await parseJsonBody(req);
+          } catch {
+            return sendJson(res, 400, { error: "invalid json" });
+          }
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return sendJson(res, 400, { error: "invalid payload" });
+          }
+          const existingList = ctx.resolveRawProviders();
+          const targetId = body.id ? String(body.id).trim() : "";
+          const existing = targetId
+            ? existingList.find((p) => p.id === targetId)
+            : null;
+          const incomingKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+          const incomingBaseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+          const result = await fetchProviderModels(
+            {
+              ...(existing || {}),
+              ...body,
+              id: existing?.id || targetId || undefined,
+              apiKey: incomingKey || existing?.apiKey || "",
+              baseUrl: incomingBaseUrl || existing?.baseUrl || "",
+            },
+            {
+              geminiVertexRuntime: ctx.geminiVertexRuntime,
+              openAiOAuth: ctx.openAiOAuth,
+            }
+          );
+
+          if (result.ok && body.save === true && existing) {
+            const nextList = existingList.map((p) =>
+              p.id === existing.id
+                ? normalizeProviderEntry({
+                    ...p,
+                    models: result.models.length > 0 ? result.models : p.models,
+                    ...(Array.isArray(result.imageModels) && result.imageModels.length > 0
+                      ? { imageModels: result.imageModels }
+                      : {}),
+                  })
+                : p
+            );
+            const rawRouting = normalizeRoutingSettings(ctx.store?.readSettings?.()?.routing);
+            const { routing: nextRouting } = reconcileRoutingTiers(
+              nextList,
+              rawRouting,
+              process.env,
+              ctx.geminiVertexRuntime,
+              ctx.openAiOAuth
+            );
+            ctx.store?.writeSettings?.({ providers: nextList, routing: nextRouting });
+            ctx.runner?.broadcastGlobal?.({ type: "settings_updated" });
+          }
+
+          return sendJson(res, 200, {
+            ok: result.ok,
+            ...(existing ? { providerId: existing.id } : {}),
+            models: result.models,
+            ...(result.imageModels ? { imageModels: result.imageModels } : {}),
+            source: result.source,
+            ...(result.warning ? { warning: result.warning } : {}),
+            ...(result.error ? { error: result.error } : {}),
+            ...(result.upstreamStatus ? { upstreamStatus: result.upstreamStatus } : {}),
+          });
+        }
+
+        // OpenAI "Sign in with ChatGPT" (SIWC) OAuth routes (must precede /api/providers/:id)
+        if (method === "POST" && pathname === "/api/providers/openai-oauth/start") {
+          if (!ctx.openAiOAuth) {
+            return sendJson(res, 500, { error: "OpenAI OAuth manager is not initialized" });
+          }
+          let body: any = {};
+          try {
+            body = await parseJsonBody(req);
+          } catch {
+            body = {};
+          }
+          const providerId = String(body?.providerId || "").trim() || "openai-chatgpt";
+          const displayName = String(body?.name || "").trim() || undefined;
+          const addr = ctx.server?.address?.();
+          const listenPort =
+            typeof addr === "object" && addr && typeof addr.port === "number"
+              ? addr.port
+              : Number(ctx.finalConfig?.port || 3230);
+          const redirectUri = `http://127.0.0.1:${listenPort}/api/providers/openai-oauth/callback`;
+          const started = ctx.openAiOAuth.startAuthorization({
+            providerId,
+            redirectUri,
+            agentNameHint: "TwinkleBot",
+            displayName,
+          });
+          return sendJson(res, 200, { ok: true, ...started });
+        }
+
+        if (method === "GET" && pathname === "/api/providers/openai-oauth/callback") {
+          if (!ctx.openAiOAuth) {
+            return sendHtml(
+              res,
+              500,
+              renderOAuthCallbackHtml(false, "授权失败 / Authorization Failed", "OpenAI OAuth manager unavailable.")
+            );
+          }
+          const code = url.searchParams.get("code") || undefined;
+          const state = url.searchParams.get("state") || undefined;
+          const clientId = url.searchParams.get("client_id") || undefined;
+          const issuedClientId = url.searchParams.get("issued_client_id") || undefined;
+          const error = url.searchParams.get("error") || undefined;
+          const errorDescription = url.searchParams.get("error_description") || undefined;
+          try {
+            const result = await ctx.openAiOAuth.handleCallback({
+              code,
+              state,
+              clientId,
+              issuedClientId,
+              error,
+              errorDescription,
+            });
+            const existingList = ctx.resolveRawProviders();
+            const existing = existingList.find((p) => p.id === result.providerId);
+            const nextEntry = normalizeProviderEntry({
+              ...(existing || {}),
+              id: result.providerId,
+              type: "openai",
+              name: existing?.name || result.displayName || "OpenAI (ChatGPT)",
+              apiKey: "",
+              baseUrl: existing?.baseUrl || OPENAI_API_BASE,
+              models:
+                existing?.models && existing.models.length > 0
+                  ? existing.models
+                  : result.models,
+              imageModels: existing?.imageModels || [],
+              billingCurrency: existing?.billingCurrency || "USD",
+              authMode: "chatgpt-oauth",
+              enabled: true,
+            });
+            const nextList = existing
+              ? existingList.map((p) => (p.id === nextEntry.id ? nextEntry : p))
+              : [...existingList, nextEntry];
+            const rawRouting = normalizeRoutingSettings(ctx.store?.readSettings?.()?.routing);
+            const { routing: nextRouting } = reconcileRoutingTiers(
+              nextList,
+              rawRouting,
+              process.env,
+              ctx.geminiVertexRuntime,
+              ctx.openAiOAuth
+            );
+            ctx.store?.writeSettings?.({ providers: nextList, routing: nextRouting });
+            try {
+              ctx.runner?.broadcastGlobal?.({ type: "settings_updated" });
+              ctx.runner?.broadcastGlobal?.({
+                type: "openai_oauth_updated",
+                ok: true,
+                providerId: result.providerId,
+                account: result.account,
+                models: result.models,
+              });
+            } catch {}
+            const who = result.account?.email ? `（${result.account.email}）` : "";
+            return sendHtml(
+              res,
+              200,
+              renderOAuthCallbackHtml(
+                true,
+                "ChatGPT 授权成功 / ChatGPT Connected",
+                `已成功接入 OpenAI 订阅授权${who}，可用模型已同步。`
+              )
+            );
+          } catch (err: any) {
+            const errMsg = err?.message || "ChatGPT 授权失败";
+            try {
+              ctx.runner?.broadcastGlobal?.({
+                type: "openai_oauth_updated",
+                ok: false,
+                error: errMsg,
+              });
+            } catch {}
+            return sendHtml(
+              res,
+              400,
+              renderOAuthCallbackHtml(false, "ChatGPT 授权失败 / Authorization Failed", errMsg)
+            );
+          }
+        }
+
+        if (method === "GET" && pathname === "/api/providers/openai-oauth/status") {
+          if (!ctx.openAiOAuth) {
+            return sendJson(res, 500, { error: "OpenAI OAuth manager is not initialized" });
+          }
+          const providerId = String(url.searchParams.get("providerId") || "").trim() || "openai-chatgpt";
+          const state = String(url.searchParams.get("state") || "").trim();
+          return sendJson(res, 200, {
+            ok: true,
+            providerId,
+            oauth: ctx.openAiOAuth.getSanitizedAccount(providerId),
+            flow: state ? ctx.openAiOAuth.getFlowResult(state) : null,
+          });
+        }
+
+        if (method === "POST" && pathname === "/api/providers/openai-oauth/models") {
+          if (!ctx.openAiOAuth) {
+            return sendJson(res, 500, { error: "OpenAI OAuth manager is not initialized" });
+          }
+          let body: any = {};
+          try {
+            body = await parseJsonBody(req);
+          } catch {
+            body = {};
+          }
+          const providerId = String(body?.providerId || "").trim() || "openai-chatgpt";
+          if (!ctx.openAiOAuth.hasConnectedAccount(providerId)) {
+            return sendJson(res, 400, { error: "尚未完成 ChatGPT 账号授权" });
+          }
+          const detailed = await ctx.openAiOAuth.fetchAvailableModelsDetailed(providerId);
+          const models = detailed.models;
+          if (body?.save !== false) {
+            const existingList = ctx.resolveRawProviders();
+            const existing = existingList.find((p) => p.id === providerId);
+            if (existing) {
+              const nextList = existingList.map((p) =>
+                p.id === providerId ? { ...p, models } : p
+              );
+              const rawRouting = normalizeRoutingSettings(ctx.store?.readSettings?.()?.routing);
+              const { routing: nextRouting } = reconcileRoutingTiers(
+                nextList,
+                rawRouting,
+                process.env,
+                ctx.geminiVertexRuntime,
+                ctx.openAiOAuth
+              );
+              ctx.store?.writeSettings?.({ providers: nextList, routing: nextRouting });
+              ctx.runner?.broadcastGlobal?.({ type: "settings_updated" });
+            }
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            providerId,
+            models,
+            source: detailed.source,
+            ...(detailed.error ? { warning: detailed.error } : {}),
+            ...(detailed.status ? { upstreamStatus: detailed.status } : {}),
+          });
+        }
+
+        if (method === "POST" && pathname === "/api/providers/openai-oauth/disconnect") {
+          if (!ctx.openAiOAuth) {
+            return sendJson(res, 500, { error: "OpenAI OAuth manager is not initialized" });
+          }
+          let body: any = {};
+          try {
+            body = await parseJsonBody(req);
+          } catch {
+            body = {};
+          }
+          const providerId = String(body?.providerId || "").trim() || "openai-chatgpt";
+          await ctx.openAiOAuth.disconnect(providerId);
+          const existingList = ctx.resolveRawProviders();
+          const rawRouting = normalizeRoutingSettings(ctx.store?.readSettings?.()?.routing);
+          const { routing: nextRouting } = reconcileRoutingTiers(
+            existingList,
+            rawRouting,
+            process.env,
+            ctx.geminiVertexRuntime,
+            ctx.openAiOAuth
+          );
+          ctx.store?.writeSettings?.({ providers: existingList, routing: nextRouting });
+          const merged = ctx.getMergedSettings();
+          ctx.runner?.broadcastGlobal?.({ type: "settings_updated" });
+          ctx.runner?.broadcastGlobal?.({
+            type: "openai_oauth_updated",
+            ok: true,
+            disconnected: true,
+            providerId,
+          });
+          return sendJson(res, 200, { ok: true, ...merged });
         }
 
         const providerItemMatch = pathname.match(/^\/api\/providers\/([^/]+)$/);
@@ -224,7 +564,8 @@ export async function handleSettingsProvidersRoutes(
             nextList,
             rawRouting,
             process.env,
-            ctx.geminiVertexRuntime
+            ctx.geminiVertexRuntime,
+            ctx.openAiOAuth
           );
           ctx.store?.writeSettings?.({ providers: nextList, routing: nextRouting });
           const merged = ctx.getMergedSettings();
@@ -234,7 +575,8 @@ export async function handleSettingsProvidersRoutes(
             provider: sanitizeProvidersForClient(
               [nextEntry],
               process.env,
-              ctx.geminiVertexRuntime
+              ctx.geminiVertexRuntime,
+              ctx.openAiOAuth
             )[0],
             autoAssignedTiers: autoAssigned,
             ...merged,
@@ -248,6 +590,7 @@ export async function handleSettingsProvidersRoutes(
           if (nextList.length === existingList.length) {
             return sendJson(res, 404, { error: "provider not found" });
           }
+          await ctx.openAiOAuth?.disconnect?.(targetId);
           const rawRouting = normalizeRoutingSettings(ctx.store?.readSettings?.()?.routing);
           if (rawRouting.tiers) {
             for (const tierKey of ["fast", "medium", "advanced", "image"]) {
@@ -260,7 +603,8 @@ export async function handleSettingsProvidersRoutes(
             nextList,
             rawRouting,
             process.env,
-            ctx.geminiVertexRuntime
+            ctx.geminiVertexRuntime,
+            ctx.openAiOAuth
           );
           const rawBilling = ctx.store?.readSettings?.()?.providerBilling;
           const nextBilling =
@@ -312,13 +656,20 @@ export async function handleSettingsProvidersRoutes(
               apiKey: incomingKey || existing?.apiKey || "",
               enabled: true,
             });
+            const chatGptOAuth = isOpenAiUsingChatGptOAuth(entry);
             const resolvedKey = resolveProviderApiKey(entry.apiKey);
             const gcpVertex = isGeminiUsingGcpVertex(
               entry,
               process.env,
               ctx.geminiVertexRuntime
             );
-            if (!resolvedKey && !gcpVertex && entry.type !== "openai-compatible") {
+            if (chatGptOAuth) {
+              if (!ctx.openAiOAuth?.hasConnectedAccount?.(entry.id)) {
+                return sendJson(res, 400, {
+                  error: "尚未完成 ChatGPT 账号授权，请先点击登录授权",
+                });
+              }
+            } else if (!resolvedKey && !gcpVertex && entry.type !== "openai-compatible") {
               return sendJson(res, 400, {
                 error:
                   entry.type === "gemini" && ctx.geminiVertexRuntime?.blockedReason
