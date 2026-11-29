@@ -32,6 +32,7 @@ import {
 } from "../../state/helpers.js";
 import { getState, setState, useStore } from "../../state/store.js";
 import { SessionAvatar } from "../common/AvatarView.js";
+import { AppSelect } from "../common/AppSelect.js";
 import { getMemoryCategoryLabelKey } from "../common/SharedPanels.js";
 
 function handleDialogOutsideFallback(
@@ -558,7 +559,7 @@ export function SecondaryModals() {
               }))
             }
           />
-          <select
+          <AppSelect
             id="bot-memory-modal-category-select"
             className="inline-text-input"
             aria-label={t("memory.categoryLabel")}
@@ -574,7 +575,7 @@ export function SecondaryModals() {
                 {t("memory.categoryLabel")}: {t(getMemoryCategoryLabelKey(cat))}
               </option>
             ))}
-          </select>
+          </AppSelect>
           <textarea
             id="bot-memory-modal-content-input"
             className="inline-textarea"
@@ -644,9 +645,12 @@ export function SecondaryModals() {
             onChange={(e) => setSchedTitle(e.target.value)}
           />
           <div className="inline-form-grid">
-            <select
+            <AppSelect
               id="sched-repeat-select"
               className="inline-text-input"
+              aria-label={
+                editingScheduleId ? t("schedule.modalEditTitle") : t("schedule.modalCreateTitle")
+              }
               value={schedRepeat}
               onChange={(e) => {
                 const next = e.target.value;
@@ -685,7 +689,7 @@ export function SecondaryModals() {
               {supportsCronSchedules && (
                 <option value="cron">{t("schedule.repeatCron")}</option>
               )}
-            </select>
+            </AppSelect>
             <input
               id="sched-label-input"
               type="text"

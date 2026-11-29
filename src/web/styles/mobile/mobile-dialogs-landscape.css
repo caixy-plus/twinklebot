@@ -450,20 +450,37 @@
 }
 
 
-/* Bot Computer Desktop Overlay: portrait top-aligned (#12) + landscape widescreen desktop mode */
+/* Bot Computer Desktop Overlay: OPPO O+互联 style portrait centering + auto-zoom keyboard + landscape widescreen */
 .bot-screen-overlay {
-  justify-content: flex-start;
-  padding: calc(max(12px, env(safe-area-inset-top)) + 44px) 10px max(14px, env(safe-area-inset-bottom));
+  justify-content: space-between;
+  background: #0a0a0c;
+  padding: calc(max(12px, env(safe-area-inset-top)) + 48px) 10px max(14px, env(safe-area-inset-bottom));
 }
 
 .bot-screen-overlay:not([data-landscape-desktop="true"]) .screen-stage-outer {
-  flex: 0 0 auto;
-  align-items: flex-start;
-  margin-top: 4px;
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  margin-top: 0;
 }
 
 .bot-screen-overlay:not([data-landscape-desktop="true"]) .screen-bottom-pill-wrap {
-  margin-top: 14px;
+  margin-top: 10px;
+  flex-shrink: 0;
+}
+
+.bot-screen-overlay[data-keyboard-open="true"]:not([data-landscape-desktop="true"]) {
+  padding-bottom: calc(var(--bc-kb-inset, 0px) + 72px);
+}
+
+.bot-screen-overlay[data-keyboard-open="true"]:not([data-landscape-desktop="true"]) .screen-bottom-pill-wrap {
+  display: none;
+}
+
+.screen-zoom-pill {
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
 }
 
 .screen-exit-btn {
@@ -471,10 +488,10 @@
   right: max(12px, env(safe-area-inset-right));
 }
 
-.screen-stage-frame {
+.bot-screen-overlay:not([data-landscape-desktop="true"]) .screen-stage-frame {
   width: 100% !important;
   height: auto;
-  max-height: calc(100dvh - 180px);
+  max-height: 100%;
   border-radius: 14px;
 }
 
@@ -482,6 +499,13 @@
   justify-content: center;
   padding: max(4px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   background: #000000;
+}
+
+.bot-screen-overlay[data-landscape-desktop="true"] .screen-zoom-pill {
+  top: max(10px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  background: rgba(24, 24, 27, 0.78);
+  backdrop-filter: blur(8px);
 }
 
 .bot-screen-overlay[data-landscape-desktop="true"] .screen-keyboard-btn {
@@ -526,4 +550,26 @@
 .bot-screen-overlay[data-landscape-desktop="true"] .screen-control-pill {
   background: rgba(24, 24, 27, 0.82);
   backdrop-filter: blur(10px);
+}
+
+.app-select-sheet {
+  max-height: min(74dvh, 560px);
+}
+
+.app-select-sheet .app-select-option {
+  min-height: 48px;
+  padding: 12px 14px;
+  font-size: 15px;
+  border-radius: 12px;
+}
+
+.app-select-trigger.settings-select {
+  min-height: 38px;
+  font-size: 14px;
+}
+
+.app-select-trigger.inline-text-input,
+.settings-inline-editor .app-select-trigger {
+  min-height: 44px;
+  font-size: 15px;
 }

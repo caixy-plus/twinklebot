@@ -785,6 +785,7 @@
       "file": "test/e2e/p1-mobile-ux-and-gestures.e2e.ts",
       "compiledFile": "e2e/p1-mobile-ux-and-gestures.e2e.js",
       "sourceGlobs": [
+        "src/web/components/common/AppSelect.tsx",
         "src/web/components/mobile/MobileSheets.tsx",
         "src/web/mobile-bridge.ts",
         "src/web/mobile-ui.ts",

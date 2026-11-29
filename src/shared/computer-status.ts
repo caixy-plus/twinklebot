@@ -182,3 +182,129 @@ export function resolveBotComputerStatusDisplay(
     settingsOfflineReason,
   };
 }
+
+export const REMOTE_ZOOM_MIN = 1;
+export const REMOTE_ZOOM_MAX = 3.2;
+export const REMOTE_ZOOM_PRESETS = [1, 1.8, 2.4] as const;
+
+export interface RemoteFocusAnchor {
+  nx: number;
+  ny: number;
+}
+
+export interface RemoteViewportState {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+function clampNum(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Picks an automatic readability zoom factor when opening the mobile remote keyboard.
+ * Large desktop viewports (>= 720px frame width) stay unzoomed at 1x.
+ */
+export function computeFocusZoomScale({
+  frameWidth,
+  isPortrait,
+}: {
+  frameWidth: number;
+  isPortrait: boolean;
+}): number {
+  if (!Number.isFinite(frameWidth) || frameWidth >= 720) {
+    return 1;
+  }
+  if (isPortrait) {
+    return Math.round(Math.min(2.35, Math.max(1.85, 760 / Math.max(240, frameWidth))) * 100) / 100;
+  }
+  return Math.round(Math.min(1.8, Math.max(1.45, 760 / Math.max(320, frameWidth))) * 100) / 100;
+}
+
+/**
+ * Clamps remote viewport zoom and pan offsets so the scaled frame never drifts off-stage.
+ */
+export function clampRemoteViewportPan({
+  zoom,
+  panX,
+  panY,
+  stageWidth,
+  stageHeight,
+  frameWidth,
+  frameHeight,
+}: {
+  zoom: number;
+  panX: number;
+  panY: number;
+  stageWidth: number;
+  stageHeight: number;
+  frameWidth: number;
+  frameHeight: number;
+}): RemoteViewportState {
+  const clampedZoom = Math.round(clampNum(zoom, REMOTE_ZOOM_MIN, REMOTE_ZOOM_MAX) * 100) / 100;
+  if (
+    clampedZoom <= 1.001 ||
+    !Number.isFinite(stageWidth) ||
+    !Number.isFinite(stageHeight) ||
+    !Number.isFinite(frameWidth) ||
+    !Number.isFinite(frameHeight) ||
+    stageWidth <= 0 ||
+    stageHeight <= 0 ||
+    frameWidth <= 0 ||
+    frameHeight <= 0
+  ) {
+    return { zoom: 1, panX: 0, panY: 0 };
+  }
+  const maxTx = Math.max(0, (frameWidth * clampedZoom - stageWidth) / 2);
+  const maxTy = Math.max(0, (frameHeight * clampedZoom - stageHeight) / 2);
+  return {
+    zoom: clampedZoom,
+    panX: Math.round(clampNum(panX, -maxTx, maxTx) * 10) / 10 || 0,
+    panY: Math.round(clampNum(panY, -maxTy, maxTy) * 10) / 10 || 0,
+  };
+}
+
+/**
+ * Computes a clamped viewport centering the normalized `(nx, ny)` anchor in the stage.
+ */
+export function computeFocusViewportForAnchor({
+  anchor,
+  zoom,
+  stageWidth,
+  stageHeight,
+  frameWidth,
+  frameHeight,
+}: {
+  anchor: RemoteFocusAnchor;
+  zoom: number;
+  stageWidth: number;
+  stageHeight: number;
+  frameWidth: number;
+  frameHeight: number;
+}): RemoteViewportState {
+  const nx = clampNum(anchor?.nx ?? 0.5, 0, 1);
+  const ny = clampNum(anchor?.ny ?? 0.5, 0, 1);
+  const effectiveZoom = clampNum(zoom, REMOTE_ZOOM_MIN, REMOTE_ZOOM_MAX);
+  const rawPanX = -(nx - 0.5) * frameWidth * effectiveZoom;
+  const rawPanY = -(ny - 0.5) * frameHeight * effectiveZoom;
+  return clampRemoteViewportPan({
+    zoom: effectiveZoom,
+    panX: rawPanX,
+    panY: rawPanY,
+    stageWidth,
+    stageHeight,
+    frameWidth,
+    frameHeight,
+  });
+}
+
+/**
+ * Cycles through the quick remote zoom presets: 1x -> 1.8x -> 2.4x -> 1x.
+ */
+export function cycleNextZoomPreset(currentZoom: number): number {
+  if (!Number.isFinite(currentZoom) || currentZoom < 1.35) return 1.8;
+  if (currentZoom < 2.1) return 2.4;
+  return 1;
+}

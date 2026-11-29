@@ -30,6 +30,7 @@ import {
 import { getState, setState, useStore } from "../../state/store.js";
 import { isRemoteAccountOffline } from "../../services/network-monitor.js";
 import { useI18n } from "../../services/i18n.js";
+import { AppSelect } from "../common/AppSelect.js";
 import {
   resolveSkillIconName,
   StatusText,
@@ -1096,6 +1097,7 @@ export function SkillsStoreModal() {
     <form
       id="custom-skill-editor-form"
       className={`custom-skill-editor${inline ? " is-inline-row-editor" : ""}`}
+      noValidate
       hidden={!visible}
       onSubmit={handleSaveCustomSkill}
     >
@@ -3390,9 +3392,10 @@ export function SkillsStoreModal() {
 
                         <div className="mail-field">
                           <label htmlFor="channel-mode-select">{t("channel.connectionMode")}</label>
-                          <select
+                          <AppSelect
                             id="channel-mode-select"
                             className="inline-text-input"
+                            aria-label={t("channel.connectionMode")}
                             value={chMode}
                             onChange={(e) => setChMode(e.target.value)}
                           >
@@ -3407,7 +3410,7 @@ export function SkillsStoreModal() {
                                 <option value="webhook">{t("channel.modeWebhook")}</option>
                               </>
                             )}
-                          </select>
+                          </AppSelect>
                           {chMode === "webhook" && (
                             <span
                               className="mail-field-hint"
@@ -3528,15 +3531,16 @@ export function SkillsStoreModal() {
                                 <label htmlFor="channel-fs-domain-select">
                                   {t("channel.feishuDomain")}
                                 </label>
-                                <select
+                                <AppSelect
                                   id="channel-fs-domain-select"
                                   className="inline-text-input"
+                                  aria-label={t("channel.feishuDomain")}
                                   value={chFsDomain}
                                   onChange={(e) => setChFsDomain(e.target.value)}
                                 >
                                   <option value="feishu">{t("channel.feishuDomainChinaOpt")}</option>
                                   <option value="lark">Lark International (open.larksuite.com)</option>
-                                </select>
+                                </AppSelect>
                               </div>
                               <div className="mail-field">
                                 <label htmlFor="channel-fs-appid-input">
@@ -3661,9 +3665,10 @@ export function SkillsStoreModal() {
                           <label htmlFor="channel-default-session-select">
                             {t("channel.targetBot")}
                           </label>
-                          <select
+                          <AppSelect
                             id="channel-default-session-select"
                             className="inline-text-input"
+                            aria-label={t("channel.targetBot")}
                             value={chTargetBotId}
                             onChange={(e) => setChTargetBotId(e.target.value)}
                           >
@@ -3675,7 +3680,7 @@ export function SkillsStoreModal() {
                                   {s.title || s.id}
                                 </option>
                               ))}
-                          </select>
+                          </AppSelect>
                         </div>
 
                         {supportsMultiBotChannels && (
@@ -3807,15 +3812,16 @@ export function SkillsStoreModal() {
                           <label htmlFor="channel-approval-mode-select">
                             {t("channel.approvalMode")}
                           </label>
-                          <select
+                          <AppSelect
                             id="channel-approval-mode-select"
                             className="inline-text-input"
+                            aria-label={t("channel.approvalMode")}
                             value={chApprovalMode}
                             onChange={(e) => setChApprovalMode(e.target.value)}
                           >
                             <option value="channel_and_app">{t("channel.approvalBoth")}</option>
                             <option value="app_only">{t("channel.approvalAppOnly")}</option>
-                          </select>
+                          </AppSelect>
                         </div>
 
                         <div

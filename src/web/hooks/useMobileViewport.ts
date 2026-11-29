@@ -20,6 +20,7 @@ import {
 import { dismissLanOfflineModal } from "../services/api-client.js";
 import { shouldShowAccountDisconnectedGate } from "../services/network-monitor.js";
 import { getState, setState } from "../state/store.js";
+import { dismissOpenAppSelect } from "../components/common/AppSelect.js";
 
 export function useMobileViewport(chatStageRef: RefObject<HTMLElement | null>) {
   useEffect(() => {
@@ -74,6 +75,7 @@ export function useMobileViewport(chatStageRef: RefObject<HTMLElement | null>) {
     chatStage?.addEventListener("touchcancel", handleTouchCancel, { passive: true });
 
     const unsubBack = onHardwareBackButton(() => {
+      if (dismissOpenAppSelect()) return;
       const s = getState();
 
       // While the blocking Account Disconnected Gate is active, never dismiss back into

@@ -91,6 +91,7 @@ import {
   useI18n,
 } from "../../services/i18n.js";
 import { StatusText, UiIcon } from "../common/Icon.js";
+import { AppSelect } from "../common/AppSelect.js";
 import { NetworkStatusBanner } from "../common/NetworkStatusBanner.js";
 import {
   MemoryMetaBadges,
@@ -1864,7 +1865,7 @@ export function SettingsModal() {
         </label>
         <label className="field-group">
           <span>{t("memory.categoryLabel")}</span>
-          <select
+          <AppSelect
             id="memory-category-input"
             aria-label={t("memory.categoryLabel")}
             value={normalizeMemoryCategory(memCategory)}
@@ -1875,7 +1876,7 @@ export function SettingsModal() {
                 {t(getMemoryCategoryLabelKey(cat))}
               </option>
             ))}
-          </select>
+          </AppSelect>
         </label>
         <label className="field-group">
           <span>{t("settings.memEditorContentLabel")}</span>
@@ -2177,7 +2178,7 @@ export function SettingsModal() {
             </label>
             <label className="field-group custom-skill-slug-field">
               <span>{t("settings.provCurrencyLabel")}</span>
-              <select
+              <AppSelect
                 id="provider-billing-currency-select"
                 aria-label={t("settings.provCurrencyLabel")}
                 value={provCurrency}
@@ -2185,7 +2186,7 @@ export function SettingsModal() {
               >
                 <option value="USD">{t("settings.provCurrencyUsd")}</option>
                 <option value="CNY">{t("settings.provCurrencyCny")}</option>
-              </select>
+              </AppSelect>
             </label>
           </div>
         )}
@@ -2585,15 +2586,16 @@ export function SettingsModal() {
         <div className="custom-skill-row-two">
           <label className="field-group custom-skill-slug-field">
             <span>{t("settings.vaultCatLabel")}</span>
-            <select
+            <AppSelect
               id="vault-cat-input"
+              aria-label={t("settings.vaultCatLabel")}
               value={vaultCat}
               onChange={(e) => setVaultCat(e.target.value)}
             >
               <option value="contact">{t("settings.vaultCatContact")}</option>
               <option value="credential">{t("settings.vaultCatCredential")}</option>
               <option value="login">{t("settings.vaultCatLogin")}</option>
-            </select>
+            </AppSelect>
           </label>
           <label className="field-group custom-skill-name-field">
             <span>{t("settings.vaultNameLabel")}</span>
@@ -2767,7 +2769,8 @@ export function SettingsModal() {
         <div className="custom-skill-row-two">
           <label className="field-group custom-skill-name-field">
             <span>{t("settings.permTargetToolLabel")}</span>
-            <select
+            <AppSelect
+              aria-label={t("settings.permTargetToolLabel")}
               value={editRuleTool}
               onChange={(e) => setEditRuleTool(e.target.value)}
             >
@@ -2780,7 +2783,7 @@ export function SettingsModal() {
                 !permissionRuleTools.some(([val]) => val === editRuleTool) && (
                   <option value={editRuleTool}>{editRuleTool}</option>
                 )}
-            </select>
+            </AppSelect>
           </label>
           <label className="field-group custom-skill-slug-field">
             <span>{t("settings.permPatternLabel")}</span>
@@ -3072,7 +3075,7 @@ export function SettingsModal() {
                   <div className="settings-row-title">{t("lang.label")}</div>
                   <div className="settings-row-sub">{t("lang.desc")}</div>
                 </div>
-                <select
+                <AppSelect
                   id="setting-language-select"
                   className="settings-select"
                   aria-label={t("lang.label")}
@@ -3082,12 +3085,12 @@ export function SettingsModal() {
                   <option value="system">{t("lang.system")}</option>
                   <option value="zh-CN">{t("lang.zhCN")}</option>
                   <option value="en">{t("lang.en")}</option>
-                </select>
+                </AppSelect>
               </div>
               <div className="settings-divider" />
               <div className="settings-item-row">
                 <span className="settings-row-title">{t("theme.label")}</span>
-                <select
+                <AppSelect
                   id="setting-theme-select"
                   className="settings-select"
                   aria-label={t("theme.label")}
@@ -3097,12 +3100,12 @@ export function SettingsModal() {
                   <option value="system">{t("theme.system")}</option>
                   <option value="light">{t("theme.light")}</option>
                   <option value="dark">{t("theme.dark")}</option>
-                </select>
+                </AppSelect>
               </div>
               <div className="settings-divider" />
               <div className="settings-item-row">
                 <span className="settings-row-title">{t("accent.label")}</span>
-                <select
+                <AppSelect
                   id="setting-accent-mode"
                   className="settings-select"
                   aria-label={t("accent.label")}
@@ -3118,7 +3121,7 @@ export function SettingsModal() {
                 >
                   <option value="bot">{t("accent.bot")}</option>
                   <option value="default">{t("accent.custom")}</option>
-                </select>
+                </AppSelect>
               </div>
               <div className="settings-divider" />
               <div className="settings-item-row">
@@ -3174,7 +3177,7 @@ export function SettingsModal() {
                     {t("settings.routingModeDesc")}
                   </div>
                 </div>
-                <select
+                <AppSelect
                   id="setting-routing-mode"
                   className="settings-select"
                   aria-label={t("settings.routingModeTitle")}
@@ -3192,7 +3195,7 @@ export function SettingsModal() {
                   <option value="economy">{t("settings.routingModeEconomy")}</option>
                   <option value="balanced">{t("settings.routingModeBalanced")}</option>
                   <option value="quality">{t("settings.routingModeQuality")}</option>
-                </select>
+                </AppSelect>
               </div>
               <div className="settings-divider" />
               <div className="settings-item-row">
@@ -3443,7 +3446,7 @@ export function SettingsModal() {
                   <div className="memory-auto-mode-title">{t("settings.memoryAutoModeLabel")}</div>
                   <div className="memory-auto-mode-hint">{t("settings.memoryAutoModeHint")}</div>
                 </div>
-                <select
+                <AppSelect
                   id="memory-auto-mode-select"
                   className="settings-select"
                   aria-label={t("settings.memoryAutoModeLabel")}
@@ -3460,7 +3463,7 @@ export function SettingsModal() {
                 >
                   <option value="strict">{t("settings.memoryAutoModeStrict")}</option>
                   <option value="explicit_only">{t("settings.memoryAutoModeExplicit")}</option>
-                </select>
+                </AppSelect>
               </div>
             )}
 
@@ -3714,9 +3717,10 @@ export function SettingsModal() {
                         <div className="relay-field-row">
                           <label className="relay-field">
                             <span className="relay-field-label">{t("relay.modeLabel")}</span>
-                            <select
+                            <AppSelect
                               id="relay-mode-select"
                               className="settings-select"
+                              aria-label={t("relay.modeLabel")}
                               value={relayModeDraft}
                               onChange={(e) =>
                                 setRelayModeDraft(e.target.value as "off" | "frpc" | "external")
@@ -3725,7 +3729,7 @@ export function SettingsModal() {
                               <option value="off">{t("relay.modeOff")}</option>
                               <option value="frpc">{t("relay.modeFrpc")}</option>
                               <option value="external">{t("relay.modeExternal")}</option>
-                            </select>
+                            </AppSelect>
                           </label>
 
                           <label className="relay-field">
@@ -3833,9 +3837,10 @@ export function SettingsModal() {
                               </label>
                               <label className="relay-field">
                                 <span className="relay-field-label">{t("relay.frpcProtocolLabel")}</span>
-                                <select
+                                <AppSelect
                                   id="relay-frpc-protocol"
                                   className="settings-select"
+                                  aria-label={t("relay.frpcProtocolLabel")}
                                   value={relayProtocolDraft}
                                   onChange={(e) =>
                                     setRelayProtocolDraft(e.target.value as "wss" | "tcp" | "quic")
@@ -3844,7 +3849,7 @@ export function SettingsModal() {
                                   <option value="wss">WSS (TLS)</option>
                                   <option value="tcp">TCP</option>
                                   <option value="quic">QUIC</option>
-                                </select>
+                                </AppSelect>
                               </label>
                               <label className="relay-field">
                                 <span className="relay-field-label">{t("relay.frpcWsPathLabel")}</span>
@@ -4070,9 +4075,10 @@ export function SettingsModal() {
                           </label>
                           <label className="relay-field">
                             <span className="relay-field-label">{t("relay.modeLabel")}</span>
-                            <select
+                            <AppSelect
                               id="relay-tpl-mode"
                               className="settings-select"
+                              aria-label={t("relay.modeLabel")}
                               value={relayTplMode}
                               onChange={(e) =>
                                 setRelayTplMode(e.target.value as "subdomain" | "subpath")
@@ -4080,7 +4086,7 @@ export function SettingsModal() {
                             >
                               <option value="subdomain">{t("relay.templatesPathModeSubdomain")}</option>
                               <option value="subpath">{t("relay.templatesPathModeSubpath")}</option>
-                            </select>
+                            </AppSelect>
                           </label>
                           {relayTplMode === "subpath" && (
                             <label className="relay-field relay-field-full">
@@ -4204,7 +4210,7 @@ export function SettingsModal() {
                       <div className="settings-row-title">{title}</div>
                       <div className="settings-row-sub">{sub}</div>
                     </div>
-                    <select
+                    <AppSelect
                       id={selId}
                       className="settings-select tier-select"
                       aria-label={aria}
@@ -4220,7 +4226,7 @@ export function SettingsModal() {
                           </option>
                         ))
                       )}
-                    </select>
+                    </AppSelect>
                   </div>
                 </Fragment>
               ))}
@@ -4233,7 +4239,7 @@ export function SettingsModal() {
                     {t("settings.tierImageDesc")}
                   </div>
                 </div>
-                <select
+                <AppSelect
                   id="tier-image-select"
                   className="settings-select tier-select"
                   aria-label={t("settings.tierImageAria")}
@@ -4246,7 +4252,7 @@ export function SettingsModal() {
                       {o.label}
                     </option>
                   ))}
-                </select>
+                </AppSelect>
               </div>
             </div>
 
@@ -4511,7 +4517,7 @@ export function SettingsModal() {
                     {t("settings.computerHostExecDesc")}
                   </div>
                 </div>
-                <select
+                <AppSelect
                   id="host-exec-mode-select"
                   className="settings-select"
                   aria-label={t("settings.computerHostExecTitle")}
@@ -4530,7 +4536,7 @@ export function SettingsModal() {
                   <option value="always">{t("settings.computerExecAlways")}</option>
                   <option value="ask">{t("settings.computerExecAsk")}</option>
                   <option value="off">{t("settings.computerExecOff")}</option>
-                </select>
+                </AppSelect>
               </div>
             </div>
 
@@ -4572,7 +4578,7 @@ export function SettingsModal() {
                         </div>
                       )}
                     </div>
-                    <select
+                    <AppSelect
                       id="browser-automation-mode-select"
                       className="settings-select"
                       aria-label={t("browser.defaultModeTitle")}
@@ -4595,7 +4601,7 @@ export function SettingsModal() {
                       <option value="bot_computer">{t("browser.modeBotComputer")}</option>
                       <option value="local_headless">{t("browser.modeLocalHeadless")}</option>
                       <option value="local_debug">{t("browser.modeLocalDebug")}</option>
-                    </select>
+                    </AppSelect>
                   </div>
 
                   {browserAutomationCfg.mode !== "bot_computer" && (
@@ -5116,8 +5122,9 @@ export function SettingsModal() {
                   <div className="custom-skill-row-two">
                     <label className="field-group custom-skill-name-field">
                       <span>{t("settings.permTargetToolLabel")}</span>
-                      <select
+                      <AppSelect
                         id="ask-rule-tool"
+                        aria-label={t("settings.permTargetToolLabel")}
                         value={askTool}
                         onChange={(e) => setAskTool(e.target.value)}
                       >
@@ -5126,7 +5133,7 @@ export function SettingsModal() {
                             {label}
                           </option>
                         ))}
-                      </select>
+                      </AppSelect>
                     </label>
                     <label className="field-group custom-skill-slug-field">
                       <span>{t("settings.permPatternLabel")}</span>
@@ -5288,8 +5295,9 @@ export function SettingsModal() {
                   <div className="custom-skill-row-two">
                     <label className="field-group custom-skill-name-field">
                       <span>{t("settings.permTargetToolLabel")}</span>
-                      <select
+                      <AppSelect
                         id="allow-rule-tool"
+                        aria-label={t("settings.permTargetToolLabel")}
                         value={allowTool}
                         onChange={(e) => setAllowTool(e.target.value)}
                       >
@@ -5298,7 +5306,7 @@ export function SettingsModal() {
                             {label}
                           </option>
                         ))}
-                      </select>
+                      </AppSelect>
                     </label>
                     <label className="field-group custom-skill-slug-field">
                       <span>{t("settings.permPatternLabel")}</span>
@@ -5981,7 +5989,7 @@ export function SettingsModal() {
                               </button>
                               <label className="usage-provider-schedule-wrap">
                                 <span>{t("settings.usageAutoRefreshLabel")}</span>
-                                <select
+                                <AppSelect
                                   className="usage-provider-schedule-select"
                                   aria-label={t("settings.usageAutoRefreshAria", { name: p.providerName })}
                                   value={String(p.autoRefreshMinutes ?? 15)}
@@ -6011,7 +6019,7 @@ export function SettingsModal() {
                                   <option value="15">{t("settings.usageScheduleMinOpt", { mins: 15 })}</option>
                                   <option value="30">{t("settings.usageScheduleMinOpt", { mins: 30 })}</option>
                                   <option value="60">{t("settings.usageScheduleMinOpt", { mins: 60 })}</option>
-                                </select>
+                                </AppSelect>
                               </label>
                             </>
                           ) : (

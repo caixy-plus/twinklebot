@@ -13,6 +13,44 @@
   color: #f3f3f4;
 }
 
+.screen-zoom-pill {
+  position: absolute;
+  top: 20px;
+  left: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(34, 34, 38, 0.86);
+  backdrop-filter: blur(12px);
+  z-index: 6;
+}
+
+.screen-zoom-btn,
+.screen-zoom-reset-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #f3f3f4;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.screen-zoom-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.screen-zoom-reset-btn {
+  background: rgba(255, 255, 255, 0.12);
+  color: #d7e7ff;
+}
+
 .screen-exit-btn {
   position: absolute;
   top: 20px;
@@ -27,10 +65,11 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  z-index: 5;
+  z-index: 6;
 }
 
 .screen-stage-outer {
+  position: relative;
   flex: 1;
   width: 100%;
   max-width: 1320px;
@@ -38,6 +77,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+  touch-action: none;
 }
 
 .screen-stage-frame {
@@ -51,6 +92,41 @@
   background: #1a1a1a;
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75);
+  transform-origin: center center;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 180ms ease;
+  will-change: transform;
+}
+
+.screen-stage-frame.is-gesturing {
+  transition: none;
+}
+
+.screen-stage-frame.is-zoomed {
+  border-radius: 6px;
+}
+
+.screen-tap-ripple {
+  position: absolute;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 2px solid rgba(72, 160, 255, 0.92);
+  background: rgba(72, 160, 255, 0.22);
+  transform: translate(-50%, -50%) scale(0.5);
+  pointer-events: none;
+  z-index: 4;
+  animation: screenTapPulse 580ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes screenTapPulse {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(0.45);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.65);
+  }
 }
 
 .novnc-frame { width: 100%; height: 100%; border: 0; display: block; background: #111; }
@@ -191,4 +267,67 @@
 .screen-remote-action-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* Takeover confirmation card when pressing keyboard in View-Only mode */
+.screen-takeover-confirm {
+  position: fixed;
+  left: max(14px, env(safe-area-inset-left));
+  right: max(14px, env(safe-area-inset-right));
+  bottom: calc(max(20px, env(safe-area-inset-bottom)) + 68px);
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: rgba(26, 26, 30, 0.96);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 11;
+}
+
+.screen-takeover-confirm-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.screen-takeover-confirm-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #ffffff;
+  line-height: 1.35;
+}
+
+.screen-takeover-confirm-desc {
+  font-size: 12.5px;
+  color: #b4b4bd;
+  line-height: 1.45;
+}
+
+.screen-takeover-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.screen-takeover-confirm-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.09);
+  color: #f3f3f4;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.screen-takeover-confirm-btn.is-primary {
+  background: var(--accent-blue, #1e86fc);
+  border-color: transparent;
+  color: #ffffff;
 }

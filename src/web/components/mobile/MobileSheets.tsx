@@ -51,6 +51,7 @@ import {
   useStore,
 } from "../../state/store.js";
 import { AvatarNode, MascotSvg } from "../common/AvatarView.js";
+import { AppSelect } from "../common/AppSelect.js";
 import { StatusText, UiIcon } from "../common/Icon.js";
 import {
   BotMemoriesList,
@@ -529,9 +530,10 @@ export function MobileSheets() {
                   <div className="mobile-sheet-header">
                     <span className="mobile-section-caption">{t("inspector.browserEngineLabel")}</span>
                   </div>
-                  <select
+                  <AppSelect
                     id="mobile-bot-browser-mode-select"
                     className="settings-select"
+                    style={{ width: "100%" }}
                     aria-label={t("inspector.browserEngineLabel")}
                     value={normalizeBotBrowserMode(activeSession?.browserMode)}
                     onChange={async (e) => {
@@ -565,7 +567,7 @@ export function MobileSheets() {
                     <option value="bot_computer">{t("browser.modeBotComputer")}</option>
                     <option value="local_headless">{t("browser.modeLocalHeadless")}</option>
                     <option value="local_debug">{t("browser.modeLocalDebug")}</option>
-                  </select>
+                  </AppSelect>
                 </section>
               )}
 
@@ -900,7 +902,7 @@ export function MobileSheets() {
                 <div className="mobile-card-row-title">{t("lang.label")}</div>
                 <div className="mobile-card-row-sub">{t("lang.desc")}</div>
               </div>
-              <select
+              <AppSelect
                 id="mobile-settings-language-select"
                 className="settings-select"
                 aria-label={t("lang.label")}
@@ -911,7 +913,7 @@ export function MobileSheets() {
                 <option value="system">{t("lang.system")}</option>
                 <option value="zh-CN">{t("lang.zhCN")}</option>
                 <option value="en">{t("lang.en")}</option>
-              </select>
+              </AppSelect>
             </div>
 
             <button

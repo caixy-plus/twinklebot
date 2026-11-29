@@ -11,6 +11,7 @@ import { getProviderPresetUi } from "../../state/constants.js";
 import { parseModelsCsv } from "../../state/helpers.js";
 import { useStore } from "../../state/store.js";
 import { StatusText } from "../common/Icon.js";
+import { AppSelect } from "../common/AppSelect.js";
 
 const ONBOARDING_PROVIDER_KEYS = [
   "gemini",
@@ -266,7 +267,7 @@ export function OnboardingOverlay() {
             }}
           >
             <div className="onboarding-badge">TwinkleBot</div>
-            <select
+            <AppSelect
               id="onboarding-language-select"
               className="settings-select"
               aria-label={t("lang.label")}
@@ -277,7 +278,7 @@ export function OnboardingOverlay() {
               <option value="system">{t("lang.system")}</option>
               <option value="zh-CN">{t("lang.zhCN")}</option>
               <option value="en">{t("lang.en")}</option>
-            </select>
+            </AppSelect>
           </div>
           <h1 className="onboarding-title">{t("onboarding.welcomeTitle")}</h1>
           <p className="onboarding-sub">{t("onboarding.welcomeSub")}</p>
@@ -543,9 +544,10 @@ export function OnboardingOverlay() {
           <div className="onboarding-tiers-grid">
             <label className="onboarding-field">
               <span>{t("onboarding.tierFast")}</span>
-              <select
+              <AppSelect
                 id="onboarding-tier-fast"
                 className="inline-text-input"
+                aria-label={t("onboarding.tierFast")}
                 value={fastModel}
                 onChange={(e) => setFastModel(e.target.value)}
               >
@@ -554,13 +556,14 @@ export function OnboardingOverlay() {
                     {m}
                   </option>
                 ))}
-              </select>
+              </AppSelect>
             </label>
             <label className="onboarding-field">
               <span>{t("onboarding.tierMedium")}</span>
-              <select
+              <AppSelect
                 id="onboarding-tier-medium"
                 className="inline-text-input"
+                aria-label={t("onboarding.tierMedium")}
                 value={mediumModel}
                 onChange={(e) => setMediumModel(e.target.value)}
               >
@@ -569,13 +572,14 @@ export function OnboardingOverlay() {
                     {m}
                   </option>
                 ))}
-              </select>
+              </AppSelect>
             </label>
             <label className="onboarding-field">
               <span>{t("onboarding.tierAdvanced")}</span>
-              <select
+              <AppSelect
                 id="onboarding-tier-advanced"
                 className="inline-text-input"
+                aria-label={t("onboarding.tierAdvanced")}
                 value={advancedModel}
                 onChange={(e) => setAdvancedModel(e.target.value)}
               >
@@ -584,7 +588,7 @@ export function OnboardingOverlay() {
                     {m}
                   </option>
                 ))}
-              </select>
+              </AppSelect>
             </label>
           </div>
         </div>

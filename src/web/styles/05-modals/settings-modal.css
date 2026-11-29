@@ -595,7 +595,13 @@
   }
 }
 
-.settings-inline-editor select:not(.sr-only) {
+.settings-inline-editor .app-select-host {
+  display: flex;
+  width: 100%;
+}
+
+.settings-inline-editor select:not(.sr-only),
+.settings-inline-editor .app-select-trigger {
   width: 100%;
   min-height: 36px;
   border-radius: 10px;
@@ -608,7 +614,9 @@
   font-family: inherit;
 }
 
-.settings-inline-editor select:not(.sr-only):focus {
+.settings-inline-editor select:not(.sr-only):focus,
+.settings-inline-editor .app-select-trigger:focus-visible,
+.settings-inline-editor .app-select-trigger.is-open {
   border-color: var(--accent-blue, #3b82f6);
 }
 
@@ -1023,6 +1031,11 @@
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
+.relay-field .app-select-host {
+  display: flex;
+  width: 100%;
+}
+
 .relay-field .settings-select {
   padding-right: 32px;
   appearance: none;
@@ -1031,6 +1044,12 @@
   background-repeat: no-repeat;
   background-position: right 10px center;
   background-size: 14px 14px;
+}
+
+.relay-field .app-select-trigger.settings-select {
+  padding-right: 10px;
+  background-image: none;
+  background-color: var(--bg-stage);
 }
 
 .relay-field .inline-text-input:hover,

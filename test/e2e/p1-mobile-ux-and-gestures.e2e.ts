@@ -384,6 +384,85 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         `Array.from(document.querySelectorAll('#mobile-more-popover [data-mobile-more-action]')).map(b => b.getAttribute('data-mobile-more-action'))`
       );
       assert.ok(moreActions.includes("inspector") && moreActions.includes("clear") && moreActions.includes("delete"));
+
+      // 5. OPPO O+互联 style Bot Computer portrait overlay: vertical centering, keyboard takeover prompt & auto-zoom
+      await tab.click('#mobile-more-popover [data-mobile-more-action="inspector"]');
+      await tab.waitFor(`!document.querySelector('#mobile-inspector-sheet')?.hidden`, 5000);
+      await tab.click("#mobile-bot-computer-open-btn");
+      await tab.waitFor(`!document.querySelector('#bot-screen-overlay')?.hidden`, 6000);
+      await tab.waitFor(`Boolean(document.querySelector('#screen-connecting-mask')?.hidden)`, 4000);
+
+      // 5a. Portrait stage frame is vertically centered inside .screen-stage-outer
+      const centerMetrics = await tab.evalJs<{ diffPx: number; outerH: number; frameH: number }>(`(() => {
+        const outer = document.querySelector('#bot-screen-overlay .screen-stage-outer').getBoundingClientRect();
+        const frame = document.querySelector('#bot-screen-overlay .screen-stage-frame').getBoundingClientRect();
+        return {
+          diffPx: Math.abs((frame.top - outer.top) - (outer.bottom - frame.bottom)),
+          outerH: outer.height,
+          frameH: frame.height,
+        };
+      })()`);
+      assert.ok(
+        centerMetrics.outerH > centerMetrics.frameH && centerMetrics.diffPx <= 12,
+        `Portrait desktop screen must be vertically centered (metrics=${JSON.stringify(centerMetrics)})`
+      );
+
+      // 5b. Tapping keyboard in View-Only mode shows takeover confirmation instead of silently taking over
+      await tab.click("#screen-keyboard-btn");
+      await tab.waitFor(`Boolean(document.querySelector('#screen-takeover-confirm'))`, 4000);
+      const beforeConfirm = await tab.evalJs<{ takeover: string; barOpen: boolean }>(`({
+        takeover: document.querySelector('#bot-screen-overlay')?.getAttribute('data-takeover') || '',
+        barOpen: Boolean(document.querySelector('#screen-remote-input-bar')),
+      })`);
+      assert.equal(beforeConfirm.takeover, "false", "Keyboard press in view-only mode must ask before taking over");
+      assert.equal(beforeConfirm.barOpen, false, "Remote input bar must wait for takeover confirmation");
+
+      await tab.click("#screen-takeover-confirm-cancel");
+      await tab.waitFor(`!document.querySelector('#screen-takeover-confirm')`, 4000);
+      assert.equal(
+        await tab.evalJs<string>(`document.querySelector('#bot-screen-overlay')?.getAttribute('data-takeover') || ''`),
+        "false"
+      );
+
+      // 5c. Confirming opens keyboard, engages takeover, and auto-zooms viewport for mobile readability
+      await tab.click("#screen-keyboard-btn");
+      await tab.waitFor(`Boolean(document.querySelector('#screen-takeover-confirm'))`, 4000);
+      await tab.click("#screen-takeover-confirm-ok");
+      await tab.waitFor(
+        `document.querySelector('#bot-screen-overlay')?.getAttribute('data-takeover') === 'true' && Boolean(document.querySelector('#screen-remote-input-bar'))`,
+        5000
+      );
+      const zoomedScale = await tab.evalJs<number>(
+        `Number(document.querySelector('#bot-screen-overlay .screen-stage-frame')?.getAttribute('data-zoom') || 1)`
+      );
+      assert.ok(zoomedScale >= 1.8, `Expected portrait keyboard auto-zoom >= 1.8, got ${zoomedScale}`);
+
+      // 5d. Collapsing keyboard automatically restores auto-zoom back to 1x, and zoom button cycles presets
+      await tab.click("#screen-remote-close-btn");
+      await tab.waitFor(`!document.querySelector('#screen-remote-input-bar')`, 4000);
+      assert.equal(
+        await tab.evalJs<string>(`document.querySelector('#bot-screen-overlay .screen-stage-frame')?.getAttribute('data-zoom') || ''`),
+        "1"
+      );
+
+      await tab.click("#screen-zoom-btn");
+      assert.equal(
+        await tab.evalJs<string>(`document.querySelector('#bot-screen-overlay .screen-stage-frame')?.getAttribute('data-zoom') || ''`),
+        "1.8"
+      );
+      await tab.click("#screen-zoom-btn");
+      assert.equal(
+        await tab.evalJs<string>(`document.querySelector('#bot-screen-overlay .screen-stage-frame')?.getAttribute('data-zoom') || ''`),
+        "2.4"
+      );
+      await tab.click("#screen-zoom-btn");
+      assert.equal(
+        await tab.evalJs<string>(`document.querySelector('#bot-screen-overlay .screen-stage-frame')?.getAttribute('data-zoom') || ''`),
+        "1"
+      );
+
+      await tab.click("#exit-fullscreen-btn");
+      await tab.waitFor(`document.querySelector('#bot-screen-overlay')?.hidden`, 4000);
     },
     { getChrome: () => chrome }
   );
@@ -433,6 +512,43 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         await tab.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden`, 4000);
         await tab.waitFor(`!document.querySelector('#mobile-settings-sheet')?.hidden`, 4000);
       }
+
+      // Custom mobile <AppSelect> sheet replaces OS native select picker & respects Android Back
+      await tab.click('[data-app-select-for="mobile-settings-language-select"]');
+      await tab.waitFor(`Boolean(document.querySelector('#app-select-overlay .app-select-sheet'))`, 4000);
+      const langOpts = await tab.evalJs<string[]>(
+        `Array.from(document.querySelectorAll('#app-select-overlay .app-select-option')).map(b => b.getAttribute('data-option-value'))`
+      );
+      assert.deepEqual(langOpts, ["system", "zh-CN", "en"]);
+      // Fire Android hardware back button -> closes ONLY the AppSelect sheet, keeping #mobile-settings-sheet open
+      await tab.evalJs(`(() => {
+        const ls = window.__e2eCapCalls?.backListeners || [];
+        for (let i = ls.length - 1; i >= 0; i--) { ls[i](); break; }
+      })()`);
+      await tab.waitFor(`!document.querySelector('#app-select-overlay')`, 4000);
+      assert.equal(
+        await tab.evalJs<boolean>(`Boolean(document.querySelector('#mobile-settings-sheet')?.hidden)`),
+        false,
+        "Hardware back on AppSelect must keep #mobile-settings-sheet open"
+      );
+
+      // Select English, verify bridged <select> updates, then restore Chinese
+      await tab.click('[data-app-select-for="mobile-settings-language-select"]');
+      await tab.waitFor(`Boolean(document.querySelector('#app-select-overlay .app-select-sheet'))`, 4000);
+      await tab.click('#app-select-overlay .app-select-option[data-option-value="en"]');
+      await tab.waitFor(`!document.querySelector('#app-select-overlay')`, 4000);
+      assert.equal(
+        await tab.evalJs<string>(`document.querySelector('#mobile-settings-language-select')?.value || ''`),
+        "en"
+      );
+      await tab.click('[data-app-select-for="mobile-settings-language-select"]');
+      await tab.waitFor(`Boolean(document.querySelector('#app-select-overlay .app-select-sheet'))`, 4000);
+      await tab.click('#app-select-overlay .app-select-option[data-option-value="zh-CN"]');
+      await tab.waitFor(`!document.querySelector('#app-select-overlay')`, 4000);
+      assert.equal(
+        await tab.evalJs<string>(`document.querySelector('#mobile-settings-language-select')?.value || ''`),
+        "zh-CN"
+      );
 
       // Close fullscreen mobile settings sheet via back button
       await tab.click("#mobile-settings-close-btn");

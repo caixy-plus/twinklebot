@@ -22,6 +22,7 @@ import {
   type StreamItem,
 } from "../../state/store.js";
 import { AvatarNode } from "../common/AvatarView.js";
+import { AppSelect } from "../common/AppSelect.js";
 import { stripLeadingStatusGlyph, UiIcon } from "../common/Icon.js";
 
 function ReceiptStatusText({
@@ -398,15 +399,16 @@ export function ApprovalCard({
 
       <div className="confirm-rule-editor" hidden={!ruleOpen}>
         <div className="confirm-rule-row">
-          <select
+          <AppSelect
             className="inline-text-input"
             style={{ width: "auto" }}
+            aria-label={t("card.approvalAlwaysAllow")}
             value={ruleMode}
             onChange={(e) => setRuleMode(e.target.value as "allow" | "ask")}
           >
             <option value="allow">{t("card.approvalRuleAllow")}</option>
             <option value="ask">{t("card.approvalRuleAsk")}</option>
-          </select>
+          </AppSelect>
           <input
             ref={patternInputRef}
             type="text"

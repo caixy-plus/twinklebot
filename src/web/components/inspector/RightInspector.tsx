@@ -45,6 +45,7 @@ import {
   useStore,
 } from "../../state/store.js";
 import { MascotSvg, SessionAvatar } from "../common/AvatarView.js";
+import { AppSelect } from "../common/AppSelect.js";
 import {
   BotMemoriesList,
   LibraryItemsPanel,
@@ -750,7 +751,7 @@ export function RightInspector({
               <div className="section-header-row">
                 <h3 className="section-label">{t("inspector.browserEngineLabel")}</h3>
               </div>
-              <select
+              <AppSelect
                 id="bot-browser-mode-select"
                 className="settings-select"
                 style={{ width: "100%" }}
@@ -787,7 +788,7 @@ export function RightInspector({
                 <option value="bot_computer">{t("browser.modeBotComputer")}</option>
                 <option value="local_headless">{t("browser.modeLocalHeadless")}</option>
                 <option value="local_debug">{t("browser.modeLocalDebug")}</option>
-              </select>
+              </AppSelect>
             </section>
           )}
 

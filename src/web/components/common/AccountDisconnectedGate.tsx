@@ -589,6 +589,7 @@ export function AccountDisconnectedGate() {
             <form
               id="account-gate-add-cloud-form"
               className="account-gate-inline-panel"
+              noValidate
               onSubmit={handleAddCloudSubmit}
             >
               <label className="account-gate-field">

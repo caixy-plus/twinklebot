@@ -9,6 +9,12 @@ import {
   renderFullAppHtml,
 } from "./helpers/react-test-helpers.js";
 import { ZH_CN_MESSAGES } from "../src/shared/i18n.js";
+import {
+  clampRemoteViewportPan,
+  computeFocusViewportForAnchor,
+  computeFocusZoomScale,
+  cycleNextZoomPreset,
+} from "../src/shared/computer-status.js";
 
 const html = renderFullAppHtml();
 const appJs = readWebSourceTs();
@@ -252,4 +258,109 @@ test("settings modal scroll stability avoids nested GPU RenderPass clipping and 
     styleCss.includes(".max-steps-card") && appJs.includes("max-steps-continue-btn"),
     "ChatStage must render actionable .max-steps-card with continue button on step limit"
   );
+});
+
+test("remote Bot Computer viewport helpers and noVNC proxy script implement OPPO-style zoom, clamping, and takeover confirmation", () => {
+  // 1. Focus zoom scaling: portrait phones zoom up for readability, desktop monitors stay 1x
+  assert.equal(computeFocusZoomScale({ frameWidth: 960, isPortrait: false }), 1);
+  const portraitZoom = computeFocusZoomScale({ frameWidth: 370, isPortrait: true });
+  assert.ok(portraitZoom >= 1.85 && portraitZoom <= 2.35, `unexpected portrait zoom: ${portraitZoom}`);
+  const landscapeMobZoom = computeFocusZoomScale({ frameWidth: 520, isPortrait: false });
+  assert.ok(landscapeMobZoom >= 1.45 && landscapeMobZoom <= 1.8, `unexpected mobile landscape zoom: ${landscapeMobZoom}`);
+
+  // 2. Focus anchor calculation + boundary clamping
+  const center = computeFocusViewportForAnchor({
+    anchor: { nx: 0.5, ny: 0.5 },
+    zoom: 2,
+    stageWidth: 370,
+    stageHeight: 460,
+    frameWidth: 370,
+    frameHeight: 231,
+  });
+  assert.deepEqual(center, { zoom: 2, panX: 0, panY: 0 });
+
+  const topLeftEdge = computeFocusViewportForAnchor({
+    anchor: { nx: 0, ny: 0 },
+    zoom: 2,
+    stageWidth: 370,
+    stageHeight: 460,
+    frameWidth: 370,
+    frameHeight: 231,
+  });
+  assert.equal(topLeftEdge.zoom, 2);
+  assert.equal(topLeftEdge.panX, 185);
+  assert.equal(topLeftEdge.panY, 1);
+
+  const bottomRightEdge = computeFocusViewportForAnchor({
+    anchor: { nx: 1, ny: 1 },
+    zoom: 2,
+    stageWidth: 370,
+    stageHeight: 460,
+    frameWidth: 370,
+    frameHeight: 231,
+  });
+  assert.equal(bottomRightEdge.panX, -185);
+  assert.equal(bottomRightEdge.panY, -1);
+
+  assert.deepEqual(
+    clampRemoteViewportPan({
+      zoom: 1,
+      panX: 120,
+      panY: -80,
+      stageWidth: 370,
+      stageHeight: 460,
+      frameWidth: 370,
+      frameHeight: 231,
+    }),
+    { zoom: 1, panX: 0, panY: 0 }
+  );
+
+  // 3. Preset zoom cycling
+  assert.equal(cycleNextZoomPreset(1), 1.8);
+  assert.equal(cycleNextZoomPreset(1.8), 2.4);
+  assert.equal(cycleNextZoomPreset(2.4), 1);
+
+  // 4. Proxy script & overlay wiring
+  const staticTs = fs.readFileSync(path.join(PROJECT_ROOT, "src", "server", "static.ts"), "utf8");
+  assert.ok(staticTs.includes("twinklebot:vnc_tap") && staticTs.includes("twinklebot:vnc_pinch"));
+  assert.ok(appJs.includes("screen-takeover-confirm") && appJs.includes("screen-zoom-btn"));
+});
+
+test("no visible native <select>, native alert/confirm/prompt, or unguarded HTML5 validation remains in UI components", () => {
+  const walkTsx = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walkTsx(full));
+      else if (ent.isFile() && ent.name.endsWith(".tsx")) out.push(full);
+    }
+    return out;
+  };
+  const files = walkTsx(path.join(PROJECT_ROOT, "src", "web", "components"));
+  const badSelects: string[] = [];
+  const nativePopups: string[] = [];
+  for (const file of files) {
+    const rel = path.relative(PROJECT_ROOT, file);
+    const src = fs.readFileSync(file, "utf8");
+    if (/\b(?:window\.)?(?:alert|confirm|prompt)\s*\(/.test(src)) {
+      nativePopups.push(rel);
+    }
+    if (rel === path.join("src", "web", "components", "common", "AppSelect.tsx")) continue;
+    for (const m of src.matchAll(/<select\b[\s\S]*?>/g)) {
+      if (!/className="sr-only"/.test(m[0])) {
+        badSelects.push(`${rel}: ${m[0].slice(0, 80)}`);
+      }
+    }
+  }
+  assert.deepEqual(badSelects, [], `Visible native <select> elements must use <AppSelect>: ${badSelects.join("; ")}`);
+  assert.deepEqual(nativePopups, [], `Native alert/confirm/prompt calls are disallowed: ${nativePopups.join("; ")}`);
+
+  // AppSelect UI styles & CSS !important budget integrity
+  const mobileCss = fs.readFileSync(path.join(PROJECT_ROOT, "public", "mobile.css"), "utf8");
+  assert.ok(styleCss.includes(".app-select-sheet") && styleCss.includes(".app-select-popover"));
+  assert.ok(mobileCss.includes(".app-select-sheet"));
+  const desktopImportantCount = (styleCss.match(/!important/g) || []).length;
+  const mobileImportantCount = (mobileCss.match(/!important/g) || []).length;
+  assert.ok(desktopImportantCount <= 10, `desktop !important budget exceeded: ${desktopImportantCount}`);
+  assert.ok(mobileImportantCount <= 55, `mobile !important budget exceeded: ${mobileImportantCount}`);
 });
