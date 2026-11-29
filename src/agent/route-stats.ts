@@ -128,6 +128,76 @@ export function createTurnBudget({ maxTurnUsd = 0.5 }: { maxTurnUsd?: number } =
 }
 
 const TIER_ORDER: RouteTier[] = ["fast", "standard", "deep"];
+const THINKING_RANKS: Record<string, number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 4,
+};
+
+export function thinkingRank(level?: string): number {
+  const s = String(level || "").trim().toLowerCase();
+  return THINKING_RANKS[s] || 0;
+}
+
+export function maxThinkingLevel(a?: string, b?: string): string {
+  const ra = thinkingRank(a);
+  const rb = thinkingRank(b);
+  if (ra >= rb && ra > 0) return String(a).trim().toLowerCase();
+  if (rb > 0) return String(b).trim().toLowerCase();
+  return "medium";
+}
+
+export function nextThinkingLevel(current?: string): string {
+  const r = thinkingRank(current);
+  if (r <= 1) return "medium";
+  if (r === 2) return "high";
+  return "xhigh";
+}
+
+/**
+ * Prevents tier transitions that target the exact same underlying model from
+ * accidentally lowering thinking depth (e.g. `fast/xhigh` -> `standard/low` or
+ * `standard/high` -> `deep/medium`).
+ */
+export function clampSameModelThinking({
+  prevModel,
+  nextModel,
+  prevTier,
+  nextTier,
+  prevThinking,
+  nextThinking,
+  isEscalation = false,
+  allowDowngrade = false,
+}: {
+  prevModel?: string;
+  nextModel?: string;
+  prevTier?: RouteTier | null;
+  nextTier?: RouteTier | null;
+  prevThinking?: string;
+  nextThinking: string;
+  isEscalation?: boolean;
+  allowDowngrade?: boolean;
+}): string {
+  const target = String(nextThinking || "medium").trim().toLowerCase() || "medium";
+  if (allowDowngrade || !prevModel || !nextModel || prevModel !== nextModel) {
+    return target;
+  }
+  const prevRank = thinkingRank(prevThinking);
+  if (prevRank === 0) return target;
+  const targetRank = thinkingRank(target);
+
+  if (isEscalation) {
+    if (targetRank <= prevRank) {
+      return prevRank < 4 ? nextThinkingLevel(prevThinking) : "xhigh";
+    }
+    return target;
+  }
+  if (prevTier && nextTier && tierRank(nextTier) > tierRank(prevTier)) {
+    return maxThinkingLevel(target, prevThinking);
+  }
+  return target;
+}
 
 /**
  * Maps a planner task profile to a base execution tier + opening plan across Hydrogen (4 thinking levels) / Argon / Carbon.
@@ -138,7 +208,8 @@ export function tierFromPlan(
     mode = "balanced",
     bias = 0,
     hasAttachments = false,
-  }: { mode?: RoutingMode; bias?: number; hasAttachments?: boolean } = {}
+    sameFastStandard = false,
+  }: { mode?: RoutingMode; bias?: number; hasAttachments?: boolean; sameFastStandard?: boolean } = {}
 ): {
   baseTier: RouteTier;
   openWithDeepSteps: number;
@@ -180,10 +251,17 @@ export function tierFromPlan(
 
   // Pure-text chat uses Medium tier (`medium`); higher complexity scales to `high` / `xhigh`
   let thinkingLevel = "medium";
-  if (baseTier === "fast") {
+  if (baseTier === "fast" || (baseTier === "standard" && sameFastStandard)) {
     if (plan.complexity === "complex" || steps >= 6 || (conf < 0.6 && plan.complexity !== "trivial")) {
       thinkingLevel = "xhigh";
-    } else if (hasAttachments || steps >= 4 || plan.needs_planning || plan.risk === "medium" || conf < 0.75) {
+    } else if (
+      hasAttachments ||
+      steps >= 4 ||
+      plan.needs_planning ||
+      plan.risk === "medium" ||
+      plan.risk === "high" ||
+      conf < 0.75
+    ) {
       thinkingLevel = "high";
     } else {
       thinkingLevel = "medium";
@@ -208,7 +286,19 @@ export function resolveStepFromPlan(
     mode = "balanced",
     hasAttachments = false,
     budget = null,
-  }: { mode?: RoutingMode; hasAttachments?: boolean; budget?: TurnBudget | null } = {}
+    hotCacheContext = false,
+    hotCacheTier = null,
+    sameFastStandard = false,
+    sameStandardDeep = false,
+  }: {
+    mode?: RoutingMode;
+    hasAttachments?: boolean;
+    budget?: TurnBudget | null;
+    hotCacheContext?: boolean;
+    hotCacheTier?: RouteTier | null;
+    sameFastStandard?: boolean;
+    sameStandardDeep?: boolean;
+  } = {}
 ): { tier: RouteTier; thinkingLevel: string; reason: string } | null {
   const stepPlan = Array.isArray(plan?.step_plan) ? plan.step_plan : null;
   if (!stepPlan || stepPlan.length === 0) return null;
@@ -220,6 +310,8 @@ export function resolveStepFromPlan(
 
   let tier: RouteTier = matched.tier || "fast";
   let thinkingLevel = matched.thinking || "medium";
+  let reason = matched.task || plan?.reason || "";
+  const phaseSpan = Math.max(1, Number(matched.toStep) - Number(matched.fromStep) + 1);
   const isPureTextChat =
     !plan?.needs_visual &&
     !hasAttachments &&
@@ -227,11 +319,41 @@ export function resolveStepFromPlan(
 
   if (mode === "quality" && plan?.complexity !== "trivial" && tier === "fast") {
     tier = "standard";
-    thinkingLevel = "medium";
+    thinkingLevel = sameFastStandard
+      ? maxThinkingLevel(thinkingLevel, "medium")
+      : "medium";
   }
   if (mode === "economy" && tier === "deep" && stepNo > 1) {
     tier = "fast";
     thinkingLevel = "xhigh";
+  }
+  if (hotCacheContext && hotCacheTier) {
+    if (tier === "deep" && hotCacheTier !== "deep" && (plan?.complexity !== "complex" || phaseSpan <= 2)) {
+      tier = hotCacheTier;
+      thinkingLevel = maxThinkingLevel(
+        thinkingLevel,
+        hotCacheTier === "fast" ? "xhigh" : "high"
+      );
+      reason = reason ? `${reason}（热缓存保护）` : "热缓存保护";
+    } else if (
+      tier === "standard" &&
+      hotCacheTier === "fast" &&
+      phaseSpan <= 2 &&
+      !plan?.needs_visual &&
+      !hasAttachments
+    ) {
+      tier = "fast";
+      thinkingLevel = maxThinkingLevel(thinkingLevel, "high");
+      reason = reason ? `${reason}（热缓存保护）` : "热缓存保护";
+    } else if (tier === "fast" && hotCacheTier === "standard") {
+      tier = "standard";
+      thinkingLevel = sameFastStandard
+        ? thinkingLevel
+        : thinkingLevel === "xhigh"
+          ? "high"
+          : "low";
+      reason = reason ? `${reason}（热缓存保护）` : "热缓存保护";
+    }
   }
   if (tier === "deep" && budget && !budget.canUseDeep()) {
     if (budget.canEscalate()) {
@@ -241,6 +363,9 @@ export function resolveStepFromPlan(
       tier = "standard";
       thinkingLevel = "medium";
     }
+  }
+  if (tier === "deep" && sameStandardDeep) {
+    thinkingLevel = maxThinkingLevel(thinkingLevel, "high");
   }
   if (tier === "fast" && hasAttachments && thinkingLevel === "low") {
     thinkingLevel = "high";
@@ -252,7 +377,7 @@ export function resolveStepFromPlan(
   return {
     tier,
     thinkingLevel,
-    reason: matched.task || plan?.reason || "",
+    reason,
   };
 }
 

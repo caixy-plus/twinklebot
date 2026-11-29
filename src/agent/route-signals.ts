@@ -7,6 +7,7 @@
 import crypto from "node:crypto";
 import { getModelPricing, normalizeModelId } from "./pricing.js";
 import type { RouteTier } from "./router.js";
+import { maxThinkingLevel, nextThinkingLevel, thinkingRank } from "./route-stats.js";
 
 export const MAX_ESCALATION_REQUESTS = 2;
 
@@ -281,6 +282,7 @@ export function decideEscalation(
     budget,
     deepCap = 3,
     sameFastStandard = false,
+    sameStandardDeep = false,
     hotCacheContext = false,
     currentThinkingLevel = "",
   }: {
@@ -288,6 +290,7 @@ export function decideEscalation(
     budget?: TurnBudgetLike;
     deepCap?: number;
     sameFastStandard?: boolean;
+    sameStandardDeep?: boolean;
     hotCacheContext?: boolean;
     currentThinkingLevel?: string;
   } = {}
@@ -295,6 +298,15 @@ export function decideEscalation(
   const deepAllowed = (!budget || budget.canUseDeep()) && rt.deepStepsUsed < deepCap;
   const rescueAllowed = !budget || budget.canUseDeep();
   const canSubstituteXhigh = baseTier === "fast" && (!budget || budget.canEscalate());
+  const deepUsesSameModel =
+    (baseTier === "standard" && sameStandardDeep) ||
+    (baseTier === "fast" && sameFastStandard && sameStandardDeep);
+  const resolveDeepEscalationThinking = (preferred: string): string => {
+    if (!deepUsesSameModel || !currentThinkingLevel) return preferred;
+    return thinkingRank(preferred) <= thinkingRank(currentThinkingLevel)
+      ? nextThinkingLevel(currentThinkingLevel)
+      : preferred;
+  };
   const maybeHotCacheSameModelBump = (nudge?: string): EscalationDecision | null => {
     if (!hotCacheContext) return null;
     const lvl = String(currentThinkingLevel || "").toLowerCase();
@@ -306,13 +318,23 @@ export function decideEscalation(
         ...(nudge ? { nudge } : {}),
       };
     }
-    if (baseTier === "standard" && lvl !== "high" && lvl !== "xhigh") {
-      return {
-        tier: "standard",
-        reason: "热缓存保护 · 同模型提升思考深度",
-        thinkingLevel: "high",
-        ...(nudge ? { nudge } : {}),
-      };
+    if (baseTier === "standard") {
+      if (sameStandardDeep && lvl !== "xhigh") {
+        return {
+          tier: "standard",
+          reason: "热缓存保护 · 同模型提升思考深度",
+          thinkingLevel: lvl === "high" ? "xhigh" : "high",
+          ...(nudge ? { nudge } : {}),
+        };
+      }
+      if (lvl !== "high" && lvl !== "xhigh") {
+        return {
+          tier: "standard",
+          reason: "热缓存保护 · 同模型提升思考深度",
+          thinkingLevel: "high",
+          ...(nudge ? { nudge } : {}),
+        };
+      }
     }
     return null;
   };
@@ -321,11 +343,19 @@ export function decideEscalation(
   if (rt.challengeStallDetected || rt.consecutiveUnchangedGuiSteps >= 4) {
     const challengeNudge =
       'Warning: Visual/CAPTCHA challenge or repeated unchanged screen detected. STOP blind coordinate clicking or OCR brute-force scripts. Guide the user to open "Bot 的电脑" and click "取得控制权" to complete the login/verification directly.';
+    if (hotCacheContext) {
+      return {
+        tier: baseTier,
+        reason: "人机验证或界面无响应 · 触发人工接管引导（热缓存保护）",
+        thinkingLevel: baseTier === "fast" ? "high" : "medium",
+        nudge: challengeNudge,
+      };
+    }
     if (deepAllowed) {
       return {
         tier: "deep",
         reason: "人机验证或界面无响应 · 触发人工接管引导",
-        thinkingLevel: "medium",
+        thinkingLevel: resolveDeepEscalationThinking("medium"),
         nudge: challengeNudge,
       };
     }
@@ -353,7 +383,11 @@ export function decideEscalation(
     const hotBump = maybeHotCacheSameModelBump();
     if (hotBump) return hotBump;
     if (rescueAllowed) {
-      return { tier: "deep", reason: "连续失败 · Carbon 救援", thinkingLevel: "high" };
+      return {
+        tier: "deep",
+        reason: "连续失败 · Carbon 救援",
+        thinkingLevel: resolveDeepEscalationThinking("high"),
+      };
     }
     if (canSubstituteXhigh) {
       return { tier: "fast", reason: "预算保护 · Hydrogen XHigh 救援", thinkingLevel: "xhigh" };
@@ -370,7 +404,7 @@ export function decideEscalation(
       return {
         tier: "deep",
         reason: "重复操作 · 重新规划",
-        thinkingLevel: "high",
+        thinkingLevel: resolveDeepEscalationThinking("high"),
         nudge: repeatNudge,
       };
     }
@@ -386,7 +420,7 @@ export function decideEscalation(
       return {
         tier: baseTier,
         reason: "交替循环 · 强制切换策略",
-        thinkingLevel: baseTier === "fast" ? "high" : "medium",
+        thinkingLevel: maxThinkingLevel(baseTier === "fast" ? "high" : "medium", currentThinkingLevel),
         nudge: "Warning: You are stuck in an alternating action cycle with no progress. Try a different approach or explain the blocker directly to the user.",
       };
     }
@@ -396,14 +430,22 @@ export function decideEscalation(
   if (rt.noProgressSteps >= 4 && deepAllowed) {
     const hotBump = maybeHotCacheSameModelBump();
     if (hotBump) return hotBump;
-    return { tier: "deep", reason: "无进展 · 重新规划", thinkingLevel: "medium" };
+    return {
+      tier: "deep",
+      reason: "无进展 · 重新规划",
+      thinkingLevel: resolveDeepEscalationThinking("medium"),
+    };
   }
 
   // 4. Pending deep steps (initial planning or model self-request)
   if (rt.pendingDeepSteps > 0 && deepAllowed) {
     const hotBump = maybeHotCacheSameModelBump();
     if (hotBump) return hotBump;
-    return { tier: "deep", reason: rt.pendingDeepReason || "深度规划", thinkingLevel: "high" };
+    return {
+      tier: "deep",
+      reason: rt.pendingDeepReason || "深度规划",
+      thinkingLevel: resolveDeepEscalationThinking("high"),
+    };
   }
 
   // 5. Hydrogen requested XHigh thinking self-elevation
@@ -416,7 +458,11 @@ export function decideEscalation(
     const hotBump = maybeHotCacheSameModelBump();
     if (hotBump) return hotBump;
     if (sameFastStandard) {
-      return { tier: "fast", reason: "执行受阻 · 提升思考深度", thinkingLevel: "high" };
+      return {
+        tier: "fast",
+        reason: "执行受阻 · 提升思考深度",
+        thinkingLevel: nextThinkingLevel(currentThinkingLevel || "medium"),
+      };
     }
     return { tier: "standard", reason: "执行受阻 · 升级 Argon", thinkingLevel: "medium", promoteBase: true };
   }
@@ -424,17 +470,31 @@ export function decideEscalation(
   // 7. Visual self-request
   if (rt.pendingStandard && baseTier === "fast") {
     if (sameFastStandard) {
+      const hotBump = maybeHotCacheSameModelBump();
+      if (hotBump) return hotBump;
       if (deepAllowed) {
-        return { tier: "deep", reason: "模型申请视觉 · 升级深度模型", thinkingLevel: "medium" };
+        return {
+          tier: "deep",
+          reason: "模型申请视觉 · 升级深度模型",
+          thinkingLevel: resolveDeepEscalationThinking("medium"),
+        };
       }
-      return { tier: "fast", reason: "模型申请视觉 · 提升思考深度", thinkingLevel: "high" };
+      return {
+        tier: "fast",
+        reason: "模型申请视觉 · 提升思考深度",
+        thinkingLevel: maxThinkingLevel("high", currentThinkingLevel),
+      };
     }
     return { tier: "standard", reason: "模型申请视觉 · 切换 Argon", thinkingLevel: "low", promoteBase: true };
   }
 
-  // 8. Single recoverable failure on Argon → medium thinking, same tier
+  // 8. Single recoverable failure on Argon → medium thinking (or keep/bump if already higher), same tier
   if (baseTier !== "fast" && (rt.consecutiveErrors === 1 || rt.softFailures === 1)) {
-    return { tier: baseTier, reason: "错误恢复", thinkingLevel: "medium" };
+    return {
+      tier: baseTier,
+      reason: "错误恢复",
+      thinkingLevel: maxThinkingLevel("medium", currentThinkingLevel),
+    };
   }
 
   return null;

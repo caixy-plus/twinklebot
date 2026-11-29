@@ -73,6 +73,7 @@ import {
   hasMacHostGuiIntent,
   resolveTierModels,
   resolveUtilityModels,
+  type RouteTier,
 } from "./router.js";
 import { isSimpleFollowUp, isTrivialChat, planRoute } from "./route-planner.js";
 import {
@@ -91,6 +92,7 @@ import {
   createTurnBudget,
   tierFromPlan,
   resolveStepFromPlan,
+  clampSameModelThinking,
   tierRank,
   getCategoryBias,
   recordRouteOutcome,
@@ -111,6 +113,52 @@ import { USD_TO_CNY } from "./pricing.js";
 
 const MAX_SESSION_TOKEN_SCALES = 256;
 const sessionTokenScaleMap = new Map<string, number>();
+
+const MAX_SESSION_HOT_CACHE = 256;
+export const HOT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export interface SessionHotCacheSnapshot {
+  cachedTokens: number;
+  tier: RouteTier;
+  model: string;
+  updatedAt: number;
+}
+
+const sessionHotCacheMap = new Map<string, SessionHotCacheSnapshot>();
+
+export function computeHotCacheContext(cachedTokens: number, historyTokens: number): boolean {
+  return cachedTokens >= 60_000 || (cachedTokens >= 30_000 && historyTokens >= 60_000);
+}
+
+export function getSessionHotCache(
+  sessionId: string,
+  now: number = Date.now()
+): SessionHotCacheSnapshot | null {
+  if (!sessionId) return null;
+  const entry = sessionHotCacheMap.get(sessionId);
+  if (!entry) return null;
+  if (now - entry.updatedAt > HOT_CACHE_TTL_MS) {
+    sessionHotCacheMap.delete(sessionId);
+    return null;
+  }
+  return entry;
+}
+
+export function updateSessionHotCache(
+  sessionId: string,
+  snapshot: SessionHotCacheSnapshot
+): void {
+  if (!sessionId) return;
+  if (!sessionHotCacheMap.has(sessionId) && sessionHotCacheMap.size >= MAX_SESSION_HOT_CACHE) {
+    const oldestKey = sessionHotCacheMap.keys().next().value;
+    if (oldestKey !== undefined) sessionHotCacheMap.delete(oldestKey);
+  }
+  sessionHotCacheMap.set(sessionId, snapshot);
+}
+
+export function clearSessionHotCache(sessionId: string): void {
+  if (sessionId) sessionHotCacheMap.delete(sessionId);
+}
 
 function getSessionTokenScale(sessionId: string, store?: any): number {
   const cached = sessionTokenScaleMap.get(sessionId);
@@ -1081,10 +1129,18 @@ async function runTaskInner({
         if (hasVisualAttachments) plan.needs_visual = true; // L0: image attachments require a vision-grade model
         const preset = MODE_PRESETS[routingSettings.mode] || MODE_PRESETS.balanced;
         const bias = getCategoryBias(store, plan.category);
+        const resolvedTiers = resolveTierModels(config, Date.now(), routingSettings);
+        const sameFastStandard = Boolean(
+          resolvedTiers.fast && resolvedTiers.fast === resolvedTiers.standard
+        );
+        const sameStandardDeep = Boolean(
+          resolvedTiers.standard && resolvedTiers.standard === resolvedTiers.deep
+        );
         const decision = tierFromPlan(plan, {
           mode: routingSettings.mode,
           bias,
           hasAttachments: hasUserAttachments,
+          sameFastStandard,
         });
         const runtime = createRouteRuntime();
         const hasExplicitStepPlan =
@@ -1093,7 +1149,6 @@ async function runTaskInner({
         runtime.pendingDeepReason = "开局深度规划";
         const budget = createTurnBudget({ maxTurnUsd: routingSettings.maxTurnUsd });
         if (planned.usage && planned.usedModel) budget.add(planned.usedModel, planned.usage);
-        const resolvedTiers = resolveTierModels(config, Date.now(), routingSettings);
         smart = {
           plan,
           source: planned.source,
@@ -1102,7 +1157,8 @@ async function runTaskInner({
           initialBaseTier: decision.baseTier,
           baseTier: decision.baseTier,
           baseThinking: decision.thinkingLevel,
-          sameFastStandard: Boolean(resolvedTiers.fast && resolvedTiers.fast === resolvedTiers.standard),
+          sameFastStandard,
+          sameStandardDeep,
           deepCap: preset.deepCap,
           runtime,
           budget,
@@ -1418,6 +1474,24 @@ async function runTaskInner({
       return count;
     };
 
+    const initialHotCache = !skipHistorySave ? getSessionHotCache(sessionId) : null;
+    const initialHistTokens = initialHotCache ? estimateEffectiveHistoryTokens(history) : 0;
+    let lastStepCachedTokens =
+      initialHotCache && initialHistTokens >= 30_000 ? initialHotCache.cachedTokens : 0;
+    let lastStepCacheTier: RouteTier | null =
+      initialHotCache && initialHistTokens >= 30_000 ? initialHotCache.tier : null;
+    let lastStepModel: string =
+      initialHotCache && initialHistTokens >= 30_000 ? initialHotCache.model : "";
+    let lastStepTier: RouteTier | null = lastStepCacheTier;
+    let lastStepThinkingLevel = "";
+    const invalidateStepHotCache = () => {
+      lastStepCachedTokens = 0;
+      lastStepCacheTier = null;
+      lastStepModel = "";
+      lastStepTier = null;
+      if (!skipHistorySave) clearSessionHotCache(sessionId);
+    };
+
     const maybeAutoCompressHistory = async (
       inTurnStep = false,
       activeModel = defaultModel,
@@ -1513,6 +1587,7 @@ async function runTaskInner({
       }
 
       history = result.history;
+      invalidateStepHotCache();
       persistSessionHistory(history);
       emitTagged({
         type: "context_compressed",
@@ -1543,8 +1618,6 @@ async function runTaskInner({
     const browserElementLabels = new Map<string, string>();
     let lastBrowserUrl = "";
     const approvedDraftsInTurn: Array<{ title: string; recipient: string; kind: string }> = [];
-    let lastStepCachedTokens = 0;
-    let lastStepThinkingLevel = "";
     let turnToolErrors = 0;
     const turnTraceEntries: TurnTraceEntry[] = [];
     const turnHookState = createTurnHookState();
@@ -1656,9 +1729,12 @@ async function runTaskInner({
       }
 
       // ---- Smart Router v2 (L2/L3): runtime escalation decision for this step ----
+      const estHistTokens = estimateEffectiveHistoryTokens(history);
+      const isHotCache = computeHotCacheContext(lastStepCachedTokens, estHistTokens);
       let smartEsc: any = null;
       if (smart) {
         if (
+          (!isHotCache || smart.sameFastStandard) &&
           !smart.runtime.lastStepHadFailure &&
           smart.runtime.consecutiveOkSteps >= 3 &&
           smart.initialBaseTier &&
@@ -1671,9 +1747,8 @@ async function runTaskInner({
           budget: smart.budget,
           deepCap: smart.deepCap,
           sameFastStandard: Boolean(smart.sameFastStandard),
-          hotCacheContext:
-            lastStepCachedTokens >= 60_000 ||
-            (lastStepCachedTokens >= 30_000 && estimateEffectiveHistoryTokens(history) >= 60_000),
+          sameStandardDeep: Boolean(smart.sameStandardDeep),
+          hotCacheContext: isHotCache,
           currentThinkingLevel: lastStepThinkingLevel,
         });
         if (smartEsc?.promoteBase && tierRank(smartEsc.tier) > tierRank(smart.baseTier)) {
@@ -1708,6 +1783,10 @@ async function runTaskInner({
               mode: smart.mode,
               hasAttachments: hasUserAttachments,
               budget: smart.budget,
+              hotCacheContext: isHotCache,
+              hotCacheTier: lastStepCacheTier,
+              sameFastStandard: Boolean(smart.sameFastStandard),
+              sameStandardDeep: Boolean(smart.sameStandardDeep),
             })
           : null;
         const tier = smartEsc?.tier || plannedStep?.tier || smart.baseTier;
@@ -1737,6 +1816,24 @@ async function runTaskInner({
           config,
           routingSettings,
         });
+        if (lastStepModel && stepRoute.model === lastStepModel && lastStepThinkingLevel) {
+          const clampedThinking = clampSameModelThinking({
+            prevModel: lastStepModel,
+            nextModel: stepRoute.model,
+            prevTier: lastStepTier || smart.baseTier,
+            nextTier: stepRoute.tier,
+            prevThinking: lastStepThinkingLevel,
+            nextThinking: stepRoute.thinkingLevel,
+            isEscalation: Boolean(smartEsc) && smart.runtime.sleepPollCount < 2,
+            allowDowngrade: smart.runtime.sleepPollCount >= 2,
+          });
+          if (clampedThinking !== stepRoute.thinkingLevel) {
+            stepRoute.thinkingLevel = clampedThinking;
+            if (stepRoute.tier === "fast" && (clampedThinking === "high" || clampedThinking === "xhigh")) {
+              stepRoute.timeoutMs = Math.max(stepRoute.timeoutMs || 0, 90_000);
+            }
+          }
+        }
       } else if (autoRoute) {
         stepRoute = selectRoute({
           userText: effectiveInputText,
@@ -2001,6 +2098,7 @@ async function runTaskInner({
             );
             if (trimmed.length < nextPruned.length || estimateEffectiveHistoryTokens(trimmed) < beforeOverflowTokens) {
               history = trimmed;
+              invalidateStepHotCache();
               nextPruned = sanitizeOrphanedCalls(history);
               persistSessionHistory(history);
               emitTagged({
@@ -2065,8 +2163,23 @@ async function runTaskInner({
       }
 
       const actualUsedModel = turn?.usedModel || requestedModel;
+      lastStepModel = actualUsedModel;
+      lastStepTier = stepRoute?.tier || null;
       if (turn?.usage) {
         lastStepCachedTokens = Number(turn.usage.cached) || 0;
+        lastStepCacheTier = stepRoute?.tier || null;
+        if (!skipHistorySave) {
+          if (lastStepCachedTokens > 0 && lastStepCacheTier) {
+            updateSessionHotCache(sessionId, {
+              cachedTokens: lastStepCachedTokens,
+              tier: lastStepCacheTier,
+              model: actualUsedModel,
+              updatedAt: Date.now(),
+            });
+          } else {
+            clearSessionHotCache(sessionId);
+          }
+        }
       }
       lastStepThinkingLevel = String(stepRoute?.thinkingLevel || "");
 

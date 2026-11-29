@@ -25,12 +25,21 @@ import {
 import {
   createTurnBudget,
   tierFromPlan,
+  resolveStepFromPlan,
+  clampSameModelThinking,
   computeCategoryBias,
   normalizeRoutingSettings,
   resetCategoryBiasCache,
 } from "../src/agent/route-stats.js";
 import { buildSmartRoute, resetUnavailableModels } from "../src/agent/router.js";
-import { runTask } from "../src/agent/loop.js";
+import {
+  runTask,
+  computeHotCacheContext,
+  getSessionHotCache,
+  updateSessionHotCache,
+  clearSessionHotCache,
+  HOT_CACHE_TTL_MS,
+} from "../src/agent/loop.js";
 import { createStore } from "../src/store/index.js";
 
 const CFG = {
@@ -856,4 +865,265 @@ test("Hard rescue checks hotCacheContext same-model bump before escalating to de
     currentThinkingLevel: "medium",
   });
   assert.equal(cold?.tier, "deep");
+});
+
+test("resolveStepFromPlan, Branch 0/7, and cross-turn cache continuity protect hot cache cleanly", () => {
+  // 1. Short/non-complex planned deep or standard jumps stay on warm hotCacheTier; 3+ step complex deep is allowed
+  const mixedPlan = {
+    complexity: "standard" as const,
+    needs_visual: false,
+    needs_planning: true,
+    expected_steps: 4,
+    risk: "low" as const,
+    category: "ops",
+    confidence: 0.9,
+    reason: "多步操作",
+    step_plan: [
+      { fromStep: 1, toStep: 2, model: "hydrogen", tier: "fast" as const, thinking: "medium", task: "检查状态" },
+      { fromStep: 3, toStep: 3, model: "carbon", tier: "deep" as const, thinking: "high", task: "单步诊断" },
+      { fromStep: 4, toStep: 4, model: "argon", tier: "standard" as const, thinking: "medium", task: "总结" },
+    ],
+  };
+
+  const stayFastOnDeep = resolveStepFromPlan(mixedPlan, 3, {
+    mode: "balanced",
+    hotCacheContext: true,
+    hotCacheTier: "fast",
+  });
+  assert.equal(stayFastOnDeep?.tier, "fast");
+  assert.equal(stayFastOnDeep?.thinkingLevel, "xhigh");
+  assert.match(String(stayFastOnDeep?.reason), /热缓存保护/);
+
+  const stayFastOnShortStd = resolveStepFromPlan(mixedPlan, 4, {
+    mode: "balanced",
+    hotCacheContext: true,
+    hotCacheTier: "fast",
+  });
+  assert.equal(stayFastOnShortStd?.tier, "fast");
+  assert.equal(stayFastOnShortStd?.thinkingLevel, "high");
+
+  const stayStdInsteadOfFast = resolveStepFromPlan(mixedPlan, 1, {
+    mode: "balanced",
+    hotCacheContext: true,
+    hotCacheTier: "standard",
+  });
+  assert.equal(stayStdInsteadOfFast?.tier, "standard");
+
+  const coldDeep = resolveStepFromPlan(mixedPlan, 3, {
+    mode: "balanced",
+    hotCacheContext: false,
+    hotCacheTier: "fast",
+  });
+  assert.equal(coldDeep?.tier, "deep");
+
+  const sustainedComplexPlan = {
+    ...mixedPlan,
+    complexity: "complex" as const,
+    step_plan: [
+      { fromStep: 1, toStep: 3, model: "carbon", tier: "deep" as const, thinking: "high", task: "深度架构改造" },
+    ],
+  };
+  const allowSustainedDeep = resolveStepFromPlan(sustainedComplexPlan, 1, {
+    mode: "balanced",
+    hotCacheContext: true,
+    hotCacheTier: "fast",
+  });
+  assert.equal(allowSustainedDeep?.tier, "deep");
+
+  // 2. Branch 0 (CAPTCHA / 4+ unchanged GUI takeover) stays on baseTier on hot cache
+  const rtChallenge = createRouteRuntime();
+  rtChallenge.challengeStallDetected = true;
+  const challengeHot = decideEscalation(rtChallenge, {
+    baseTier: "fast",
+    hotCacheContext: true,
+  });
+  assert.equal(challengeHot?.tier, "fast");
+  assert.match(String(challengeHot?.nudge), /取得控制权/);
+  const challengeCold = decideEscalation(rtChallenge, {
+    baseTier: "fast",
+    hotCacheContext: false,
+  });
+  assert.equal(challengeCold?.tier, "deep");
+
+  // 3. Branch 7 (visual self-request with sameFastStandard=true) bumps thinking on fast on hot cache
+  const rtVisual = createRouteRuntime();
+  rtVisual.pendingStandard = true;
+  const visSameHot = decideEscalation(rtVisual, {
+    baseTier: "fast",
+    sameFastStandard: true,
+    hotCacheContext: true,
+    currentThinkingLevel: "medium",
+  });
+  assert.equal(visSameHot?.tier, "fast");
+  assert.equal(visSameHot?.thinkingLevel, "high");
+  const visSplitHot = decideEscalation(rtVisual, {
+    baseTier: "fast",
+    sameFastStandard: false,
+    hotCacheContext: true,
+    currentThinkingLevel: "medium",
+  });
+  assert.equal(visSplitHot?.tier, "standard");
+
+  // 4. Cross-turn hot-cache store continuity, TTL expiration, and explicit invalidation
+  assert.equal(computeHotCacheContext(65_000, 10_000), true);
+  assert.equal(computeHotCacheContext(35_000, 62_000), true);
+  assert.equal(computeHotCacheContext(35_000, 40_000), false);
+
+  const sid = `hot-cache-test-${Date.now()}`;
+  const now = 1_700_000_000_000;
+  updateSessionHotCache(sid, {
+    cachedTokens: 82_000,
+    tier: "standard",
+    model: "deepseek-flash",
+    updatedAt: now,
+  });
+  assert.equal(getSessionHotCache(sid, now + 60_000)?.cachedTokens, 82_000);
+  assert.equal(getSessionHotCache(sid, now + 60_000)?.tier, "standard");
+  clearSessionHotCache(sid);
+  assert.equal(getSessionHotCache(sid, now + 60_000), null);
+
+  updateSessionHotCache(sid, {
+    cachedTokens: 82_000,
+    tier: "fast",
+    model: "deepseek-flash",
+    updatedAt: now,
+  });
+  assert.equal(getSessionHotCache(sid, now + HOT_CACHE_TTL_MS + 1), null);
+});
+
+test("monotonic same-model thinking prevents pseudo-upgrade downgrades across fast/standard/deep", () => {
+  // 1. tierFromPlan with sameFastStandard=true avoids dropping complex/multi-step task to low/medium on standard
+  const complexPlan = {
+    complexity: "complex" as const,
+    needs_visual: false,
+    needs_planning: true,
+    expected_steps: 7,
+    risk: "low" as const,
+    category: "coding",
+    confidence: 0.9,
+    reason: "重型工程",
+  };
+  const sameModelTier = tierFromPlan(complexPlan, {
+    mode: "balanced",
+    sameFastStandard: true,
+  });
+  assert.equal(sameModelTier.baseTier, "standard");
+  assert.equal(sameModelTier.thinkingLevel, "xhigh");
+
+  const splitModelTier = tierFromPlan(complexPlan, {
+    mode: "balanced",
+    sameFastStandard: false,
+  });
+  assert.equal(splitModelTier.baseTier, "standard");
+  assert.equal(splitModelTier.thinkingLevel, "medium");
+
+  // 2. resolveStepFromPlan quality promotion & hot-cache standard retention keep high thinking when sameFastStandard=true
+  const highFastStepPlan = {
+    complexity: "standard" as const,
+    needs_visual: false,
+    needs_planning: true,
+    expected_steps: 2,
+    risk: "low" as const,
+    category: "coding",
+    confidence: 0.9,
+    reason: "深度修复",
+    step_plan: [
+      { fromStep: 1, toStep: 2, model: "hydrogen", tier: "fast" as const, thinking: "xhigh", task: "深度分析" },
+    ],
+  };
+  const qualitySame = resolveStepFromPlan(highFastStepPlan, 1, {
+    mode: "quality",
+    sameFastStandard: true,
+  });
+  assert.equal(qualitySame?.tier, "standard");
+  assert.equal(qualitySame?.thinkingLevel, "xhigh");
+
+  const hotStdSame = resolveStepFromPlan(highFastStepPlan, 1, {
+    mode: "balanced",
+    hotCacheContext: true,
+    hotCacheTier: "standard",
+    sameFastStandard: true,
+  });
+  assert.equal(hotStdSame?.tier, "standard");
+  assert.equal(hotStdSame?.thinkingLevel, "xhigh");
+
+  // 3. decideEscalation with sameStandardDeep=true bumps standard/high -> xhigh instead of resetting/downgrading
+  const rtRescue = createRouteRuntime();
+  rtRescue.consecutiveErrors = 2;
+  const stdSameDeepHot = decideEscalation(rtRescue, {
+    baseTier: "standard",
+    sameStandardDeep: true,
+    hotCacheContext: true,
+    currentThinkingLevel: "high",
+  });
+  assert.equal(stdSameDeepHot?.tier, "standard");
+  assert.equal(stdSameDeepHot?.thinkingLevel, "xhigh");
+
+  const rtNoProgress = createRouteRuntime();
+  rtNoProgress.noProgressSteps = 4;
+  const stdSameDeepCold = decideEscalation(rtNoProgress, {
+    baseTier: "standard",
+    sameStandardDeep: true,
+    hotCacheContext: false,
+    currentThinkingLevel: "high",
+  });
+  assert.equal(stdSameDeepCold?.tier, "deep");
+  assert.equal(stdSameDeepCold?.thinkingLevel, "xhigh");
+
+  // Branch 6 & Branch 8 never drop backward on single recoverable failures
+  const rtSingleFail = createRouteRuntime();
+  rtSingleFail.consecutiveErrors = 1;
+  const fastSingleFail = decideEscalation(rtSingleFail, {
+    baseTier: "fast",
+    sameFastStandard: true,
+    hotCacheContext: false,
+    currentThinkingLevel: "high",
+  });
+  assert.equal(fastSingleFail?.tier, "fast");
+  assert.equal(fastSingleFail?.thinkingLevel, "xhigh");
+
+  const stdSingleFail = decideEscalation(rtSingleFail, {
+    baseTier: "standard",
+    hotCacheContext: false,
+    currentThinkingLevel: "high",
+  });
+  assert.equal(stdSingleFail?.tier, "standard");
+  assert.equal(stdSingleFail?.thinkingLevel, "high");
+
+  // 4. clampSameModelThinking enforces monotonic progression on identical model, allows fresh level on stronger model
+  assert.equal(
+    clampSameModelThinking({
+      prevModel: "ds::deepseek-flash",
+      nextModel: "ds::deepseek-flash",
+      prevTier: "fast",
+      nextTier: "standard",
+      prevThinking: "xhigh",
+      nextThinking: "low",
+    }),
+    "xhigh"
+  );
+  assert.equal(
+    clampSameModelThinking({
+      prevModel: "ds::deepseek-flash",
+      nextModel: "ds::deepseek-flash",
+      prevTier: "standard",
+      nextTier: "deep",
+      prevThinking: "high",
+      nextThinking: "medium",
+      isEscalation: true,
+    }),
+    "xhigh"
+  );
+  assert.equal(
+    clampSameModelThinking({
+      prevModel: "oa::gpt-6-luna",
+      nextModel: "oa::gpt-6.2-sol",
+      prevTier: "fast",
+      nextTier: "standard",
+      prevThinking: "xhigh",
+      nextThinking: "low",
+      isEscalation: true,
+    }),
+    "low"
+  );
 });
