@@ -279,6 +279,7 @@ export function createServer({
   const channelManager = createChannelManager({
     store,
     runner,
+    config: finalConfig,
     getInstalledSkills,
     fetchImpl: billingFetchImpl || fetch,
     onStateChange: () => broadcastSkillsUpdated(),

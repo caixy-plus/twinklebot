@@ -956,7 +956,13 @@ async function runTaskInner({
       .catch(() => {});
   };
 
-  if (String(userText || "").trim() && !isTrivialChat(userText, { hasAttachments: false })) {
+  const hasInitialAttachments = Boolean(
+    Array.isArray(userMeta?.attachments) && userMeta.attachments.length > 0
+  );
+  if (
+    (String(userText || "").trim() || hasInitialAttachments) &&
+    !isTrivialChat(userText, { hasAttachments: hasInitialAttachments })
+  ) {
     scheduleThinkingSummary({ thoughts: [], calls: [], stepNo: 1 });
   }
 
@@ -1063,13 +1069,27 @@ async function runTaskInner({
       prevTurnSnapshot,
       validClientTimeZone
     );
-    let contextualUserText = promptText
-      ? userText
-      : formatContextualUserText(userText, initialMetaForPrompt, false, prevTurnCompletionHeader);
-
     const hasUserAttachments = Boolean(
       Array.isArray(userMeta?.attachments) && userMeta.attachments.length > 0
     );
+    const shouldIncludeAttachmentText =
+      hasUserAttachments &&
+      (!String(userText || "").trim() ||
+        !userMeta.attachments.some(
+          (a: any) =>
+            a &&
+            ((typeof a.path === "string" && a.path && String(userText || "").includes(a.path)) ||
+              (typeof a.url === "string" && a.url && String(userText || "").includes(a.url)))
+        ));
+    let contextualUserText = promptText
+      ? userText
+      : formatContextualUserText(
+          userText,
+          initialMetaForPrompt,
+          shouldIncludeAttachmentText,
+          prevTurnCompletionHeader
+        );
+
     const userAttachmentImages = loadVisualAttachmentImages(
       userMeta?.attachments,
       rawConfiguredWriteRoots,

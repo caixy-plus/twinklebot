@@ -1695,6 +1695,62 @@ export function decodeFeishuPbFrame(buf: Buffer): FeishuPbFrame {
   return out;
 }
 
+const RASTER_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const RASTER_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_INBOUND_IMAGES_PER_MSG = 6;
+
+const MIME_TO_IMAGE_EXT: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+};
+
+const EXT_TO_IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+export interface ChannelInboundMediaRef {
+  type: "image";
+  channel: ChannelSkillId;
+  sourceKind: "photo" | "document" | "animation" | "image" | "post_image";
+  fileId?: string;
+  fileUniqueId?: string;
+  imageKey?: string;
+  messageId?: string;
+  fileName?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  fileSize?: number;
+}
+
+export interface ChannelInboundAttachment {
+  type: "image";
+  name: string;
+  path: string;
+  size: number;
+  mimeType: string;
+  isMedia: true;
+  url: string;
+  width?: number;
+  height?: number;
+  fileId?: string;
+  imageKey?: string;
+}
+
 export interface ParsedInboundChannelMessage {
   channel: ChannelSkillId;
   accountId?: string;
@@ -1705,6 +1761,8 @@ export interface ParsedInboundChannelMessage {
   senderId: string;
   senderName: string;
   text: string;
+  mediaRefs?: ChannelInboundMediaRef[];
+  attachments?: ChannelInboundAttachment[];
 }
 
 function renderFeishuPostParagraph(elements: unknown): string {
@@ -1735,6 +1793,23 @@ function renderFeishuPostParagraph(elements: unknown): string {
   return parts.join("");
 }
 
+function findFeishuPostBody(parsed: Record<string, any>): Record<string, any> | null {
+  const directPost =
+    typeof parsed.title === "string" || Array.isArray(parsed.content) ? parsed : null;
+  const localized =
+    directPost ||
+    parsed.zh_cn ||
+    parsed.en_us ||
+    parsed.ja_jp ||
+    Object.values(parsed).find(
+      (v: any) =>
+        v &&
+        typeof v === "object" &&
+        (typeof v.title === "string" || Array.isArray(v.content))
+    );
+  return localized && typeof localized === "object" ? (localized as Record<string, any>) : null;
+}
+
 export function extractFeishuMessageText(
   contentRaw: unknown,
   messageType = "text"
@@ -1751,28 +1826,14 @@ export function extractFeishuMessageText(
       if (typeof parsed.text === "string" && messageType !== "post") {
         text = parsed.text;
       } else {
-        const directPost =
-          typeof parsed.title === "string" || Array.isArray(parsed.content)
-            ? parsed
-            : null;
-        const localized =
-          directPost ||
-          parsed.zh_cn ||
-          parsed.en_us ||
-          parsed.ja_jp ||
-          Object.values(parsed).find(
-            (v: any) =>
-              v &&
-              typeof v === "object" &&
-              (typeof v.title === "string" || Array.isArray(v.content))
-          );
-        if (localized && typeof localized === "object") {
+        const localized = findFeishuPostBody(parsed);
+        if (localized) {
           const lines: string[] = [];
-          if (typeof (localized as any).title === "string" && (localized as any).title.trim()) {
-            lines.push((localized as any).title.trim());
+          if (typeof localized.title === "string" && localized.title.trim()) {
+            lines.push(localized.title.trim());
           }
-          if (Array.isArray((localized as any).content)) {
-            for (const para of (localized as any).content) {
+          if (Array.isArray(localized.content)) {
+            for (const para of localized.content) {
               const line = renderFeishuPostParagraph(para).trim();
               if (line) lines.push(line);
             }
@@ -1789,12 +1850,186 @@ export function extractFeishuMessageText(
   return String(text || "").replace(/@_user_\d+\s*/g, "").trim();
 }
 
+export function extractFeishuImageRefs(
+  contentRaw: unknown,
+  messageType = "text",
+  messageId?: string
+): ChannelInboundMediaRef[] {
+  if (typeof contentRaw !== "string") return [];
+  const rawTrimmed = contentRaw.trim();
+  if (!rawTrimmed) return [];
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawTrimmed);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object") return [];
+
+  const refs: ChannelInboundMediaRef[] = [];
+  const seenKeys = new Set<string>();
+  const pushImageKey = (
+    rawKey: unknown,
+    sourceKind: "image" | "post_image"
+  ) => {
+    if (refs.length >= MAX_INBOUND_IMAGES_PER_MSG) return;
+    const imageKey = String(rawKey || "").trim();
+    if (!imageKey || seenKeys.has(imageKey)) return;
+    seenKeys.add(imageKey);
+    refs.push({
+      type: "image",
+      channel: "feishu-bot",
+      sourceKind,
+      imageKey,
+      ...(messageId ? { messageId } : {}),
+    });
+  };
+
+  if (messageType === "image") {
+    pushImageKey(parsed.image_key, "image");
+    return refs;
+  }
+
+  if (messageType === "post") {
+    const localized = findFeishuPostBody(parsed);
+    if (localized && Array.isArray(localized.content)) {
+      for (const para of localized.content) {
+        if (!Array.isArray(para)) continue;
+        for (const el of para) {
+          if (!el || typeof el !== "object") continue;
+          const node = el as Record<string, any>;
+          if (String(node.tag || "").toLowerCase() === "img") {
+            pushImageKey(node.image_key, "post_image");
+          }
+        }
+      }
+    }
+  }
+  return refs;
+}
+
+function isRasterDocOrMime(fileName = "", mimeType = ""): boolean {
+  const mime = String(mimeType || "").split(";")[0].trim().toLowerCase();
+  if (RASTER_IMAGE_MIMES.has(mime)) return true;
+  if (mime.startsWith("image/") && mime !== "image/svg+xml") return true;
+  const ext = path.extname(String(fileName || "")).toLowerCase();
+  return RASTER_IMAGE_EXTS.has(ext);
+}
+
+function extractTelegramImageRefs(msg: Record<string, any>): ChannelInboundMediaRef[] {
+  const refs: ChannelInboundMediaRef[] = [];
+  const seenFileIds = new Set<string>();
+  const pushRef = (ref: ChannelInboundMediaRef) => {
+    if (refs.length >= MAX_INBOUND_IMAGES_PER_MSG) return;
+    const fid = String(ref.fileId || "").trim();
+    if (!fid || seenFileIds.has(fid)) return;
+    seenFileIds.add(fid);
+    refs.push(ref);
+  };
+
+  if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+    let best: any = null;
+    let bestScore = -1;
+    let bestSize = -1;
+    for (const p of msg.photo) {
+      if (!p || typeof p !== "object" || !String(p.file_id || "").trim()) continue;
+      const w = Number(p.width) || 0;
+      const h = Number(p.height) || 0;
+      const area = w * h;
+      const fsize = Number(p.file_size) || 0;
+      if (area > bestScore || (area === bestScore && fsize >= bestSize)) {
+        best = p;
+        bestScore = area;
+        bestSize = fsize;
+      }
+    }
+    if (best) {
+      pushRef({
+        type: "image",
+        channel: "telegram-bot",
+        sourceKind: "photo",
+        fileId: String(best.file_id).trim(),
+        ...(best.file_unique_id ? { fileUniqueId: String(best.file_unique_id).trim() } : {}),
+        ...(Number.isFinite(Number(best.width)) && Number(best.width) > 0
+          ? { width: Number(best.width) }
+          : {}),
+        ...(Number.isFinite(Number(best.height)) && Number(best.height) > 0
+          ? { height: Number(best.height) }
+          : {}),
+        ...(Number.isFinite(Number(best.file_size)) && Number(best.file_size) > 0
+          ? { fileSize: Number(best.file_size) }
+          : {}),
+      });
+    }
+  }
+
+  const anim = msg.animation;
+  if (anim && typeof anim === "object") {
+    const animFileId = String(anim.file_id || "").trim();
+    const animMime = String(anim.mime_type || "").trim().toLowerCase();
+    const animName = String(anim.file_name || "").trim();
+    if (animFileId && isRasterDocOrMime(animName, animMime)) {
+      pushRef({
+        type: "image",
+        channel: "telegram-bot",
+        sourceKind: "animation",
+        fileId: animFileId,
+        ...(anim.file_unique_id ? { fileUniqueId: String(anim.file_unique_id).trim() } : {}),
+        ...(animName ? { fileName: animName } : {}),
+        ...(animMime ? { mimeType: animMime } : {}),
+        ...(Number(anim.width) > 0 ? { width: Number(anim.width) } : {}),
+        ...(Number(anim.height) > 0 ? { height: Number(anim.height) } : {}),
+        ...(Number(anim.file_size) > 0 ? { fileSize: Number(anim.file_size) } : {}),
+      });
+    } else {
+      const thumb = anim.thumbnail || anim.thumb;
+      const thumbId = String(thumb?.file_id || "").trim();
+      if (thumbId) {
+        pushRef({
+          type: "image",
+          channel: "telegram-bot",
+          sourceKind: "animation",
+          fileId: thumbId,
+          ...(thumb.file_unique_id ? { fileUniqueId: String(thumb.file_unique_id).trim() } : {}),
+          mimeType: "image/jpeg",
+          ...(Number(thumb.width) > 0 ? { width: Number(thumb.width) } : {}),
+          ...(Number(thumb.height) > 0 ? { height: Number(thumb.height) } : {}),
+          ...(Number(thumb.file_size) > 0 ? { fileSize: Number(thumb.file_size) } : {}),
+        });
+      }
+    }
+  }
+
+  const doc = msg.document;
+  if (doc && typeof doc === "object") {
+    const docId = String(doc.file_id || "").trim();
+    const docMime = String(doc.mime_type || "").trim().toLowerCase();
+    const docName = String(doc.file_name || "").trim();
+    // Skip document if it duplicates an already-captured animation file_id
+    if (docId && !seenFileIds.has(docId) && isRasterDocOrMime(docName, docMime)) {
+      pushRef({
+        type: "image",
+        channel: "telegram-bot",
+        sourceKind: "document",
+        fileId: docId,
+        ...(doc.file_unique_id ? { fileUniqueId: String(doc.file_unique_id).trim() } : {}),
+        ...(docName ? { fileName: docName } : {}),
+        ...(docMime ? { mimeType: docMime } : {}),
+        ...(Number(doc.file_size) > 0 ? { fileSize: Number(doc.file_size) } : {}),
+      });
+    }
+  }
+
+  return refs;
+}
+
 export function parseTelegramUpdate(update: any): ParsedInboundChannelMessage | null {
   if (!update || typeof update !== "object") return null;
   const msg = update.message || update.edited_message;
   if (!msg || typeof msg !== "object") return null;
   const text = String(msg.text || msg.caption || "").trim();
-  if (!text) return null;
+  const mediaRefs = extractTelegramImageRefs(msg);
+  if (!text && mediaRefs.length === 0) return null;
   const chatId = String(msg.chat?.id ?? "").trim();
   const senderId = String(msg.from?.id ?? chatId).trim();
   if (!chatId) return null;
@@ -1819,6 +2054,7 @@ export function parseTelegramUpdate(update: any): ParsedInboundChannelMessage | 
     senderId,
     senderName,
     text,
+    ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
   };
 }
 
@@ -1877,13 +2113,14 @@ export function parseFeishuWebhookPayload(
   ).trim();
   if (!chatId) return { kind: "ignore" };
 
-  const messageType = String(msg.message_type || msg.msg_type || "text").trim();
-  const text = extractFeishuMessageText(msg.content, messageType);
-  if (!text) return { kind: "ignore" };
-
-  const eventId = `fs:${String(payload.header?.event_id || msg.message_id || Date.now())}`;
   const messageId =
     typeof msg.message_id === "string" && msg.message_id ? msg.message_id : undefined;
+  const messageType = String(msg.message_type || msg.msg_type || "text").trim();
+  const text = extractFeishuMessageText(msg.content, messageType);
+  const mediaRefs = extractFeishuImageRefs(msg.content, messageType, messageId);
+  if (!text && mediaRefs.length === 0) return { kind: "ignore" };
+
+  const eventId = `fs:${String(payload.header?.event_id || msg.message_id || Date.now())}`;
   const chatType =
     typeof msg.chat_type === "string" && msg.chat_type ? msg.chat_type : undefined;
   return {
@@ -1897,6 +2134,7 @@ export function parseFeishuWebhookPayload(
       senderId,
       senderName: senderId,
       text,
+      ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
     },
   };
 }
@@ -1915,13 +2153,14 @@ export function parseFeishuSdkMessageEvent(data: any): ParsedInboundChannelMessa
   ).trim();
   if (!chatId) return null;
 
-  const messageType = String(msg.message_type || msg.msg_type || "text").trim();
-  const text = extractFeishuMessageText(msg.content, messageType);
-  if (!text) return null;
-
-  const eventId = `fs:${String(data.event_id || msg.message_id || Date.now())}`;
   const messageId =
     typeof msg.message_id === "string" && msg.message_id ? msg.message_id : undefined;
+  const messageType = String(msg.message_type || msg.msg_type || "text").trim();
+  const text = extractFeishuMessageText(msg.content, messageType);
+  const mediaRefs = extractFeishuImageRefs(msg.content, messageType, messageId);
+  if (!text && mediaRefs.length === 0) return null;
+
+  const eventId = `fs:${String(data.event_id || msg.message_id || Date.now())}`;
   const chatType =
     typeof msg.chat_type === "string" && msg.chat_type ? msg.chat_type : undefined;
   return {
@@ -1933,6 +2172,7 @@ export function parseFeishuSdkMessageEvent(data: any): ParsedInboundChannelMessa
     senderId,
     senderName: senderId,
     text,
+    ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
   };
 }
 
@@ -1990,13 +2230,360 @@ export function redactSensitiveTokensInText(text = ""): string {
     );
 }
 
-const RASTER_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
-const RASTER_IMAGE_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
+function detectRasterImageFromBuffer(
+  buf: Buffer,
+  contentType = "",
+  fileNameHint = ""
+): { ext: string; mimeType: string } | null {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { ext: ".png", mimeType: "image/png" };
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: ".jpg", mimeType: "image/jpeg" };
+  }
+  if (buf.length >= 6 && (buf.subarray(0, 6).toString("ascii") === "GIF87a" || buf.subarray(0, 6).toString("ascii") === "GIF89a")) {
+    return { ext: ".gif", mimeType: "image/gif" };
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return { ext: ".webp", mimeType: "image/webp" };
+  }
+  const mime = String(contentType || "").split(";")[0].trim().toLowerCase();
+  const mimeExt = MIME_TO_IMAGE_EXT[mime];
+  if (mimeExt) {
+    return { ext: mimeExt, mimeType: EXT_TO_IMAGE_MIME[mimeExt] || "image/png" };
+  }
+  const hintExt = path.extname(String(fileNameHint || "")).toLowerCase();
+  if (RASTER_IMAGE_EXTS.has(hintExt)) {
+    return { ext: hintExt === ".jpeg" ? ".jpg" : hintExt, mimeType: EXT_TO_IMAGE_MIME[hintExt] || "image/png" };
+  }
+  return null;
+}
+
+function readRasterImageDimensions(buf: Buffer): { width: number; height: number } | null {
+  if (!Buffer.isBuffer(buf) || buf.length < 10) return null;
+  // PNG IHDR
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf.subarray(12, 16).toString("ascii") === "IHDR"
+  ) {
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  // GIF
+  if (
+    buf.length >= 10 &&
+    (buf.subarray(0, 6).toString("ascii") === "GIF87a" ||
+      buf.subarray(0, 6).toString("ascii") === "GIF89a")
+  ) {
+    const width = buf.readUInt16LE(6);
+    const height = buf.readUInt16LE(8);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  // WEBP (VP8 / VP8L / VP8X)
+  if (
+    buf.length >= 30 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    const chunk = buf.subarray(12, 16).toString("ascii");
+    if (chunk === "VP8X" && buf.length >= 30) {
+      const width = 1 + buf.readUIntLE(24, 3);
+      const height = 1 + buf.readUIntLE(27, 3);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (chunk === "VP8L" && buf.length >= 25) {
+      const b0 = buf[21];
+      const b1 = buf[22];
+      const b2 = buf[23];
+      const b3 = buf[24];
+      const width = 1 + (((b1 & 0x3f) << 8) | b0);
+      const height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (chunk === "VP8 " && buf.length >= 30 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+      const width = buf.readUInt16LE(26) & 0x3fff;
+      const height = buf.readUInt16LE(28) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+  }
+  // JPEG SOF0/SOF1/SOF2
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 4 < buf.length) {
+      if (buf[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      const marker = buf[offset + 1];
+      if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+        offset += 2;
+        continue;
+      }
+      if (offset + 4 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset + 2);
+      if (segLen < 2 || offset + 2 + segLen > buf.length) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        if (offset + 9 <= buf.length) {
+          const height = buf.readUInt16BE(offset + 5);
+          const width = buf.readUInt16BE(offset + 7);
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+      }
+      offset += 2 + segLen;
+    }
+  }
+  return null;
+}
+
+async function readResponseBufferWithLimit(
+  resp: Response,
+  maxBytes: number
+): Promise<Buffer> {
+  const lenHeader = Number(resp.headers.get("content-length") || "");
+  if (Number.isFinite(lenHeader) && lenHeader > maxBytes) {
+    throw new Error(`Inbound image exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit (${lenHeader} bytes)`);
+  }
+  const ab = await resp.arrayBuffer();
+  const buf = Buffer.from(ab);
+  if (buf.length === 0) {
+    throw new Error("Inbound image response body is empty");
+  }
+  if (buf.length > maxBytes) {
+    throw new Error(`Inbound image exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit (${buf.length} bytes)`);
+  }
+  return buf;
+}
+
+function sanitizeInboundFileSlug(rawName: string): string {
+  const clean = String(rawName || "image")
+    .trim()
+    .slice(0, 48)
+    .replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return clean || "image";
+}
+
+function saveInboundImageBuffer({
+  buffer,
+  destDir,
+  baseName,
+  ext,
+  mimeType,
+  width,
+  height,
+  fileId,
+  imageKey,
+}: {
+  buffer: Buffer;
+  destDir: string;
+  baseName: string;
+  ext: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  fileId?: string;
+  imageKey?: string;
+}): ChannelInboundAttachment {
+  fs.mkdirSync(destDir, { recursive: true });
+  const normalizedExt = RASTER_IMAGE_EXTS.has(ext.toLowerCase()) ? ext.toLowerCase() : ".png";
+  const safeBase = sanitizeInboundFileSlug(path.basename(baseName, path.extname(baseName)));
+  const uniqueName = `${Date.now()}_${crypto.randomBytes(3).toString("hex")}_${safeBase}${normalizedExt}`;
+  const destPath = path.join(destDir, uniqueName);
+  const resolvedDest = path.resolve(destPath);
+  const resolvedRoot = path.resolve(destDir);
+  if (!resolvedDest.startsWith(resolvedRoot + path.sep)) {
+    throw new Error("Invalid inbound image destination path");
+  }
+  fs.writeFileSync(resolvedDest, buffer);
+  const displayName = `${safeBase}${normalizedExt}`;
+  return {
+    type: "image",
+    name: displayName,
+    path: resolvedDest,
+    size: buffer.length,
+    mimeType,
+    isMedia: true,
+    url: `/api/workspace/file?path=${encodeURIComponent(resolvedDest)}`,
+    ...(width && width > 0 ? { width } : {}),
+    ...(height && height > 0 ? { height } : {}),
+    ...(fileId ? { fileId } : {}),
+    ...(imageKey ? { imageKey } : {}),
+  };
+}
+
+export async function downloadTelegramMediaFile(
+  cfg: Pick<TelegramChannelConfig, "botToken" | "apiBaseUrl"> & { proxy?: string },
+  mediaRef: ChannelInboundMediaRef,
+  opts: {
+    destDir: string;
+    fetchImpl?: typeof fetch;
+    maxBytes?: number;
+    timeoutMs?: number;
+  }
+): Promise<ChannelInboundAttachment> {
+  if (!cfg.botToken) {
+    throw new Error("Telegram botToken is not configured");
+  }
+  const fileId = String(mediaRef?.fileId || "").trim();
+  if (!fileId) {
+    throw new Error("Telegram mediaRef missing fileId");
+  }
+  const fetchImpl = opts.fetchImpl || fetch;
+  const maxBytes = opts.maxBytes ?? MAX_INBOUND_IMAGE_BYTES;
+  const timeoutMs = opts.timeoutMs ?? 30_000;
+  try {
+    const api = createTelegramApi(cfg, fetchImpl, {
+      timeoutSeconds: Math.max(10, Math.ceil(timeoutMs / 1000)),
+    });
+    const fileInfo: any = await runWithTelegramRetry(2, () => api.getFile(fileId));
+    const rawFilePath = String(fileInfo?.file_path || "").trim().replace(/^\/+/, "");
+    if (!rawFilePath || rawFilePath.includes("..")) {
+      throw new Error(`Invalid Telegram file_path for fileId=${fileId}`);
+    }
+    const base = sanitizeChannelApiBaseUrl(cfg.apiBaseUrl, DEFAULT_TELEGRAM_API_BASE);
+    const downloadUrl = `${base}/file/bot${cfg.botToken}/${rawFilePath}`;
+    const resolvedFetch = createTelegramFetch(cfg, fetchImpl);
+    const ctrl = new globalThis.AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error("Telegram media download timed out")), timeoutMs);
+    timer.unref?.();
+    let resp: Response;
+    try {
+      resp = await resolvedFetch(downloadUrl, { method: "GET", signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!resp.ok) {
+      throw new Error(`Telegram file download failed (HTTP ${resp.status})`);
+    }
+    const buf = await readResponseBufferWithLimit(resp, maxBytes);
+    const contentType = String(resp.headers.get("content-type") || "");
+    const detected = detectRasterImageFromBuffer(
+      buf,
+      contentType || mediaRef.mimeType || "",
+      mediaRef.fileName || rawFilePath
+    );
+    if (!detected) {
+      throw new Error(
+        `Unsupported or non-image Telegram media (${contentType || path.extname(rawFilePath) || "unknown"})`
+      );
+    }
+    const dims = readRasterImageDimensions(buf);
+    const width = mediaRef.width || dims?.width;
+    const height = mediaRef.height || dims?.height;
+    const baseName = mediaRef.fileName || path.basename(rawFilePath) || `tg_${mediaRef.sourceKind || "photo"}`;
+    return saveInboundImageBuffer({
+      buffer: buf,
+      destDir: opts.destDir,
+      baseName,
+      ext: detected.ext,
+      mimeType: detected.mimeType,
+      width,
+      height,
+      fileId,
+    });
+  } catch (err: any) {
+    const safeMsg = redactSensitiveTokensInText(err?.description || err?.message || String(err));
+    throw new Error(safeMsg);
+  }
+}
+
+export async function downloadFeishuMessageImage(
+  cfg: Pick<FeishuChannelConfig, "appId" | "appSecret" | "domain" | "apiBaseUrl">,
+  mediaRef: ChannelInboundMediaRef,
+  opts: {
+    destDir: string;
+    fetchImpl?: typeof fetch;
+    maxBytes?: number;
+    timeoutMs?: number;
+  }
+): Promise<ChannelInboundAttachment> {
+  if (!cfg.appId || !cfg.appSecret) {
+    throw new Error("Feishu appId/appSecret is not configured");
+  }
+  const imageKey = String(mediaRef?.imageKey || "").trim();
+  if (!imageKey) {
+    throw new Error("Feishu mediaRef missing imageKey");
+  }
+  const fetchImpl = opts.fetchImpl || fetch;
+  const safeFetch = wrapFetchWithNativeAbortSignal(fetchImpl);
+  const maxBytes = opts.maxBytes ?? MAX_INBOUND_IMAGE_BYTES;
+  const timeoutMs = opts.timeoutMs ?? 30_000;
+  try {
+    const { token } = await fetchFeishuTenantAccessToken(cfg, fetchImpl);
+    const base = resolveFeishuApiBase(cfg);
+    const messageId = String(mediaRef?.messageId || "").trim();
+    const downloadUrl = messageId
+      ? `${base}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(imageKey)}?type=image`
+      : `${base}/open-apis/im/v1/images/${encodeURIComponent(imageKey)}`;
+
+    const ctrl = new globalThis.AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error("Feishu media download timed out")), timeoutMs);
+    timer.unref?.();
+    let resp: Response;
+    try {
+      resp = await safeFetch(downloadUrl, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const contentType = String(resp.headers.get("content-type") || "").toLowerCase();
+    if (!resp.ok || contentType.includes("application/json")) {
+      const errJson: any = await resp.json().catch(() => null);
+      if (errJson && (errJson.code !== undefined || errJson.msg)) {
+        throw new Error(formatFeishuApiError(errJson.code, errJson.msg, resp.status));
+      }
+      if (!resp.ok) {
+        throw new Error(`Feishu image download failed (HTTP ${resp.status})`);
+      }
+      throw new Error("Feishu image download returned JSON instead of image binary");
+    }
+
+    const buf = await readResponseBufferWithLimit(resp, maxBytes);
+    const detected = detectRasterImageFromBuffer(
+      buf,
+      contentType,
+      mediaRef.fileName || `${imageKey}.png`
+    );
+    if (!detected) {
+      throw new Error(`Unsupported or non-image Feishu resource (${contentType || "unknown"})`);
+    }
+    const dims = readRasterImageDimensions(buf);
+    const width = mediaRef.width || dims?.width;
+    const height = mediaRef.height || dims?.height;
+    return saveInboundImageBuffer({
+      buffer: buf,
+      destDir: opts.destDir,
+      baseName: `feishu_${imageKey}`,
+      ext: detected.ext,
+      mimeType: detected.mimeType,
+      width,
+      height,
+      imageKey,
+    });
+  } catch (err: any) {
+    const safeMsg = redactSensitiveTokensInText(err?.message || String(err));
+    throw new Error(safeMsg);
+  }
+}
 
 function isRasterChannelImage(filePath: string, mimeType = ""): boolean {
   const ext = path.extname(filePath).toLowerCase();

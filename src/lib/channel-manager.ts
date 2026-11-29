@@ -1,6 +1,8 @@
+import os from "node:os";
 import path from "node:path";
 import * as lark from "@larksuiteoapi/node-sdk";
 import { Bot as GrammyBot } from "grammy";
+import { resolveBotWorkspaceRoot } from "./bot-workspace.js";
 import {
   DEFAULT_FEISHU_ACCOUNT_ID,
   DEFAULT_TELEGRAM_ACCOUNT_ID,
@@ -16,6 +18,8 @@ import {
   createLarkHttpInstance,
   createTelegramFetch,
   deleteFeishuMessageReaction,
+  downloadFeishuMessageImage,
+  downloadTelegramMediaFile,
   generatePairingCode,
   normalizeChannelsAuthStore,
   normalizeFeishuChannelConfig,
@@ -40,6 +44,7 @@ import {
   testTelegramChannel,
   timingSafeEqualStr,
   type ChannelApprovedChat,
+  type ChannelInboundAttachment,
   type ChannelOutboundMedia,
   type ChannelPendingPairing,
   type ChannelSkillId,
@@ -95,6 +100,7 @@ export interface ChannelRuntimeState {
 export interface CreateChannelManagerOptions {
   store: any;
   runner: any;
+  config?: Record<string, any> | null;
   getInstalledSkills: () => string[];
   fetchImpl?: typeof fetch;
   onStateChange?: () => void;
@@ -215,10 +221,30 @@ function defaultRuntimeState(channel: ChannelSkillId): ChannelRuntimeState {
 export function createChannelManager({
   store,
   runner,
+  config = null,
   getInstalledSkills,
   fetchImpl = fetch,
   onStateChange,
 }: CreateChannelManagerOptions) {
+  function resolveChannelUploadDir(sessionId: string): string {
+    const hasConfiguredWriteRoots =
+      Array.isArray(config?.writeRoots) && config.writeRoots.length > 0;
+    const rawWriteRoots: string[] = hasConfiguredWriteRoots
+      ? config!.writeRoots
+      : store?.dataDir
+        ? [path.join(store.dataDir, "workspaces")]
+        : [];
+    const fallbackDir = store?.dataDir
+      ? path.join(store.dataDir, "uploads-root")
+      : path.join(os.tmpdir(), "twinklebot-uploads");
+    const workspaceRoot = resolveBotWorkspaceRoot({
+      config: config || undefined,
+      writeRoots: rawWriteRoots,
+      sessionId,
+      fallbackDir,
+    });
+    return path.join(workspaceRoot, "uploads");
+  }
   function notifyStateChange(): void {
     try {
       onStateChange?.();
@@ -996,6 +1022,9 @@ export function createChannelManager({
             senderId: msg.senderId,
             senderName: msg.senderName,
           },
+          ...(Array.isArray(msg.attachments) && msg.attachments.length > 0
+            ? { attachments: msg.attachments }
+            : {}),
         };
 
         try {
@@ -1284,6 +1313,61 @@ export function createChannelManager({
     }
 
     const sessionId = resolveTargetSessionId(acct.defaultSessionId);
+    const resolvedAttachments: ChannelInboundAttachment[] = Array.isArray(msg.attachments)
+      ? [...msg.attachments]
+      : [];
+    if (Array.isArray(msg.mediaRefs) && msg.mediaRefs.length > 0) {
+      const uploadsDir = resolveChannelUploadDir(sessionId);
+      const downloadErrors: string[] = [];
+      let savedCount = 0;
+      for (const ref of msg.mediaRefs.slice(0, 6)) {
+        const refId = ref.fileId || ref.imageKey || "unknown";
+        try {
+          const att =
+            msg.channel === "telegram-bot"
+              ? await downloadTelegramMediaFile(acct as TelegramChannelAccount, ref, {
+                  destDir: uploadsDir,
+                  fetchImpl,
+                })
+              : await downloadFeishuMessageImage(acct as FeishuChannelAccount, ref, {
+                  destDir: uploadsDir,
+                  fetchImpl,
+                });
+          resolvedAttachments.push(att);
+          savedCount += 1;
+          console.log(
+            `[channel-media] received image channel=${msg.channel} account=${acct.id} id=${refId} size=${att.width || "?"}x${att.height || "?"} (${att.size}B) mime=${att.mimeType} path=${att.path}`
+          );
+        } catch (err: any) {
+          const safeErr = redactSensitiveTokensInText(err?.message || String(err));
+          downloadErrors.push(safeErr);
+          console.warn(
+            `[channel-media] download failed channel=${msg.channel} account=${acct.id} id=${refId} err=${safeErr}`
+          );
+        }
+      }
+      if (savedCount > 0) {
+        try {
+          runner?.broadcastGlobal?.({ type: "library_updated", sessionId });
+        } catch {
+          // ignore
+        }
+      }
+      if (resolvedAttachments.length === 0 && !String(msg.text || "").trim()) {
+        await sendChannelReplyTracked(
+          msg.channel,
+          acct.id,
+          msg.chatId,
+          `图片下载失败，暂时无法读取该图片：${downloadErrors[0] || "未知错误"}`
+        );
+        return { handled: true };
+      }
+    }
+    const resolvedMsg: ParsedInboundChannelMessage =
+      resolvedAttachments.length > 0
+        ? { ...msg, attachments: resolvedAttachments }
+        : msg;
+
     let activeTurn = activeTurns.get(sessionId);
     if (
       activeTurn &&
@@ -1301,28 +1385,29 @@ export function createChannelManager({
       runner.isSessionBusy(sessionId) &&
       typeof runner?.enqueue === "function"
     ) {
-      activeTurn.messageId = msg.messageId;
+      activeTurn.messageId = resolvedMsg.messageId;
       activeTurn.steeredCount = (activeTurn.steeredCount || 0) + 1;
       const steerMeta = {
         clientSource: {
           deviceKind: "mobile" as const,
-          platform: msg.channel,
+          platform: resolvedMsg.channel,
         },
         channelMeta: {
-          channel: msg.channel,
+          channel: resolvedMsg.channel,
           accountId: acct.id,
           ...(acct.label ? { accountLabel: acct.label } : {}),
-          chatId: msg.chatId,
-          senderId: msg.senderId,
-          senderName: msg.senderName,
+          chatId: resolvedMsg.chatId,
+          senderId: resolvedMsg.senderId,
+          senderName: resolvedMsg.senderName,
         },
+        ...(resolvedMsg.attachments?.length ? { attachments: resolvedMsg.attachments } : {}),
       };
-      await runner.enqueue(sessionId, msg.text, steerMeta);
+      await runner.enqueue(sessionId, resolvedMsg.text, steerMeta);
       await Promise.race([activeTurn.donePromise, sleepMs(150)]);
       return { handled: true };
     }
 
-    const donePromise = enqueueSessionChannelTurn(sessionId, acct.id, acct.label, msg);
+    const donePromise = enqueueSessionChannelTurn(sessionId, acct.id, acct.label, resolvedMsg);
     await Promise.race([donePromise, sleepMs(150)]);
     return { handled: true };
   }
@@ -1382,16 +1467,13 @@ export function createChannelManager({
       });
       entry.bot = bot;
 
-      bot.on(
-        ["message:text", "message:caption", "edited_message:text", "edited_message:caption"],
-        (ctx) => {
-          if (myEpoch !== entry.epoch) return;
-          const parsed = parseTelegramUpdate(ctx.update);
-          if (parsed) {
-            void handleInboundMessage({ ...parsed, accountId: cfg.id }).catch(() => {});
-          }
+      bot.on(["message", "edited_message"], (ctx) => {
+        if (myEpoch !== entry.epoch) return;
+        const parsed = parseTelegramUpdate(ctx.update);
+        if (parsed) {
+          void handleInboundMessage({ ...parsed, accountId: cfg.id }).catch(() => {});
         }
-      );
+      });
 
       bot.catch((botErr) => {
         if (myEpoch !== entry.epoch) return;

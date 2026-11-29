@@ -12,7 +12,10 @@ import {
   createTelegramFetch,
   decodeFeishuPbFrame,
   decryptFeishuEvent,
+  downloadFeishuMessageImage,
+  downloadTelegramMediaFile,
   encodeFeishuPbFrame,
+  extractFeishuImageRefs,
   extractFeishuMessageText,
   formatFeishuApiError,
   formatClientSourceHeader,
@@ -23,6 +26,7 @@ import {
   isSenderAllowed,
   normalizeChannelsAuthStore,
   parseApprovalCommand,
+  parseFeishuSdkMessageEvent,
   parseFeishuWebhookPayload,
   parseTelegramUpdate,
   parseWhitelistIds,
@@ -42,6 +46,7 @@ import {
   stripLocalWorkspaceEmbedsForChannel,
 } from "../src/lib/channel-manager.js";
 import { redactToolArgsForDisplay, runBotCollabTool } from "../src/agent/bot-tools.js";
+import { runTask } from "../src/agent/loop.js";
 import { createModel } from "../src/agent/model.js";
 import { buildGroupPromptContext } from "../src/agent/group-coordinator.js";
 import { createRunner } from "../src/agent/runner.js";
@@ -939,7 +944,7 @@ test("channelManager tracks lastRejectedSender & lastSendError (code 21001), cle
           { status: 200 }
         );
       }
-      if (u.includes("/open-apis/im/v1/messages")) {
+      if (u.includes("/open-apis/im/v1/messages") && !u.includes("/reactions")) {
         const parsed = JSON.parse(String(init?.body || "{}"));
         sentToChat.push(String(parsed.content || ""));
         return new Response(JSON.stringify({ code: 0, data: { message_id: "om_1" } }), { status: 200 });
@@ -1138,7 +1143,7 @@ test("multi-bot HTTP CRUD, parallel independent Bot routing, and sibling connect
         { status: 200 }
       );
     }
-    if (u.includes("/open-apis/im/v1/messages")) {
+    if (u.includes("/open-apis/im/v1/messages") && !u.includes("/reactions")) {
       sentReplies.push({ url: u, body: String(init?.body || "") });
       return new Response(JSON.stringify({ code: 0, data: { message_id: "om_m1" } }), {
         status: 200,
@@ -2646,7 +2651,7 @@ test("channel-manager passes send_file & generate_image outputs through to Teleg
     if (u.includes("/open-apis/im/v1/files")) {
       return new Response(JSON.stringify({ code: 0, data: { file_key: "file_k1" } }), { status: 200 });
     }
-    if (u.includes("/open-apis/im/v1/messages")) {
+    if (u.includes("/open-apis/im/v1/messages") && !u.includes("/reactions")) {
       return new Response(JSON.stringify({ code: 0, data: { message_id: "om_med_1" } }), { status: 200 });
     }
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -3557,4 +3562,569 @@ test("Telegram outbound retries transient failures, falls back sendPhoto->sendDo
   );
   assert.equal(tgHugeRes.ok, true);
   assert.equal(tgHugeRes.channel_delivery, "exceeds_channel_limit");
+});
+
+const SAMPLE_PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64"
+);
+
+test("Telegram & Feishu inbound image parsers extract photo/document/animation and Feishu image/post refs", () => {
+  // 1. Telegram pure photo (unsorted PhotoSize list -> picks largest area, allows empty text)
+  const tgPurePhoto = parseTelegramUpdate({
+    update_id: 201,
+    message: {
+      message_id: 50,
+      chat: { id: 1001, type: "private" },
+      from: { id: 9001, first_name: "Bob" },
+      photo: [
+        { file_id: "small_id", width: 90, height: 90, file_size: 1200 },
+        { file_id: "largest_id", file_unique_id: "uniq_lg", width: 1280, height: 960, file_size: 98000 },
+        { file_id: "medium_id", width: 320, height: 240, file_size: 12000 },
+      ],
+    },
+  });
+  assert.ok(tgPurePhoto);
+  assert.equal(tgPurePhoto.text, "");
+  assert.equal(tgPurePhoto.mediaRefs?.length, 1);
+  assert.deepEqual(tgPurePhoto.mediaRefs?.[0], {
+    type: "image",
+    channel: "telegram-bot",
+    sourceKind: "photo",
+    fileId: "largest_id",
+    fileUniqueId: "uniq_lg",
+    width: 1280,
+    height: 960,
+    fileSize: 98000,
+  });
+
+  // 2. Telegram photo + caption
+  const tgPhotoCaption = parseTelegramUpdate({
+    update_id: 202,
+    message: {
+      message_id: 51,
+      chat: { id: 1001 },
+      from: { id: 9001, username: "bob" },
+      caption: "帮我看下这张截图",
+      photo: [{ file_id: "cap_photo_1", width: 800, height: 600 }],
+    },
+  });
+  assert.equal(tgPhotoCaption?.text, "帮我看下这张截图");
+  assert.equal(tgPhotoCaption?.mediaRefs?.[0]?.fileId, "cap_photo_1");
+
+  // 3. Telegram uncompressed image document without text
+  const tgImageDoc = parseTelegramUpdate({
+    update_id: 203,
+    message: {
+      message_id: 52,
+      chat: { id: 1001 },
+      from: { id: 9001 },
+      document: {
+        file_id: "doc_png_1",
+        file_name: "screenshot.png",
+        mime_type: "image/png",
+        file_size: 4096,
+      },
+    },
+  });
+  assert.equal(tgImageDoc?.text, "");
+  assert.equal(tgImageDoc?.mediaRefs?.[0]?.sourceKind, "document");
+  assert.equal(tgImageDoc?.mediaRefs?.[0]?.fileName, "screenshot.png");
+
+  // 4. Non-image document without text MUST still return null
+  const tgPdfDoc = parseTelegramUpdate({
+    update_id: 204,
+    message: {
+      message_id: 53,
+      chat: { id: 1001 },
+      from: { id: 9001 },
+      document: { file_id: "doc_pdf_1", file_name: "spec.pdf", mime_type: "application/pdf" },
+    },
+  });
+  assert.equal(tgPdfDoc, null);
+
+  // 5. Telegram animation with thumbnail & duplicate document deduped
+  const tgAnim = parseTelegramUpdate({
+    update_id: 205,
+    message: {
+      message_id: 54,
+      chat: { id: 1001 },
+      from: { id: 9001 },
+      animation: {
+        file_id: "anim_mp4_1",
+        mime_type: "video/mp4",
+        thumbnail: { file_id: "anim_thumb_1", width: 320, height: 180 },
+      },
+      document: {
+        file_id: "anim_thumb_1",
+        mime_type: "image/jpeg",
+      },
+    },
+  });
+  assert.equal(tgAnim?.mediaRefs?.length, 1);
+  assert.equal(tgAnim?.mediaRefs?.[0]?.sourceKind, "animation");
+  assert.equal(tgAnim?.mediaRefs?.[0]?.fileId, "anim_thumb_1");
+
+  // 6. Feishu pure image webhook & SDK event
+  const fsImgPayload = {
+    schema: "2.0",
+    header: { event_id: "ev_fs_img_1", event_type: "im.message.receive_v1" },
+    event: {
+      sender: { sender_id: { open_id: "ou_fs_user" } },
+      message: {
+        message_id: "om_fs_img_1",
+        chat_id: "oc_fs_chat",
+        chat_type: "p2p",
+        message_type: "image",
+        content: JSON.stringify({ image_key: "img_v3_001" }),
+      },
+    },
+  };
+  const fsWh = parseFeishuWebhookPayload(fsImgPayload, { verificationToken: "", encryptKey: "" });
+  assert.equal(fsWh.kind, "message");
+  if (fsWh.kind === "message") {
+    assert.equal(fsWh.message.text, "");
+    assert.deepEqual(fsWh.message.mediaRefs, [
+      {
+        type: "image",
+        channel: "feishu-bot",
+        sourceKind: "image",
+        imageKey: "img_v3_001",
+        messageId: "om_fs_img_1",
+      },
+    ]);
+  }
+  const fsSdk = parseFeishuSdkMessageEvent(fsImgPayload.event);
+  assert.equal(fsSdk?.text, "");
+  assert.equal(fsSdk?.mediaRefs?.[0]?.imageKey, "img_v3_001");
+  assert.equal(fsSdk?.mediaRefs?.[0]?.messageId, "om_fs_img_1");
+
+  // 7. Feishu rich-text post with embedded img + text & img-only post
+  const postContent = JSON.stringify({
+    zh_cn: {
+      title: "报错截图",
+      content: [[{ tag: "text", text: "请看图：" }, { tag: "img", image_key: "img_post_99" }]],
+    },
+  });
+  const fsPostRefs = extractFeishuImageRefs(postContent, "post", "om_post_1");
+  assert.equal(fsPostRefs.length, 1);
+  assert.equal(fsPostRefs[0]?.sourceKind, "post_image");
+  assert.equal(fsPostRefs[0]?.imageKey, "img_post_99");
+
+  const imgOnlyPost = parseFeishuSdkMessageEvent({
+    sender: { sender_id: { open_id: "ou_fs_user" } },
+    message: {
+      message_id: "om_post_only_img",
+      chat_id: "oc_fs_chat",
+      message_type: "post",
+      content: JSON.stringify({ content: [[{ tag: "img", image_key: "img_post_only" }]] }),
+    },
+  });
+  assert.equal(imgOnlyPost?.text, "");
+  assert.equal(imgOnlyPost?.mediaRefs?.[0]?.imageKey, "img_post_only");
+});
+
+test("downloadTelegramMediaFile & downloadFeishuMessageImage download images safely and redact tokens", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-media-dl-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const tgToken = "12345678:AAFakeSecretTokenForDownloadTest999";
+  const tgAtt = await downloadTelegramMediaFile(
+    { botToken: tgToken, apiBaseUrl: "https://api.telegram.org" },
+    { type: "image", channel: "telegram-bot", sourceKind: "photo", fileId: "fid_123" },
+    {
+      destDir: tmpDir,
+      fetchImpl: (async (url: string) => {
+        if (String(url).includes("/getFile")) {
+          return new Response(
+            JSON.stringify({ ok: true, result: { file_id: "fid_123", file_path: "photos/pic_1.png" } }),
+            { status: 200 }
+          );
+        }
+        if (String(url).includes(`/file/bot${tgToken}/photos/pic_1.png`)) {
+          return new Response(SAMPLE_PNG_1X1, {
+            status: 200,
+            headers: { "content-type": "image/png" },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      }) as any,
+    }
+  );
+  assert.equal(tgAtt.type, "image");
+  assert.equal(tgAtt.isMedia, true);
+  assert.equal(tgAtt.mimeType, "image/png");
+  assert.equal(tgAtt.width, 1);
+  assert.equal(tgAtt.height, 1);
+  assert.equal(tgAtt.size, SAMPLE_PNG_1X1.length);
+  assert.ok(tgAtt.path.startsWith(tmpDir));
+  assert.ok(fs.existsSync(tgAtt.path));
+
+  await assert.rejects(
+    () =>
+      downloadTelegramMediaFile(
+        { botToken: tgToken, apiBaseUrl: "https://api.telegram.org" },
+        { type: "image", channel: "telegram-bot", sourceKind: "photo", fileId: "fid_fail" },
+        {
+          destDir: tmpDir,
+          fetchImpl: (async (url: string) => {
+            if (String(url).includes("/getFile")) {
+              throw new Error(`GET https://api.telegram.org/bot${tgToken}/getFile failed`);
+            }
+            return new Response("", { status: 500 });
+          }) as any,
+        }
+      ),
+    (err: any) => !String(err?.message || "").includes(tgToken)
+  );
+
+  const fsAtt = await downloadFeishuMessageImage(
+    { appId: "cli_test", appSecret: "sec_test", domain: "feishu", apiBaseUrl: "" },
+    { type: "image", channel: "feishu-bot", sourceKind: "image", imageKey: "img_v3_dl", messageId: "om_dl_1" },
+    {
+      destDir: tmpDir,
+      fetchImpl: (async (url: string) => {
+        if (String(url).includes("/tenant_access_token/internal")) {
+          return new Response(
+            JSON.stringify({ code: 0, tenant_access_token: "t-img-tok", expire: 7200 }),
+            { status: 200 }
+          );
+        }
+        if (String(url).includes("/open-apis/im/v1/messages/om_dl_1/resources/img_v3_dl?type=image")) {
+          return new Response(SAMPLE_PNG_1X1, {
+            status: 200,
+            headers: { "content-type": "application/octet-stream" },
+          });
+        }
+        return new Response(JSON.stringify({ code: 99991663, msg: "token expired" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }) as any,
+    }
+  );
+  assert.equal(fsAtt.type, "image");
+  assert.equal(fsAtt.isMedia, true);
+  assert.equal(fsAtt.mimeType, "image/png");
+  assert.equal(fsAtt.width, 1);
+  assert.equal(fsAtt.height, 1);
+  assert.ok(fs.existsSync(fsAtt.path));
+});
+
+test("End-to-end channel inbound images: download to bot workspace, auth gate, steer attachments, and real runTask vision input", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-channel-e2e-img-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const writeRoot = path.join(tmpDir, "workspaces");
+  const store = createStore(tmpDir);
+  const bot = store.ensureAdminBot();
+  const tgToken = "87654321:AATestE2EImageBotToken12345";
+  const downloadHits: string[] = [];
+  const tgReplies: string[] = [];
+  const fsReplies: string[] = [];
+
+  store.writeChannelsAuth({
+    telegramAccounts: [
+      {
+        id: "tg_img",
+        enabled: true,
+        connectionMode: "webhook",
+        botToken: tgToken,
+        webhookSecret: "tg-sec-img",
+        defaultSessionId: bot.id,
+        requirePairing: false,
+        allowedSenderIds: ["tg_ok_user"],
+      },
+    ],
+    feishuAccounts: [
+      {
+        id: "fs_img",
+        enabled: true,
+        connectionMode: "webhook",
+        appId: "cli_img",
+        appSecret: "sec_img",
+        verificationToken: "fs-vtok-img",
+        defaultSessionId: bot.id,
+        allowedSenderIds: ["ou_fs_ok"],
+      },
+    ],
+  });
+
+  const realRunner = createRunner({
+    store,
+    config: {
+      models: ["gemini-4-hydrogen"],
+      defaultModel: "gemini-4-hydrogen",
+      writeRoots: [writeRoot],
+      routing: { smartRouter: false },
+    },
+    model: {
+      nextTurn: async ({ input }: any) => {
+        const userEntries = (Array.isArray(input) ? input : []).filter(
+          (s: any) => s?.type === "user_input"
+        );
+        const lastUser = userEntries[userEntries.length - 1] || userEntries[0];
+        const firstParts = Array.isArray(lastUser?.content) ? lastUser.content : [];
+        const hasImagePart = firstParts.some(
+          (p: any) => p?.type === "image" && typeof p?.data === "string" && p.data.length > 0
+        );
+        const textPart = String(firstParts.find((p: any) => p?.type === "text")?.text || "");
+        const hasCaption = textPart.includes("帮我看这张图");
+        const answer = `seenImage=${hasImagePart};hasCaption=${hasCaption};textLen=${textPart.length}`;
+        return {
+          text: answer,
+          calls: [],
+        };
+      },
+    },
+    executor: { health: async () => ({ ok: true }), call: async () => ({ ok: true }) } as any,
+    runTaskImpl: runTask,
+  });
+
+  const mockFetch: any = async (url: string, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes("/getFile")) {
+      downloadHits.push(u);
+      return new Response(
+        JSON.stringify({ ok: true, result: { file_id: "tg_photo_e2e", file_path: "photos/e2e.png" } }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/file/bot")) {
+      downloadHits.push(u);
+      return new Response(SAMPLE_PNG_1X1, { status: 200, headers: { "content-type": "image/png" } });
+    }
+    if (u.includes("/sendMessage")) {
+      tgReplies.push(String(JSON.parse(String(init?.body || "{}")).text || ""));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 });
+    }
+    if (u.includes("/tenant_access_token/internal")) {
+      return new Response(
+        JSON.stringify({ code: 0, tenant_access_token: "t-e2e", expire: 7200 }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/open-apis/im/v1/messages/om_e2e_1/resources/img_e2e_1")) {
+      downloadHits.push(u);
+      return new Response(SAMPLE_PNG_1X1, { status: 200, headers: { "content-type": "image/png" } });
+    }
+    if (u.includes("/open-apis/im/v1/messages") && !u.includes("/reactions")) {
+      const body = JSON.parse(String(init?.body || "{}"));
+      const parsedContent = JSON.parse(String(body?.content || "{}"));
+      fsReplies.push(String(parsedContent?.text || ""));
+      return new Response(JSON.stringify({ code: 0, data: { message_id: "om_rep" } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const mgr = createChannelManager({
+    store,
+    runner: realRunner,
+    config: { writeRoots: [writeRoot] },
+    getInstalledSkills: () => ["telegram-bot", "feishu-bot"],
+    fetchImpl: mockFetch,
+  });
+  t.after(() => mgr.stopAll());
+  mgr.syncFromStore();
+
+  // 1. Unapproved sender sending a photo MUST be rejected BEFORE any getFile / download HTTP call
+  const unapprovedRes = await mgr.handleTelegramWebhook(
+    {
+      update_id: 9001,
+      message: {
+        message_id: 1,
+        chat: { id: "chat_stranger" },
+        from: { id: "stranger_user", first_name: "Stranger" },
+        photo: [{ file_id: "stranger_photo", width: 100, height: 100 }],
+      },
+    },
+    { "x-telegram-bot-api-secret-token": "tg-sec-img" },
+    "tg_img"
+  );
+  assert.equal(unapprovedRes.status, 200);
+  assert.equal(downloadHits.length, 0);
+
+  // 2. Approved Telegram pure photo (empty text) -> downloads into bot uploads dir -> runTask sees multimodal image
+  const tgPureRes = await mgr.handleTelegramWebhook(
+    {
+      update_id: 9002,
+      message: {
+        message_id: 2,
+        chat: { id: "chat_ok" },
+        from: { id: "tg_ok_user", first_name: "Alice" },
+        photo: [{ file_id: "tg_photo_e2e", width: 1, height: 1 }],
+      },
+    },
+    { "x-telegram-bot-api-secret-token": "tg-sec-img" },
+    "tg_img"
+  );
+  assert.equal(tgPureRes.status, 200);
+  for (let i = 0; i < 60 && tgReplies.length < 1; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(tgReplies.length, 1);
+  assert.match(tgReplies[0], /^seenImage=true;hasCaption=false;textLen=[1-9]\d*/);
+  const botUploadsDir = path.join(writeRoot, "bots", bot.id, "uploads");
+  const savedFiles = fs.readdirSync(botUploadsDir);
+  assert.ok(savedFiles.length >= 1);
+
+  // 2b. Approved Telegram photo + caption -> both caption and multimodal image arrive
+  const tgCapRes = await mgr.handleTelegramWebhook(
+    {
+      update_id: 9003,
+      message: {
+        message_id: 3,
+        chat: { id: "chat_ok" },
+        from: { id: "tg_ok_user", first_name: "Alice" },
+        caption: "帮我看这张图",
+        photo: [{ file_id: "tg_photo_e2e", width: 1, height: 1 }],
+      },
+    },
+    { "x-telegram-bot-api-secret-token": "tg-sec-img" },
+    "tg_img"
+  );
+  assert.equal(tgCapRes.status, 200);
+  for (let i = 0; i < 60 && tgReplies.length < 2; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(tgReplies.length, 2);
+  assert.match(tgReplies[1], /^seenImage=true;hasCaption=true;textLen=[1-9]\d*/);
+
+  // 3. Approved Feishu pure image -> downloads -> runTask sees multimodal image -> replies to Feishu
+  const fsRes = await mgr.handleFeishuWebhook(
+    {
+      schema: "2.0",
+      token: "fs-vtok-img",
+      header: { event_id: "ev_e2e_fs_1", event_type: "im.message.receive_v1", token: "fs-vtok-img" },
+      event: {
+        sender: { sender_id: { open_id: "ou_fs_ok" } },
+        message: {
+          message_id: "om_e2e_1",
+          chat_id: "oc_ok",
+          chat_type: "p2p",
+          message_type: "image",
+          content: JSON.stringify({ image_key: "img_e2e_1" }),
+        },
+      },
+    },
+    "fs_img"
+  );
+  assert.equal(fsRes.status, 200);
+  for (let i = 0; i < 60 && fsReplies.length === 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(fsReplies.length, 1);
+  assert.match(fsReplies[0], /^seenImage=true;hasCaption=false;textLen=[1-9]\d*/);
+});
+
+test("Channel manager forwards downloaded image attachments on busy steer path", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-channel-steer-img-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const store = createStore(tmpDir);
+  const bot = store.ensureAdminBot();
+  store.writeChannelsAuth({
+    telegramAccounts: [
+      {
+        id: "tg_steer",
+        enabled: true,
+        connectionMode: "webhook",
+        botToken: "99887766:AASteerToken1234567890",
+        defaultSessionId: bot.id,
+        allowedSenderIds: ["u_steer"],
+      },
+    ],
+  });
+
+  let busy = false;
+  const enqueuedCalls: Array<{ text: string; userMeta: any }> = [];
+  const steerReplies: string[] = [];
+  const subs = new Set<(ev: any) => void>();
+  const mgr = createChannelManager({
+    store,
+    runner: {
+      isSessionBusy: () => busy,
+      subscribe: (fn: (ev: any) => void) => {
+        subs.add(fn);
+        return () => subs.delete(fn);
+      },
+      enqueue: async (sessionId: string, text: string, userMeta: any) => {
+        enqueuedCalls.push({ text, userMeta });
+        if (!busy) {
+          busy = true;
+          return { queued: false, steered: false, queueLength: 0 };
+        }
+        setTimeout(() => {
+          subs.forEach((fn) => fn({ sessionId, type: "answer", text: "turn 1 done" }));
+          subs.forEach((fn) => fn({ sessionId, type: "status", status: "done" }));
+          setTimeout(() => {
+            subs.forEach((fn) => fn({ sessionId, type: "status", status: "running" }));
+            subs.forEach((fn) => fn({ sessionId, type: "answer", text: "steer ok" }));
+            busy = false;
+            subs.forEach((fn) => fn({ sessionId, type: "status", status: "done" }));
+          }, 20);
+        }, 15);
+        return { queued: false, steered: true, queueLength: 0 };
+      },
+    },
+    config: { writeRoots: [path.join(tmpDir, "workspaces")] },
+    getInstalledSkills: () => ["telegram-bot"],
+    fetchImpl: (async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("/getFile")) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { file_id: "steer_fid", file_path: "photos/s.png" } }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/file/bot")) {
+        return new Response(SAMPLE_PNG_1X1, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      if (u.includes("/sendMessage")) {
+        steerReplies.push(String(JSON.parse(String(init?.body || "{}")).text || ""));
+      }
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    }) as any,
+  });
+  t.after(() => mgr.stopAll());
+  mgr.syncFromStore();
+
+  // Turn 1 occupies session
+  const turn1Promise = mgr.handleInboundMessage({
+    channel: "telegram-bot",
+    accountId: "tg_steer",
+    eventId: "tg:steer-1",
+    chatId: "chat_steer",
+    senderId: "u_steer",
+    senderName: "SteerUser",
+    text: "start long task",
+  });
+  for (let i = 0; i < 20 && enqueuedCalls.length === 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(enqueuedCalls.length, 1);
+
+  // Turn 2 arrives with pure image while session is busy -> steered with attachments
+  await mgr.handleInboundMessage({
+    channel: "telegram-bot",
+    accountId: "tg_steer",
+    eventId: "tg:steer-2",
+    chatId: "chat_steer",
+    senderId: "u_steer",
+    senderName: "SteerUser",
+    text: "",
+    mediaRefs: [
+      { type: "image", channel: "telegram-bot", sourceKind: "photo", fileId: "steer_fid", width: 1, height: 1 },
+    ],
+  });
+  await turn1Promise;
+  for (let i = 0; i < 30 && !steerReplies.includes("steer ok"); i += 1) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(enqueuedCalls.length, 2);
+  assert.equal(enqueuedCalls[1].text, "");
+  assert.equal(enqueuedCalls[1].userMeta?.attachments?.length, 1);
+  assert.equal(enqueuedCalls[1].userMeta?.attachments?.[0]?.isMedia, true);
+  assert.ok(fs.existsSync(enqueuedCalls[1].userMeta?.attachments?.[0]?.path));
+  assert.ok(steerReplies.includes("steer ok"));
 });
