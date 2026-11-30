@@ -3,6 +3,7 @@ import path from "node:path";
 
 export interface DesktopPrefs {
   keepRunningInBackground: boolean;
+  launchAtLogin: boolean;
 }
 
 export interface RectBounds {
@@ -22,6 +23,7 @@ export interface DesktopRuntimeState {
 
 export const DEFAULT_DESKTOP_PREFS: DesktopPrefs = {
   keepRunningInBackground: true,
+  launchAtLogin: false,
 };
 
 function writeJsonAtomic(filePath: string, data: unknown): void {
@@ -41,6 +43,10 @@ export function normalizeDesktopPrefs(raw: any): DesktopPrefs {
       typeof raw.keepRunningInBackground === "boolean"
         ? raw.keepRunningInBackground
         : DEFAULT_DESKTOP_PREFS.keepRunningInBackground,
+    launchAtLogin:
+      typeof raw.launchAtLogin === "boolean"
+        ? raw.launchAtLogin
+        : DEFAULT_DESKTOP_PREFS.launchAtLogin,
   };
 }
 

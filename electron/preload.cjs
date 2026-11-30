@@ -35,6 +35,12 @@ contextBridge.exposeInMainWorld("twinklebotDesktop", {
   quitApp() {
     return ipcRenderer.invoke("twinklebot:quit-app");
   },
+  getAutoLaunch() {
+    return ipcRenderer.invoke("twinklebot:get-auto-launch");
+  },
+  setAutoLaunch(enabled) {
+    return ipcRenderer.invoke("twinklebot:set-auto-launch", Boolean(enabled));
+  },
   getOtaStatus() {
     return ipcRenderer.invoke("twinklebot:get-ota-status");
   },

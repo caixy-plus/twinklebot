@@ -287,6 +287,8 @@
         "src/electron/web-ota.ts",
         "src/electron/env-loader.ts",
         "src/electron/desktop-prefs.ts",
+        "src/electron/auto-launch.ts",
+        "src/electron/shell-updater.ts",
         "electron/preload.cjs",
         "src/server/desktop-backend-worker.ts",
         "src/server/routes/lan-host.ts",

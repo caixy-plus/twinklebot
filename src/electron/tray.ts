@@ -22,6 +22,7 @@ export interface TrayStatusSnapshot {
   activeRunCount: number;
   windowVisible: boolean;
   keepRunningInBackground: boolean;
+  launchAtLogin?: boolean;
   relayConfigured: boolean;
 }
 
@@ -32,11 +33,12 @@ export interface TrayManagerOptions {
   onMenuCommand: (command: string, payload?: Record<string, any>) => void;
   onOpenInBrowser: () => void;
   onSetKeepInBackground: (enabled: boolean) => void;
+  onSetLaunchAtLogin?: (enabled: boolean) => void;
   onQuit: () => void;
 }
 
 const POPOVER_WIDTH = 332;
-const POPOVER_HEIGHT = 446;
+const POPOVER_HEIGHT = 508;
 
 export function createTrayManager(options: TrayManagerOptions) {
   let tray: Tray | null = null;
@@ -210,6 +212,15 @@ export function createTrayManager(options: TrayManagerOptions) {
           pushStateToPopover();
         },
       },
+      {
+        label: "开机自动启动",
+        type: "checkbox",
+        checked: Boolean(snap.launchAtLogin),
+        click: (menuItem) => {
+          options.onSetLaunchAtLogin?.(Boolean(menuItem.checked));
+          pushStateToPopover();
+        },
+      },
       { type: "separator" },
       {
         label: "退出 TwinkleBot",
@@ -224,6 +235,7 @@ export function createTrayManager(options: TrayManagerOptions) {
     ipcMain.removeHandler("twinklebot-tray:get-state");
     ipcMain.removeHandler("twinklebot-tray:action");
     ipcMain.removeHandler("twinklebot-tray:set-keep-background");
+    ipcMain.removeHandler("twinklebot-tray:set-launch-at-login");
     ipcMain.removeHandler("twinklebot-tray:copy-text");
     ipcMain.removeHandler("twinklebot-tray:quit");
 
@@ -245,6 +257,11 @@ export function createTrayManager(options: TrayManagerOptions) {
     });
     ipcMain.handle("twinklebot-tray:set-keep-background", (_ev, enabled: boolean) => {
       options.onSetKeepInBackground(Boolean(enabled));
+      pushStateToPopover();
+      return { ok: true };
+    });
+    ipcMain.handle("twinklebot-tray:set-launch-at-login", (_ev, enabled: boolean) => {
+      options.onSetLaunchAtLogin?.(Boolean(enabled));
       pushStateToPopover();
       return { ok: true };
     });

@@ -54,6 +54,7 @@ test("P3 Suite 11: Electron Tray UI, Agent Resilience, WebSearch/Headers, Provis
       await trayTab.addInitScript(`
         window.__trayActions = [];
         window.__trayBgValues = [];
+        window.__trayLaunchValues = [];
         window.__trayCopied = [];
         window.__trayStateCb = null;
         window.twinklebotTray = {
@@ -67,11 +68,13 @@ test("P3 Suite 11: Electron Tray UI, Agent Resilience, WebSearch/Headers, Provis
             activeRunCount: 0,
             windowVisible: true,
             keepRunningInBackground: true,
+            launchAtLogin: false,
             relayConfigured: false,
           }),
           onStateUpdate: (cb) => { window.__trayStateCb = cb; return () => {}; },
           runAction: async (action) => { window.__trayActions.push(action); },
           setKeepInBackground: async (val) => { window.__trayBgValues.push(val); return { keepRunningInBackground: val }; },
+          setLaunchAtLogin: async (val) => { window.__trayLaunchValues.push(val); return { launchAtLogin: val }; },
           copyText: async (text) => { window.__trayCopied.push(text); },
           quitApp: async () => { window.__trayActions.push('quit'); },
         };
@@ -98,17 +101,20 @@ test("P3 Suite 11: Electron Tray UI, Agent Resilience, WebSearch/Headers, Provis
       await trayTab.waitFor(`document.querySelector('#endpoint-label')?.textContent?.includes('已复制')`, 3000);
       await trayTab.evalJs(`document.querySelectorAll('[data-action]').forEach(btn => btn.click())`);
       await trayTab.evalJs(`document.querySelector('#keep-bg-toggle').click()`);
+      await trayTab.evalJs(`document.querySelector('#launch-at-login-toggle').click()`);
       await trayTab.click("#quit-app-btn");
 
-      const trayOut = await trayTab.evalJs<{ actions: string[]; bg: boolean[]; copied: string[] }>(`({
+      const trayOut = await trayTab.evalJs<{ actions: string[]; bg: boolean[]; launch: boolean[]; copied: string[] }>(`({
         actions: window.__trayActions,
         bg: window.__trayBgValues,
+        launch: window.__trayLaunchValues,
         copied: window.__trayCopied,
       })`);
       for (const expected of ["show-window", "new-bot", "open-search", "open-settings", "open-browser", "quit"]) {
         assert.ok(trayOut.actions.includes(expected), `Tray must dispatch '${expected}', got ${trayOut.actions.join(",")}`);
       }
       assert.deepEqual(trayOut.bg, [false]);
+      assert.deepEqual(trayOut.launch, [true]);
       assert.deepEqual(trayOut.copied, ["http://127.0.0.1:3230"]);
 
       // 2. Test ALL 8 Electron menu commands dispatched into main web app with exact preload contract (loadAccounts/saveAccounts)!
@@ -116,6 +122,7 @@ test("P3 Suite 11: Electron Tray UI, Agent Resilience, WebSearch/Headers, Provis
       t.after(() => menuTab.close());
       await menuTab.addInitScript(`
         window.__menuCb = null;
+        window.__autoLaunchSets = [];
         window.twinklebotDesktop = {
           isElectron: true,
           platform: 'darwin',
@@ -123,6 +130,8 @@ test("P3 Suite 11: Electron Tray UI, Agent Resilience, WebSearch/Headers, Provis
           getDesktopInfo: async () => ({ platform: 'darwin', appVersion: '1.0.1', backendUrl: ${JSON.stringify(ws.baseUrl)} }),
           loadAccounts: async () => ({ activeAccountId: 'local', accounts: [{ id: 'local', type: 'local', name: '本地账号', baseUrl: '' }] }),
           saveAccounts: async (s) => s,
+          getAutoLaunch: async () => ({ enabled: false, effective: false, supported: true, devMode: false }),
+          setAutoLaunch: async (val) => { window.__autoLaunchSets.push(val); return { enabled: val, effective: val, supported: true, devMode: false }; },
           onMenuCommand: (cb) => { window.__menuCb = cb; return () => {}; },
           onOtaProgress: () => () => {},
           getOtaStatus: async () => ({ usingBuiltIn: true, activeBuild: 'built-in' }),
@@ -131,6 +140,14 @@ test("P3 Suite 11: Electron Tray UI, Agent Resilience, WebSearch/Headers, Provis
       `);
       await menuTab.navigate(ws.baseUrl);
       await menuTab.waitFor(`typeof window.__menuCb === 'function'`, 8000);
+
+      // Verify Settings General tab renders #setting-launch-at-login-toggle on Electron desktop and toggles it
+      await menuTab.evalJs(`window.__menuCb('open-settings', { tab: 'general' })`);
+      await menuTab.waitFor(`Boolean(document.querySelector('#setting-launch-at-login-toggle'))`, 4000);
+      await menuTab.click("#setting-launch-at-login-toggle");
+      await menuTab.waitFor(`window.__autoLaunchSets.length === 1`, 4000);
+      assert.deepEqual(await menuTab.evalJs(`window.__autoLaunchSets`), [true]);
+      await menuTab.pressKey("Escape");
 
       // 1) open-search
       await menuTab.evalJs(`window.__menuCb('open-search', {})`);

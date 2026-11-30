@@ -14,6 +14,24 @@ import {
   saveDesktopPrefs,
   writeDesktopRuntime,
 } from "../src/electron/desktop-prefs.js";
+import {
+  AUTOSTART_HIDDEN_ARG,
+  applyAutoLaunchState,
+  buildLinuxDesktopEntry,
+  getAutoLaunchState,
+  resolveLinuxAutostartFilePath,
+  shouldStartHiddenAtLogin,
+  syncAutoLaunchExecPathOnStartup,
+} from "../src/electron/auto-launch.js";
+import {
+  buildLinuxUpdateScript,
+  buildMacUpdateScript,
+  buildWindowsUpdateScript,
+  detectShellInstallPlan,
+  resolveMacAppBundlePath,
+  stageAndLaunchShellUpdate,
+} from "../src/electron/shell-updater.js";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "../src/server/index.js";
 import { createStore } from "../src/store/index.js";
 
@@ -81,17 +99,22 @@ test("resolveDesktopConfig discovers .env, supports cross-platform homeDir, and 
   }
 });
 
-test("desktop-prefs defaults to background alive and persists toggles safely", () => {
+test("desktop-prefs defaults to background alive, launchAtLogin false, and persists toggles safely", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-prefs-"));
   try {
-    assert.equal(loadDesktopPrefs(tmp).keepRunningInBackground, true);
-    const saved = saveDesktopPrefs(tmp, { keepRunningInBackground: false });
+    const def = loadDesktopPrefs(tmp);
+    assert.equal(def.keepRunningInBackground, true);
+    assert.equal(def.launchAtLogin, false);
+    const saved = saveDesktopPrefs(tmp, { keepRunningInBackground: false, launchAtLogin: true });
     assert.equal(saved.keepRunningInBackground, false);
+    assert.equal(saved.launchAtLogin, true);
     assert.equal(loadDesktopPrefs(tmp).keepRunningInBackground, false);
+    assert.equal(loadDesktopPrefs(tmp).launchAtLogin, true);
 
-    // Corrupted JSON falls back cleanly to default true
+    // Corrupted JSON falls back cleanly to defaults
     fs.writeFileSync(path.join(tmp, "desktop-prefs.json"), "{not valid json", "utf-8");
     assert.equal(loadDesktopPrefs(tmp).keepRunningInBackground, true);
+    assert.equal(loadDesktopPrefs(tmp).launchAtLogin, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -334,6 +357,298 @@ test("loopback /api/desktop/wake and /api/desktop/quit require valid localContro
     assert.equal(quitCount, 1);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("auto-launch supports macOS, Windows, Linux XDG autostart, hidden boot detection, and dev-mode safety", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-autolaunch-"));
+  try {
+    // 1. Unpackaged dev mode NEVER touches OS login items or writes .desktop
+    let setCalls = 0;
+    const devRes = applyAutoLaunchState(true, {
+      platform: "darwin",
+      isPackaged: false,
+      execPath: "/Applications/Electron.app/Contents/MacOS/Electron",
+      homeDir: tmp,
+      setLoginItemSettings: () => {
+        setCalls += 1;
+      },
+    });
+    assert.equal(devRes.enabled, true);
+    assert.equal(devRes.effective, false);
+    assert.equal(devRes.devMode, true);
+    assert.equal(setCalls, 0);
+    assert.equal(
+      getAutoLaunchState({
+        platform: "linux",
+        isPackaged: false,
+        execPath: "/usr/bin/node",
+        savedPref: true,
+        homeDir: tmp,
+      }).effective,
+      false
+    );
+
+    // 2. macOS Login Items
+    let macState = false;
+    let macArgs: string[] | undefined;
+    applyAutoLaunchState(true, {
+      platform: "darwin",
+      isPackaged: true,
+      execPath: "/Applications/TwinkleBot.app/Contents/MacOS/TwinkleBot",
+      setLoginItemSettings: (s) => {
+        macState = s.openAtLogin;
+        macArgs = s.args;
+      },
+    });
+    assert.equal(macState, true);
+    assert.deepEqual(macArgs, [AUTOSTART_HIDDEN_ARG]);
+    assert.equal(
+      getAutoLaunchState({
+        platform: "darwin",
+        isPackaged: true,
+        execPath: "/Applications/TwinkleBot.app/Contents/MacOS/TwinkleBot",
+        getLoginItemSettings: () => ({ openAtLogin: macState }),
+      }).enabled,
+      true
+    );
+
+    // 3. Windows Login Items
+    let winSetting: any = null;
+    applyAutoLaunchState(true, {
+      platform: "win32",
+      isPackaged: true,
+      execPath: "C:\\Program Files\\TwinkleBot\\TwinkleBot.exe",
+      setLoginItemSettings: (s) => {
+        winSetting = s;
+      },
+    });
+    assert.equal(winSetting.openAtLogin, true);
+    assert.equal(winSetting.path, "C:\\Program Files\\TwinkleBot\\TwinkleBot.exe");
+    assert.deepEqual(winSetting.args, [AUTOSTART_HIDDEN_ARG]);
+
+    // 4. Linux XDG autostart + AppImage path sync + disable cleanup
+    const fakeEnv = { XDG_CONFIG_HOME: path.join(tmp, "xdg"), APPIMAGE: "/home/u/Apps/TwinkleBot \"v1\".AppImage" };
+    const desktopPath = resolveLinuxAutostartFilePath(tmp, fakeEnv);
+    const linuxOn = applyAutoLaunchState(true, {
+      platform: "linux",
+      isPackaged: true,
+      execPath: "/tmp/.mount_tw/twinklebot",
+      homeDir: tmp,
+      env: fakeEnv,
+    });
+    assert.equal(linuxOn.enabled, true);
+    assert.equal(linuxOn.effective, true);
+    assert.ok(fs.existsSync(desktopPath));
+    const entry = fs.readFileSync(desktopPath, "utf-8");
+    assert.match(entry, /Exec="\/home\/u\/Apps\/TwinkleBot \\"v1\\"\.AppImage" --autostart-hidden/);
+    assert.equal(entry, buildLinuxDesktopEntry(fakeEnv.APPIMAGE));
+
+    // Sync after AppImage path update
+    const updatedEnv = { ...fakeEnv, APPIMAGE: "/home/u/Apps/TwinkleBot-new.AppImage" };
+    assert.equal(
+      syncAutoLaunchExecPathOnStartup({
+        platform: "linux",
+        isPackaged: true,
+        execPath: "/tmp/.mount_tw/twinklebot",
+        homeDir: tmp,
+        env: updatedEnv,
+      }),
+      true
+    );
+    assert.match(fs.readFileSync(desktopPath, "utf-8"), /TwinkleBot-new\.AppImage/);
+
+    applyAutoLaunchState(false, {
+      platform: "linux",
+      isPackaged: true,
+      execPath: "/tmp/.mount_tw/twinklebot",
+      homeDir: tmp,
+      env: updatedEnv,
+    });
+    assert.equal(fs.existsSync(desktopPath), false);
+
+    // 5. Hidden-at-login detection
+    assert.equal(shouldStartHiddenAtLogin({ argv: ["app", AUTOSTART_HIDDEN_ARG], platform: "win32" }), true);
+    assert.equal(
+      shouldStartHiddenAtLogin({ argv: ["app"], platform: "darwin", loginItemSettings: { wasOpenedAsHidden: true } }),
+      true
+    );
+    assert.equal(
+      shouldStartHiddenAtLogin({ argv: ["app"], platform: "darwin", loginItemSettings: { wasOpenedAsHidden: false } }),
+      false
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("shell-updater detects install plans cleanly and templates never interpolate paths", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-shell-plan-"));
+  try {
+    const fakeApp = path.join(tmp, "TwinkleBot.app", "Contents", "MacOS", "TwinkleBot");
+    fs.mkdirSync(path.dirname(fakeApp), { recursive: true });
+    fs.writeFileSync(fakeApp, "");
+
+    assert.equal(resolveMacAppBundlePath(fakeApp), path.join(tmp, "TwinkleBot.app"));
+    assert.equal(resolveMacAppBundlePath("/usr/local/bin/node"), "");
+
+    // Unpackaged dev falls back to manual
+    assert.equal(
+      detectShellInstallPlan({
+        platform: "darwin",
+        isPackaged: false,
+        execPath: fakeApp,
+        installerPath: "/tmp/TwinkleBot-1.0.9.dmg",
+      }).mode,
+      "manual"
+    );
+
+    // Packaged macOS DMG & ZIP
+    const macDmgPlan = detectShellInstallPlan({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: fakeApp,
+      installerPath: "/tmp/TwinkleBot-1.0.9.dmg",
+      canWriteDir: () => true,
+    });
+    assert.equal(macDmgPlan.mode, "auto");
+    if (macDmgPlan.mode === "auto") {
+      assert.equal(macDmgPlan.strategy, "macos-dmg");
+      assert.equal(macDmgPlan.targetPath, path.join(tmp, "TwinkleBot.app"));
+    }
+
+    const macReadOnlyPlan = detectShellInstallPlan({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: fakeApp,
+      installerPath: "/tmp/TwinkleBot-1.0.9.zip",
+      canWriteDir: () => false,
+    });
+    assert.equal(macReadOnlyPlan.mode, "manual");
+
+    // Packaged Windows NSIS (writable vs needsElevation)
+    const winPlan = detectShellInstallPlan({
+      platform: "win32",
+      isPackaged: true,
+      execPath: "C:\\Program Files\\TwinkleBot\\TwinkleBot.exe",
+      installerPath: "C:\\Users\\u\\AppData\\TwinkleBot\\TwinkleBot-Setup-1.0.9.exe",
+      canWriteDir: () => false,
+    });
+    assert.equal(winPlan.mode, "auto");
+    if (winPlan.mode === "auto") {
+      assert.equal(winPlan.strategy, "win32-nsis");
+      assert.equal(winPlan.needsElevation, true);
+    }
+
+    // Packaged Linux AppImage
+    const linuxPlan = detectShellInstallPlan({
+      platform: "linux",
+      isPackaged: true,
+      execPath: "/tmp/.mount_tb/twinklebot",
+      installerPath: "/tmp/TwinkleBot-1.0.9.AppImage",
+      env: { APPIMAGE: "/home/u/TwinkleBot.AppImage" },
+      canWriteDir: () => true,
+    });
+    assert.equal(linuxPlan.mode, "auto");
+    if (linuxPlan.mode === "auto") {
+      assert.equal(linuxPlan.strategy, "linux-appimage");
+      assert.equal(linuxPlan.targetPath, "/home/u/TwinkleBot.AppImage");
+    }
+
+    // Script templates read env vars only
+    assert.match(buildMacUpdateScript(), /TWINKLEBOT_INSTALLER_PATH/);
+    assert.match(buildWindowsUpdateScript(), /\$env:TWINKLEBOT_INSTALLER_PATH/);
+    assert.match(buildLinuxUpdateScript(), /TWINKLEBOT_INSTALLER_PATH/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("shell-updater executes real wait-for-exit, atomic replace, and auto-relaunch on POSIX", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-shell-exec-"));
+  try {
+    // 1. Test linux-appimage atomic replacement & relaunch using real /bin/sh
+    const targetAppImage = path.join(tmp, "TwinkleBot.AppImage");
+    const stagedInstaller = path.join(tmp, "TwinkleBot-new.AppImage");
+    const relaunchMarker = path.join(tmp, "relaunched.txt");
+
+    fs.writeFileSync(targetAppImage, "#!/bin/sh\necho old\n", { mode: 0o755 });
+    fs.writeFileSync(
+      stagedInstaller,
+      `#!/bin/sh\necho "NEW_RUNNING:$0" > "${relaunchMarker}"\n`,
+      { mode: 0o755 }
+    );
+
+    const dummyOld = spawn("/bin/sh", ["-c", "sleep 0.35"], { stdio: "ignore" });
+    const oldPid = dummyOld.pid!;
+
+    const launchRes = stageAndLaunchShellUpdate({
+      plan: {
+        mode: "auto",
+        strategy: "linux-appimage",
+        targetPath: targetAppImage,
+        exePath: targetAppImage,
+        installerPath: stagedInstaller,
+      },
+      oldPid,
+      tmpDir: tmp,
+      cleanInstaller: true,
+    });
+    assert.equal(launchRes.ok, true);
+
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !fs.existsSync(relaunchMarker)) {
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(fs.existsSync(relaunchMarker), "New executable must be launched automatically after old PID exits");
+    assert.match(fs.readFileSync(relaunchMarker, "utf-8"), /NEW_RUNNING:/);
+    assert.equal(fs.existsSync(stagedInstaller), false, "Staged installer should be cleaned after update");
+
+    // 2. On macOS, also verify real macos-zip extraction via ditto + .app bundle swap + relaunch
+    if (process.platform === "darwin") {
+      const macTmp = path.join(tmp, "mac");
+      const appsDir = path.join(macTmp, "apps");
+      const buildSrc = path.join(macTmp, "src-bundle");
+      const oldBundle = path.join(appsDir, "TwinkleBot.app");
+      const newBundleSrc = path.join(buildSrc, "TwinkleBot.app");
+      const zipPath = path.join(macTmp, "TwinkleBot-new.zip");
+      const macMarker = path.join(macTmp, "mac-relaunched.txt");
+
+      fs.mkdirSync(path.join(oldBundle, "Contents", "MacOS"), { recursive: true });
+      fs.writeFileSync(path.join(oldBundle, "Contents", "MacOS", "TwinkleBot"), "#!/bin/sh\necho old\n", { mode: 0o755 });
+
+      fs.mkdirSync(path.join(newBundleSrc, "Contents", "MacOS"), { recursive: true });
+      const newExec = path.join(newBundleSrc, "Contents", "MacOS", "TwinkleBot");
+      fs.writeFileSync(newExec, `#!/bin/sh\necho "MAC_NEW_OK" > "${macMarker}"\n`, { mode: 0o755 });
+
+      const zipOut = spawnSync("ditto", ["-c", "-k", "--keepParent", newBundleSrc, zipPath], { encoding: "utf-8" });
+      assert.equal(zipOut.status, 0, zipOut.stderr);
+
+      const dummyMacOld = spawn("/bin/sh", ["-c", "sleep 0.35"], { stdio: "ignore" });
+      stageAndLaunchShellUpdate({
+        plan: {
+          mode: "auto",
+          strategy: "macos-zip",
+          targetPath: oldBundle,
+          exePath: oldBundle,
+          installerPath: zipPath,
+        },
+        oldPid: dummyMacOld.pid!,
+        tmpDir: macTmp,
+        cleanInstaller: true,
+        launchCmdOverride: path.join(oldBundle, "Contents", "MacOS", "TwinkleBot"),
+      });
+
+      const macDeadline = Date.now() + 10_000;
+      while (Date.now() < macDeadline && !fs.existsSync(macMarker)) {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      assert.ok(fs.existsSync(macMarker), "macOS zip auto-update must replace bundle and launch new executable");
+      assert.match(fs.readFileSync(macMarker, "utf-8"), /MAC_NEW_OK/);
+      assert.equal(fs.existsSync(zipPath), false, "macOS staged zip should be cleaned after swap");
+    }
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

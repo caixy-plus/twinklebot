@@ -510,6 +510,17 @@
           </label>
         </div>
 
+        <div class="pref-row">
+          <div class="pref-copy">
+            <span class="pref-title">开机自动启动</span>
+            <span class="pref-desc">登录系统后静默启动到托盘</span>
+          </div>
+          <label class="switch" aria-label="开机自动启动">
+            <input type="checkbox" id="launch-at-login-toggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
         <div class="footer">
           <span class="footer-hint" id="footer-hint">127.0.0.1:3230</span>
           <button type="button" class="quit-btn" id="quit-app-btn">
@@ -552,6 +563,8 @@
         document.getElementById("bot-count-val").textContent = String(st.botCount ?? 0) + " 个";
         document.getElementById("schedule-count-val").textContent = String(st.scheduleCount ?? 0) + " 个";
         document.getElementById("keep-bg-toggle").checked = st.keepRunningInBackground !== false;
+        const launchToggle = document.getElementById("launch-at-login-toggle");
+        if (launchToggle) launchToggle.checked = Boolean(st.launchAtLogin);
         document.getElementById("footer-hint").textContent = st.relayConfigured
           ? "已接入外网中继 · 点击端口可复制"
           : (st.backendUrl || "").replace(/^https?:\/\//, "");
@@ -580,6 +593,10 @@
 
       document.getElementById("keep-bg-toggle").addEventListener("change", (ev) => {
         trayApi?.setKeepInBackground(Boolean(ev.target.checked));
+      });
+
+      document.getElementById("launch-at-login-toggle")?.addEventListener("change", (ev) => {
+        trayApi?.setLaunchAtLogin?.(Boolean(ev.target.checked));
       });
 
       document.getElementById("quit-app-btn").addEventListener("click", () => {

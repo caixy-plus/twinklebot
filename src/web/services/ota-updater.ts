@@ -861,23 +861,41 @@ export async function downloadOrOpenFullShellUpdate() {
         },
       }));
     });
+    let autoInstalling = false;
     try {
-      await window.twinklebotDesktop.downloadFullInstaller({
+      const res = await window.twinklebotDesktop.downloadFullInstaller({
         downloadUrl,
         fileName,
         sha256,
       });
+      if (res?.autoInstall) {
+        autoInstalling = true;
+        setState((prev) => ({
+          updateState: {
+            ...prev.updateState,
+            applying: true,
+            progress: {
+              phase: "restarting",
+              percent: 100,
+              message: tr("ota.restartingForShellUpdate"),
+            },
+          },
+        }));
+      }
+      return res;
     } finally {
       unsubDesktopProgress?.();
       unsubDesktopProgress = null;
-      setState((prev) => ({
-        updateState: { ...prev.updateState, applying: false },
-      }));
+      if (!autoInstalling) {
+        setState((prev) => ({
+          updateState: { ...prev.updateState, applying: false },
+        }));
+      }
     }
-    return;
   }
 
   window.open(downloadUrl, "_blank", "noopener");
+  return { ok: true, autoInstall: false };
 }
 
 export function dismissCurrentUpdateNotice() {

@@ -416,6 +416,10 @@ export function SettingsModal() {
     dir: 1 | -1;
     targetLabel: string;
   } | null>(null);
+  const desktopAutoLaunchApi =
+    typeof window !== "undefined" && Boolean(window.twinklebotDesktop?.getAutoLaunch);
+  const [launchAtLogin, setLaunchAtLogin] = useState<boolean>(false);
+  const [launchAtLoginSaving, setLaunchAtLoginSaving] = useState<boolean>(false);
   const edgeWheelRef = useRef<{
     dir: 1 | -1 | 0;
     accum: number;
@@ -548,6 +552,22 @@ export function SettingsModal() {
       return () => cancelAnimationFrame(rafId);
     }
   }, [settingsModal.open, activeTab, usageTraceActive]);
+
+  useEffect(() => {
+    if (!settingsModal.open || !desktopAutoLaunchApi) return;
+    let cancelled = false;
+    void window.twinklebotDesktop
+      ?.getAutoLaunch?.()
+      .then((res: any) => {
+        if (!cancelled && res && typeof res.enabled === "boolean") {
+          setLaunchAtLogin(res.enabled);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsModal.open, desktopAutoLaunchApi]);
 
   useEffect(() => {
     const unsub = window.twinklebotDesktop?.onScrollTouch?.(
@@ -3131,6 +3151,54 @@ export function SettingsModal() {
                   <span className="ios-switch-track" />
                 </label>
               </div>
+              {desktopAutoLaunchApi && (
+                <>
+                  <div className="settings-divider" />
+                  <div className="settings-item-row">
+                    <div>
+                      <div className="settings-row-title">{t("settings.launchAtLoginTitle")}</div>
+                      <div className="settings-row-sub">{t("settings.launchAtLoginDesc")}</div>
+                    </div>
+                    <label className="ios-switch" aria-label={t("settings.launchAtLoginTitle")}>
+                      <input
+                        id="setting-launch-at-login-toggle"
+                        type="checkbox"
+                        disabled={launchAtLoginSaving}
+                        checked={launchAtLogin}
+                        onChange={async (e) => {
+                          const nextVal = Boolean(e.target.checked);
+                          setLaunchAtLogin(nextVal);
+                          setLaunchAtLoginSaving(true);
+                          try {
+                            const res = await window.twinklebotDesktop?.setAutoLaunch?.(nextVal);
+                            const actual = typeof res?.enabled === "boolean" ? res.enabled : nextVal;
+                            setLaunchAtLogin(actual);
+                            if (res?.devMode) {
+                              showToast(t("settings.launchAtLoginDevToast"));
+                            } else {
+                              showToast(
+                                actual
+                                  ? t("settings.launchAtLoginEnabledToast")
+                                  : t("settings.launchAtLoginDisabledToast")
+                              );
+                            }
+                          } catch (err: any) {
+                            setLaunchAtLogin(!nextVal);
+                            showToast(
+                              t("settings.launchAtLoginFailToast", {
+                                error: err?.message || t("actions.unknownError"),
+                              })
+                            );
+                          } finally {
+                            setLaunchAtLoginSaving(false);
+                          }
+                        }}
+                      />
+                      <span className="ios-switch-track" />
+                    </label>
+                  </div>
+                </>
+              )}
             </div>
 
             <fieldset
@@ -6545,20 +6613,32 @@ export function SettingsModal() {
                           }
                           disabled={Boolean(updateState?.applying)}
                           onClick={() => {
-                            void downloadOrOpenFullShellUpdate().catch((err: any) => {
-                              showToast(
-                                t("settings.otaDownloadFailToast", {
-                                  error: err?.message || t("settings.otaManualDownloadFallback"),
-                                })
-                              );
-                            });
+                            void downloadOrOpenFullShellUpdate()
+                              .then((res: any) => {
+                                if (res && res.autoInstall === false && res.filePath) {
+                                  showToast(t("settings.otaManualOpenedToast"));
+                                }
+                              })
+                              .catch((err: any) => {
+                                showToast(
+                                  t("settings.otaDownloadFailToast", {
+                                    error: err?.message || t("settings.otaManualDownloadFallback"),
+                                  })
+                                );
+                              });
                           }}
                         >
                           {updateDecision.status === "shell-update-required"
-                            ? t("settings.otaDownloadShellBtn")
-                            : t("settings.otaDownloadOptionalShellBtn", {
-                                version: updateDecision.optionalShellUpdate?.latestVersion || "",
-                              })}
+                            ? updateState?.localMeta?.platform === "desktop"
+                              ? t("settings.otaAutoInstallShellBtn")
+                              : t("settings.otaDownloadShellBtn")
+                            : updateState?.localMeta?.platform === "desktop"
+                              ? t("settings.otaAutoInstallOptionalShellBtn", {
+                                  version: updateDecision.optionalShellUpdate?.latestVersion || "",
+                                })
+                              : t("settings.otaDownloadOptionalShellBtn", {
+                                  version: updateDecision.optionalShellUpdate?.latestVersion || "",
+                                })}
                         </button>
                       )}
                       <button

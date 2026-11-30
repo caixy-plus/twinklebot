@@ -33,6 +33,17 @@ import {
 } from "../lib/github-releases.js";
 import { createCoreOtaManager } from "./core-ota.js";
 import { createBackendSupervisor } from "./backend-supervisor.js";
+import {
+  applyAutoLaunchState,
+  getAutoLaunchState,
+  shouldStartHiddenAtLogin,
+  syncAutoLaunchExecPathOnStartup,
+  type AutoLaunchStatus,
+} from "./auto-launch.js";
+import {
+  detectShellInstallPlan,
+  stageAndLaunchShellUpdate,
+} from "./shell-updater.js";
 import crypto from "node:crypto";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -48,6 +59,7 @@ let coreOtaManager: ReturnType<typeof createCoreOtaManager> | null = null;
 let backendSupervisor: ReturnType<typeof createBackendSupervisor> | null = null;
 let isQuitting = false;
 let keepRunningInBackground = true;
+let launchAtLogin = false;
 let pendingShowWindow = false;
 let hiddenToBackground = false;
 const processStartedAt = Date.now();
@@ -361,6 +373,48 @@ function quitAppCleanly() {
   app.quit();
 }
 
+function safeGetLoginItemSettings(opts?: { path?: string; args?: string[] }) {
+  try {
+    return app.getLoginItemSettings(opts as any);
+  } catch {
+    return {};
+  }
+}
+
+function getAutoLaunchStatus(): AutoLaunchStatus {
+  const userDataDir = desktopConfig?.userDataDir || app.getPath("userData");
+  const prefs = loadDesktopPrefs(userDataDir);
+  return getAutoLaunchState({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    savedPref: prefs.launchAtLogin,
+    homeDir: os.homedir(),
+    env: process.env,
+    getLoginItemSettings: (opts) => safeGetLoginItemSettings(opts),
+  });
+}
+
+function setLaunchAtLoginPref(enabled: boolean): AutoLaunchStatus {
+  const userDataDir = desktopConfig?.userDataDir || app.getPath("userData");
+  const status = applyAutoLaunchState(Boolean(enabled), {
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    savedPref: Boolean(enabled),
+    homeDir: os.homedir(),
+    env: process.env,
+    getLoginItemSettings: (opts) => safeGetLoginItemSettings(opts),
+    setLoginItemSettings: (settings) => {
+      app.setLoginItemSettings(settings as any);
+    },
+  });
+  saveDesktopPrefs(userDataDir, { launchAtLogin: status.enabled });
+  launchAtLogin = status.enabled;
+  trayManager?.refresh();
+  return status;
+}
+
 function buildTraySnapshot() {
   const workerSnap = backendSupervisor?.getTraySnapshot() || {
     botCount: 0,
@@ -381,6 +435,7 @@ function buildTraySnapshot() {
     activeRunCount: workerSnap.activeRunCount,
     windowVisible,
     keepRunningInBackground,
+    launchAtLogin,
     relayConfigured: Boolean(
       workerSnap.relayConfigured ||
         fs.existsSync(path.join(os.homedir(), ".config", "twinklebot-frpc", "frpc.toml"))
@@ -677,6 +732,7 @@ ipcMain.handle("twinklebot:get-desktop-info", () => ({
   deployEnv: desktopConfig?.deployEnv || "local",
   dataDir: desktopConfig?.dataDir || "",
   isConfigured: Boolean(desktopConfig?.isConfigured),
+  launchAtLogin,
 }));
 
 ipcMain.handle("twinklebot:accounts-load", () => {
@@ -712,6 +768,16 @@ ipcMain.handle("twinklebot:accounts-save", (_event, nextState) => {
 ipcMain.handle("twinklebot:quit-app", () => {
   quitAppCleanly();
   return { ok: true };
+});
+
+ipcMain.handle("twinklebot:get-auto-launch", () => {
+  const status = getAutoLaunchStatus();
+  launchAtLogin = status.enabled;
+  return status;
+});
+
+ipcMain.handle("twinklebot:set-auto-launch", (_event, enabled: boolean) => {
+  return setLaunchAtLoginPref(Boolean(enabled));
 });
 
 ipcMain.handle("twinklebot:get-ota-status", () => {
@@ -812,8 +878,17 @@ ipcMain.handle("twinklebot:download-full-installer", async (_event, payload) => 
   const safeName = String(payload?.fileName || path.basename(new URL(url).pathname) || "TwinkleBot-update")
     .replace(/[^a-zA-Z0-9._-]/g, "_");
   const expectedSha = String(payload?.sha256 || "").trim().toLowerCase();
+  const userDataDir = desktopConfig?.userDataDir || app.getPath("userData");
   const downloadsDir = app.getPath("downloads");
-  const destPath = path.join(downloadsDir, safeName);
+  const stagedPath = path.join(userDataDir, "shell-updates", safeName);
+  const plan = detectShellInstallPlan({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    installerPath: stagedPath,
+    env: process.env,
+  });
+  const destPath = plan.mode === "auto" ? stagedPath : path.join(downloadsDir, safeName);
 
   const emit = (phase: string, percent: number, message: string) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -828,24 +903,78 @@ ipcMain.handle("twinklebot:download-full-installer", async (_event, payload) => 
   emit("downloading", 15, `正在下载安装包 ${safeName}…`);
   const res = await fetch(url, {
     redirect: "follow",
-    signal: AbortSignal.timeout(180_000),
+    signal: AbortSignal.timeout(300_000),
   });
   if (!res.ok) {
     throw new Error(`下载安装包失败: HTTP ${res.status}`);
   }
-  const buf = Buffer.from(await res.arrayBuffer());
+
+  let buf: Buffer;
+  const totalBytes = Number(res.headers.get("content-length") || 0);
+  if (res.body && typeof (res.body as any).getReader === "function") {
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    let lastPercent = 15;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        if (totalBytes > 0) {
+          const pct = Math.min(75, Math.max(15, Math.round(15 + (received / totalBytes) * 60)));
+          if (pct >= lastPercent + 5) {
+            lastPercent = pct;
+            emit("downloading", pct, `正在下载安装包 ${safeName} (${Math.round((received / totalBytes) * 100)}%)…`);
+          }
+        }
+      }
+    }
+    buf = Buffer.concat(chunks);
+  } else {
+    buf = Buffer.from(await res.arrayBuffer());
+  }
+
   if (expectedSha && /^[a-f0-9]{64}$/.test(expectedSha)) {
-    emit("verifying", 80, "正在校验安装包完整性…");
+    emit("verifying", 82, "正在校验安装包完整性…");
     const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
     if (actualSha !== expectedSha) {
-      throw new Error("安装包 SHA-256 校验失败，已终止打开");
+      throw new Error("安装包 SHA-256 校验失败，已终止安装");
     }
   }
-  fs.mkdirSync(downloadsDir, { recursive: true });
+
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
   fs.writeFileSync(destPath, buf);
+
+  if (plan.mode === "auto") {
+    emit("installing", 92, "正在退出旧版本并安装新客户端，完成后将自动启动…");
+    stageAndLaunchShellUpdate({
+      plan,
+      oldPid: process.pid,
+      tmpDir: os.tmpdir(),
+      cleanInstaller: true,
+    });
+    emit("restarting", 100, "更新程序已就绪，正在重启 TwinkleBot…");
+    setTimeout(() => {
+      quitAppCleanly();
+    }, 250);
+    return {
+      ok: true,
+      autoInstall: true,
+      strategy: plan.strategy,
+      filePath: destPath,
+    };
+  }
+
   emit("done", 100, `已保存至下载目录: ${safeName}`);
   await shell.openPath(destPath).catch(() => {});
-  return { ok: true, filePath: destPath };
+  return {
+    ok: true,
+    autoInstall: false,
+    reason: plan.reason,
+    filePath: destPath,
+  };
 });
 
 if (gotSingleLock) {
@@ -862,8 +991,32 @@ if (gotSingleLock) {
           // ignore if icon missing in dev
         }
       }
-      keepRunningInBackground = loadDesktopPrefs(app.getPath("userData")).keepRunningInBackground;
+      const bootPrefs = loadDesktopPrefs(app.getPath("userData"));
+      keepRunningInBackground = bootPrefs.keepRunningInBackground;
       await startEmbeddedBackend();
+      syncAutoLaunchExecPathOnStartup({
+        platform: process.platform,
+        isPackaged: app.isPackaged,
+        execPath: process.execPath,
+        savedPref: bootPrefs.launchAtLogin,
+        homeDir: os.homedir(),
+        env: process.env,
+      });
+      launchAtLogin = getAutoLaunchStatus().enabled;
+
+      const startedHiddenAtLogin = shouldStartHiddenAtLogin({
+        argv: process.argv,
+        platform: process.platform,
+        loginItemSettings: safeGetLoginItemSettings(),
+      });
+      if (startedHiddenAtLogin && keepRunningInBackground) {
+        hiddenToBackground = true;
+        if (process.platform === "darwin" && app.dock) {
+          try {
+            app.dock.hide();
+          } catch {}
+        }
+      }
 
       trayManager = createTrayManager({
         appRoot: APP_ROOT,
@@ -885,6 +1038,9 @@ if (gotSingleLock) {
           });
           keepRunningInBackground = saved.keepRunningInBackground;
           trayManager?.refresh();
+        },
+        onSetLaunchAtLogin: (enabled) => {
+          setLaunchAtLoginPref(enabled);
         },
         onQuit: () => {
           quitAppCleanly();
