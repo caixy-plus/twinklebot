@@ -674,8 +674,9 @@ export async function handleSkillsRoutes(
             if (!isInstall && purgeCredentials && MAIL_SKILL_IDS.includes(skillId)) {
               purgeProviderAccounts(ctx.store, skillId);
             }
-            if (!isInstall && skillId === "kimi-cu") {
-              await ctx.activeMcpManager?.stopServer?.("kimi-cu");
+            const serverId = getSkillMeta(skillId)?.mcpServerId;
+            if (!isInstall && serverId) {
+              await ctx.activeMcpManager?.stopServer?.(serverId);
             }
             if (!isInstall && CHANNEL_SKILL_IDS.includes(skillId)) {
               ctx.channelManager?.stopChannel?.(skillId);

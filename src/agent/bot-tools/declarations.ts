@@ -1201,7 +1201,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "system_diagnostics",
     description:
-      "Inspect real-time TwinkleBot runtime diagnostics or trigger self-healing: check the status of 「Bot 的电脑」(Ubuntu Executor), 「你的电脑」(local computer host), `KimiCU` MCP server, and current session token/cost statistics (`action: 'status'`); reconnect the `kimi-cu` MCP server (`action: 'reconnect_mcp'`); or sync & restart the Ubuntu Executor (`action: 'update_bot_computer'`).",
+      "Inspect real-time TwinkleBot runtime diagnostics or trigger self-healing: check the status of 「Bot 的电脑」(Ubuntu Executor), 「你的电脑」(local computer host), `KimiCU` MCP server, and current session token/cost statistics (`action: 'status'`); reconnect a local MCP server such as `kimi-cu` or `mobile-mcp` (`action: 'reconnect_mcp'`); or sync & restart the Ubuntu Executor (`action: 'update_bot_computer'`).",
     parameters: {
       type: "object",
       properties: {

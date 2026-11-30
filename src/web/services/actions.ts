@@ -529,6 +529,21 @@ export async function handleBotComputerCardActivate() {
   }
 }
 
+export async function requestAdminMcpSetup(serverId: "kimi-cu" | "mobile-mcp") {
+  const admin = getPrimarySessionFromState(getState());
+  if (!admin) {
+    showToast(tr("actions.adminBotMissing"));
+    return;
+  }
+  const text = tr(serverId === "kimi-cu" ? "skills.kimiSetupPrompt" : "skills.mobileSetupPrompt");
+  await apiJson(`/api/sessions/${encodeURIComponent(admin.id)}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+  closeAppsModal();
+  await selectSession(admin.id);
+}
+
 export async function requestAdminMemoryGovernance(opts: {
   scope: "bot" | "global";
   botTitle?: string;

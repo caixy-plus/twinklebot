@@ -10,6 +10,7 @@ import {
   openAppsModal,
   refreshMcpSkillStatus,
   refreshSettingsFromServer,
+  requestAdminMcpSetup,
   selectSession,
   showConfirmDialog,
   showToast,
@@ -413,7 +414,7 @@ export function SkillsStoreModal() {
   const [mcpJsonText, setMcpJsonText] = useState(() =>
     formatMcpServersJson(settings?.mcpServers, mcpServerId, hostPlatform)
   );
-  const [mcpBusy, setMcpBusy] = useState<"save" | "test" | null>(null);
+  const [mcpBusy, setMcpBusy] = useState<"save" | "test" | "setup" | null>(null);
 
   useEffect(() => {
     setMcpJsonText(formatMcpServersJson(settings?.mcpServers, mcpServerId, hostPlatform));
@@ -844,7 +845,7 @@ export function SkillsStoreModal() {
       return t("skills.mcpUnsupportedSub");
     }
     if (srv?.binaryExists === false || srv?.binaryInstalled === false) {
-      return isNonMacHost || srv?.unsupportedPlatform
+      return (skill.id === "kimi-cu" && isNonMacHost) || srv?.unsupportedPlatform
         ? t("skills.mcpUnsupportedSub")
         : t("skills.mcpMissingBinarySub");
     }
@@ -867,7 +868,8 @@ export function SkillsStoreModal() {
 
   // Store counts — hide non-configurable built-in skills (`category === "builtin"` / `removable === false`, #14)
   const visiblePlatform = catalog.platform.filter(
-    (s: any) => s && s.category !== "builtin" && s.removable !== false
+    (s: any) => s && s.category !== "builtin" && s.removable !== false &&
+      (s.id !== "mobile-mcp" || !diagnostics?.apiCapabilities || hasConnectedNodeCapability("mobile-mcp-v1", { diagnostics }))
   );
   const installedOffice = catalog.office.filter((s: any) => s.installed);
   const installedPlatform = visiblePlatform.filter((s: any) => s.installed);
@@ -4260,7 +4262,7 @@ export function SkillsStoreModal() {
                         className="inline-ui-icon inline-status-svg is-warn"
                         size={13}
                       />
-                      {isNonMacHost || srv?.unsupportedPlatform
+                      {(mcpServerId === "kimi-cu" && isNonMacHost) || srv?.unsupportedPlatform
                         ? t("skills.mcpUnsupportedBadge")
                         : t("skills.mcpMissingBinaryBadge")}
                     </span>
@@ -4282,22 +4284,22 @@ export function SkillsStoreModal() {
                 </div>
                 <div id="mcp-status-detail" className="mcp-status-detail">
                   {!srv
-                    ? isNonMacHost
+                    ? mcpServerId === "kimi-cu" && isNonMacHost
                       ? t("skills.mcpCheckingLocal")
                       : t("skills.mcpCheckingCmd", {
                           cmd:
                             settings?.mcpServers?.[mcpServerId]?.command ||
-                            defaultKimiConfig.command ||
+                            (mcpServerId === "mobile-mcp" ? "mcp-server-mobile" : defaultKimiConfig.command) ||
                             t("skills.mcpLocalFallback"),
                         })
                     : srv.connected
                       ? t("skills.mcpHandshakeOkDetail", {
-                          name: srv.serverInfo?.name || "kimi-cu",
+                          name: srv.serverInfo?.name || mcpServerId,
                           ver: srv.serverInfo?.version ? ` v${srv.serverInfo.version}` : "",
                           cmd: srvCmdText,
                         })
                       : srvBinMissing
-                        ? isNonMacHost || srv?.unsupportedPlatform
+                        ? (mcpServerId === "kimi-cu" && isNonMacHost) || srv?.unsupportedPlatform
                           ? srvErr || t("skills.mcpUnsupportedDetail")
                           : t("skills.mcpMissingBinaryDetail", {
                               cmd: srv.command || t("skills.mcpUnconfiguredFallback"),
@@ -4339,7 +4341,7 @@ export function SkillsStoreModal() {
               <div className="mail-field mcp-json-block">
                 <label htmlFor="mcp-config-json-input">{t("skills.mcpJsonLabel")}</label>
                 <span className="mail-field-hint">
-                  {isNonMacHost ? (
+                  {mcpServerId === "mobile-mcp" ? t("skills.mobileMcpHint") : isNonMacHost ? (
                     <>{t("skills.mcpNonMacHint")}</>
                   ) : (
                     <>
@@ -4377,6 +4379,26 @@ export function SkillsStoreModal() {
               </div>
 
               <div className="mail-form-actions">
+                {(mcpServerId === "mobile-mcp" || (mcpServerId === "kimi-cu" && !isNonMacHost)) && (
+                  <button
+                    id="mcp-admin-setup-btn"
+                    type="button"
+                    className="mail-acct-btn"
+                    disabled={mcpBusy !== null || remoteAccountOffline}
+                    onClick={async () => {
+                      setMcpBusy("setup");
+                      try {
+                        await requestAdminMcpSetup(mcpServerId);
+                      } catch (err: any) {
+                        showToast(err?.message || String(err));
+                      } finally {
+                        setMcpBusy(null);
+                      }
+                    }}
+                  >
+                    {t("skills.mcpAdminSetup")}
+                  </button>
+                )}
                 <button
                   id="mcp-save-reconnect-btn"
                   type="button"

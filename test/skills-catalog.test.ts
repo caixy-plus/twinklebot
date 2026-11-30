@@ -35,8 +35,8 @@ test("resolveInstalledSkillIds respects explicit lists including optional kimi-c
   );
 });
 
-test("catalog exposes 7 built-in platform skills + 3 optional platform skills (kimi-cu, feishu-bot, telegram-bot) and 2 office skills", () => {
-  assert.equal(PLATFORM_SKILLS.length, 10);
+test("catalog exposes 7 built-in platform skills + 4 optional platform skills (kimi-cu, mobile-mcp, feishu-bot, telegram-bot) and 2 office skills", () => {
+  assert.equal(PLATFORM_SKILLS.length, 11);
   assert.deepEqual(
     PLATFORM_SKILLS.map((s) => s.id),
     [
@@ -48,6 +48,7 @@ test("catalog exposes 7 built-in platform skills + 3 optional platform skills (k
       "custom-skill-manager",
       "websearch",
       "kimi-cu",
+      "mobile-mcp",
       "feishu-bot",
       "telegram-bot",
     ]
@@ -59,6 +60,7 @@ test("catalog exposes 7 built-in platform skills + 3 optional platform skills (k
     "qqmail",
     "custom-mail",
     "kimi-cu",
+    "mobile-mcp",
     "feishu-bot",
     "telegram-bot",
   ]);
@@ -79,7 +81,7 @@ test("catalog exposes 7 built-in platform skills + 3 optional platform skills (k
   assert.equal(BUILTIN_SKILLS.length, 7);
   assert.deepEqual(
     VISIBLE_PLATFORM_SKILLS.map((s) => s.id),
-    ["kimi-cu", "feishu-bot", "telegram-bot"]
+    ["kimi-cu", "mobile-mcp", "feishu-bot", "telegram-bot"]
   );
   assert.equal(isInstallableSkill("kimi-cu"), true);
   assert.equal(isInstallableSkill("feishu-bot"), true);

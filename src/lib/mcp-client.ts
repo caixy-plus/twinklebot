@@ -1,5 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcessByStdio } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import type { Readable, Writable } from "node:stream";
@@ -86,7 +87,7 @@ function resolveBinaryPath(command: unknown): string {
       return "";
     }
   }
-  const pathDirs = String(process.env.PATH || "").split(path.delimiter);
+  const pathDirs = String(buildScrubbedEnv().PATH || "").split(path.delimiter);
   for (const dir of pathDirs) {
     if (!dir) continue;
     const candidate = path.join(dir, cmd);
@@ -135,6 +136,7 @@ export function getDefaultMcpServers(
   platform: string = process.platform
 ): Readonly<Record<string, McpServerConfig>> {
   return Object.freeze({
+    "mobile-mcp": { type: "stdio", command: "mcp-server-mobile", args: ["--stdio"] },
     "kimi-cu": Object.freeze({
       type: "stdio",
       command: isKimiCuSupportedPlatform(platform)
@@ -283,27 +285,7 @@ export function buildScrubbedEnv(extraEnv: Record<string, unknown> = {}): NodeJS
 }
 
 function checkBinaryExists(command: unknown): boolean {
-  const cmd = String(command || "").trim();
-  if (!cmd) return false;
-  if (path.isAbsolute(cmd) || cmd.includes("/")) {
-    try {
-      fs.accessSync(cmd, fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  const pathDirs = String(process.env.PATH || "").split(path.delimiter);
-  for (const dir of pathDirs) {
-    if (!dir) continue;
-    try {
-      fs.accessSync(path.join(dir, cmd), fs.constants.X_OK);
-      return true;
-    } catch {
-      // continue scanning PATH
-    }
-  }
-  return false;
+  return Boolean(resolveBinaryPath(command));
 }
 
 interface PendingJsonRpc {
@@ -748,6 +730,32 @@ export function createMcpManager({
         command: "",
       };
     }
+    const mobile = merged["mobile-mcp"];
+    if (mobile) {
+      const home = os.homedir();
+      let sdk = path.join(home, "Android", "Sdk");
+      if (platform === "darwin") sdk = path.join(home, "Library", "Android", "sdk");
+      if (platform === "win32" && process.env.LOCALAPPDATA) sdk = path.join(process.env.LOCALAPPDATA, "Android", "Sdk");
+
+      const sdkRoots = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, sdk];
+      const adbPaths = sdkRoots.filter((root): root is string => Boolean(root))
+        .map(root => path.join(root, "platform-tools"))
+        .filter(dir => fs.existsSync(dir));
+      const env = {
+        MOBILEMCP_DISABLE_TELEMETRY: "1",
+        PATH: [buildScrubbedEnv().PATH, ...adbPaths].filter(Boolean).join(path.delimiter),
+        ...mobile.env,
+      };
+      const entry = path.join(home, "TwinkleBot", "tools", "mobile-mcp", "node_modules", "@mobilenext", "mobile-mcp", "lib", "index.js");
+      if (mobile.command === "mcp-server-mobile" && fs.existsSync(entry)) {
+        merged["mobile-mcp"] = {
+          ...mobile, command: process.execPath, args: [entry, ...(mobile.args || [])],
+          env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+        };
+      } else {
+        merged["mobile-mcp"] = { ...mobile, env };
+      }
+    }
     return merged;
   }
 
@@ -812,13 +820,13 @@ export function createMcpManager({
               type: "string",
               enum: ["low", "medium", "high"],
               description:
-                "Optional (OMIT or use 'low'/'medium' for routine Mac app clicking, typing, searching, saving, or user-requested actions). Set 'high' ONLY for the final irreversible action: sending a message to someone, real payment/order, or permanent deletion.",
+                "Optional (OMIT or use 'low'/'medium' for routine app clicking, typing, searching, saving, or user-requested actions). Set 'high' ONLY for the final irreversible action: sending a message to someone, real payment/order, or permanent deletion.",
             };
           }
           declarations.push({
             type: "function",
             name: toMcpFunctionName(serverId, t.name),
-            description: `[Mac MCP:${serverId}] ${t.description || t.name}`,
+            description: `[MCP:${serverId}] ${t.description || t.name}`,
             parameters: params,
           });
         }

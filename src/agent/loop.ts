@@ -98,7 +98,7 @@ import {
   recordRouteOutcome,
 } from "./route-stats.js";
 import { normalizeMailAuthStore } from "../lib/mail-client.js";
-import { OFFICE_SKILLS, resolveInstalledSkillIds } from "../shared/skills-catalog.js";
+import { OFFICE_SKILLS, getSkillMeta, resolveInstalledSkillIds } from "../shared/skills-catalog.js";
 import {
   fallbackThinkingSummary,
   summarizeThinkingProgress,
@@ -1885,33 +1885,31 @@ async function runTaskInner({
         config?.hostExecutionMode ||
         "always";
       const installedSkills = resolveInstalledSkillIds(settings);
-      let activeMcpTools: any[] = [];
+      const activeMcpTools: any[] = [];
+      const mcpReadOnlyTools = new Set<string>();
       let kimiCuActive = false;
       let kimiCuRuntimeProfile: any = null;
-      let mcpReadOnlyTools = new Set<string>();
+      let mobileMcpActive = false;
       let mcpStatusNote = "";
-      if (
-        enableBotTools &&
-        hostExecutionMode !== "off" &&
-        installedSkills.includes("kimi-cu") &&
-        mcpManager
-      ) {
-        try {
-          activeMcpTools = await mcpManager.listGeminiTools(["kimi-cu"]);
-          kimiCuActive = activeMcpTools.length > 0;
-          kimiCuRuntimeProfile =
-            typeof mcpManager.getServerRuntimeProfile === "function"
-              ? mcpManager.getServerRuntimeProfile("kimi-cu")
-              : null;
-          if (kimiCuRuntimeProfile && Array.isArray(kimiCuRuntimeProfile.tools)) {
-            mcpReadOnlyTools = new Set(
-              kimiCuRuntimeProfile.tools
-                .filter((t: any) => t?.readOnly && t?.fullName)
-                .map((t: any) => String(t.fullName))
-            );
+      if (enableBotTools && hostExecutionMode !== "off" && mcpManager) {
+        for (const skillId of installedSkills) {
+          const serverId = getSkillMeta(skillId)?.mcpServerId;
+          if (!serverId) continue;
+          try {
+            const tools = await mcpManager.listGeminiTools([serverId]);
+            activeMcpTools.push(...tools);
+            const profile = mcpManager.getServerRuntimeProfile?.(serverId);
+            for (const tool of profile?.tools || []) {
+              if (tool.readOnly && tool.fullName) mcpReadOnlyTools.add(tool.fullName);
+            }
+            if (serverId === "kimi-cu") {
+              kimiCuActive = tools.length > 0;
+              kimiCuRuntimeProfile = profile;
+            }
+            if (serverId === "mobile-mcp") mobileMcpActive = tools.length > 0;
+          } catch (err: any) {
+            if (serverId === "kimi-cu") mcpStatusNote = err?.message || String(err);
           }
-        } catch (err: any) {
-          mcpStatusNote = err?.message || String(err);
         }
       }
       const { accounts: normalizedMailList } = normalizeMailAuthStore(
@@ -1958,6 +1956,7 @@ async function runTaskInner({
           config?.deployEnv === "cloud" ? "bot_computer" : effectiveBrowserMode,
         browserDebugPort: browserAutomationSettings.debugPort,
         uiLocale: resolveEffectiveLocale(settings?.language || config?.language),
+        mobileMcpActive,
         kimiCuActive,
         kimiCuRuntimeProfile,
         mcpStatusNote,
@@ -2933,6 +2932,10 @@ async function runTaskInner({
             }
           }
           if (isMcpToolName(call.name)) {
+            if (call.name.startsWith("mcp__mobile_mcp__") &&
+                !resolveInstalledSkillIds(store?.readSettings?.() || settings).includes("mobile-mcp")) {
+              return { result: { ok: false, error: "Mobile MCP skill is not enabled" }, screenshot: null };
+            }
             if (!mcpManager) {
               return { result: { ok: false, error: "MCP manager is not configured" }, screenshot: null };
             }

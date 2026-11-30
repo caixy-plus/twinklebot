@@ -20,6 +20,7 @@ export const CURRENT_API_CAPABILITIES = [
   "experience-reflector-v1",
   "schedule-optimizer-v1",
   "memory-governance-v1",
+  "mobile-mcp-v1",
   "openai-chatgpt-oauth-v1",
 ] as const;
 

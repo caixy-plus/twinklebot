@@ -981,7 +981,9 @@ export function formatMcpServersJson(
   serverId = "kimi-cu",
   hostPlatform?: string | null
 ): string {
-  const fallback = getDefaultKimiCuConfig(hostPlatform);
+  const fallback = serverId === "mobile-mcp"
+    ? { command: "mcp-server-mobile", args: ["--stdio"] }
+    : getDefaultKimiCuConfig(hostPlatform);
   const cfg = mcpServers?.[serverId] || fallback;
   const rawCmd = String(cfg.command || "").trim();
   const cmd =

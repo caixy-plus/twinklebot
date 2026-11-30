@@ -127,6 +127,18 @@ export const PLATFORM_SKILLS: SkillMeta[] = [
     mcpServerId: "kimi-cu",
   },
   {
+    id: "mobile-mcp",
+    name: "Mobile MCP 安卓手机操控",
+    nameEn: "Mobile MCP Android Control",
+    desc: "通过单独安装的 Mobile MCP 操作本机连接的安卓手机，读取界面元素、截图并验证操作结果。",
+    descEn: "Use a separately installed Mobile MCP server to inspect and control a connected Android phone.",
+    icon: "📱",
+    category: "platform",
+    builtin: false,
+    removable: true,
+    mcpServerId: "mobile-mcp",
+  },
+  {
     id: "feishu-bot",
     name: "飞书机器人",
     nameEn: "Feishu / Lark Bot",

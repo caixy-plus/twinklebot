@@ -292,6 +292,7 @@ test("evaluateUpdateCompatibility decouples Desktop/Android/iOS shells, selects 
     "experience-reflector-v1",
     "schedule-optimizer-v1",
     "memory-governance-v1",
+    "mobile-mcp-v1",
     "openai-chatgpt-oauth-v1",
     "swarm-v2",
   ]);

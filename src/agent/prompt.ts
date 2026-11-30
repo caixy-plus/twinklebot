@@ -318,6 +318,9 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       })
     );
 
+    if (config.mobileMcpActive && hostExecutionMode !== "off") {
+      sections.push("For a connected Android phone, discover local devices with the live Mobile MCP tools. Read the current UI hierarchy, match the exact label or filename before tapping, then verify the resulting app state. Ask which device to use when the target is ambiguous.");
+    }
     const mailAccounts = Array.isArray(config.mailAccounts) ? config.mailAccounts : [];
     if (mailAccounts.length > 0) {
       const acctLines = mailAccounts

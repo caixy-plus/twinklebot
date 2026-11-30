@@ -1089,6 +1089,31 @@ test("P1 Suite 5: Skills Store, Custom SKILL.md, Multi-Account Mail (IMAP/POP3/S
       const clickResEv = evs.find((e: any) => e.type === "result" && e.name === "mcp__kimi_cu__click" && e.screenshot);
       assert.ok(clickResEv?.screenshot, "MCP image content block must be saved as step screenshot");
 
+      // A mobile skill can coexist with KimiCU and request setup in the primary chat.
+      const diagnostics = await (await fetch(`${ws.baseUrl}/api/system/diagnostics`)).json() as any;
+      assert.ok(diagnostics.apiCapabilities.includes("mobile-mcp-v1"));
+      const mobileId = "mobile-mcp";
+      const mobileInstall = await fetch(`${ws.baseUrl}/api/skills/${mobileId}/install`, { method: "POST" });
+      assert.ok(mobileInstall.ok);
+      const config = await (await fetch(`${ws.baseUrl}/api/settings`)).json() as any;
+      await fetch(`${ws.baseUrl}/api/settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mcpServers: { ...config.mcpServers, [mobileId]: { command: process.execPath, args: [mcpScript] } } }),
+      });
+      await chrome!.reload(true);
+      await chrome!.waitFor(`document.querySelector('#account-usage-pct')?.textContent?.includes('tok')`, 8000);
+      await chrome!.click("#connect-apps-btn");
+      await chrome!.waitFor(`document.querySelector('[data-skill-id="mobile-mcp"] button')?.textContent?.includes('配置')`, 8000);
+      await chrome!.click('[data-skill-id="mobile-mcp"] button');
+      await chrome!.waitFor(`document.querySelector('#mcp-status-badge')?.textContent?.includes('已就绪')`);
+      assert.ok((await chrome!.evalJs<string>(`document.querySelector('#mcp-config-json-input').value`)).includes(mobileId));
+      await chrome!.click("#mcp-admin-setup-btn");
+      await ws.waitUntil(() => ws.store.listSessions().some((session: any) => session.isAdmin &&
+        ws.store.readEvents(session.id).some((event: any) => event.type === "user" && event.text.includes("@mobilenext/mobile-mcp"))),
+        8000, "primary Bot receives Mobile MCP setup request");
+      await fetch(`${ws.baseUrl}/api/skills/${mobileId}`, { method: "DELETE" });
+
       // 6. Chat Channels (#13): install feishu-bot & telegram-bot, verify GET/POST/test & webhook endpoints
       assert.equal((await fetch(`${ws.baseUrl}/api/skills/feishu-bot/install`, { method: "POST" })).status, 200);
       assert.equal((await fetch(`${ws.baseUrl}/api/skills/telegram-bot/install`, { method: "POST" })).status, 200);

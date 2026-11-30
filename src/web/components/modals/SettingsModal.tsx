@@ -936,21 +936,16 @@ export function SettingsModal() {
     ["key", t("settings.permToolBotKey")],
     ["open_url", "open_url"],
   ];
-  const liveKimiTools = Array.isArray(mcpStatusByServer?.["kimi-cu"]?.tools)
-    ? mcpStatusByServer["kimi-cu"].tools
-    : [];
+  const permissionRuleTools: [string, string][] = [...basePermissionRuleTools];
   const seenRuleTools = new Set(basePermissionRuleTools.map(([tool]) => tool));
-  const dynamicKimiRuleTools: [string, string][] = [];
-  for (const rawTool of liveKimiTools) {
-    const fnName = `mcp__kimi_cu__${String(rawTool || "").trim()}`;
-    if (!rawTool || seenRuleTools.has(fnName)) continue;
-    seenRuleTools.add(fnName);
-    dynamicKimiRuleTools.push([fnName, `${fnName} (KimiCU)`]);
+  for (const [serverId, label] of [["kimi-cu", "KimiCU"], ["mobile-mcp", "Mobile MCP"]]) {
+    for (const rawTool of mcpStatusByServer?.[serverId]?.tools || []) {
+      const fnName = `mcp__${serverId.replace(/-/g, "_")}__${String(rawTool).trim()}`;
+      if (!rawTool || seenRuleTools.has(fnName)) continue;
+      seenRuleTools.add(fnName);
+      permissionRuleTools.push([fnName, `${fnName} (${label})`]);
+    }
   }
-  const permissionRuleTools: readonly [string, string][] = [
-    ...basePermissionRuleTools,
-    ...dynamicKimiRuleTools,
-  ];
 
   // Profile local state
   const profile = settings?.profile || { name: "", color: "slate" };
