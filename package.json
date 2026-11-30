@@ -1,6 +1,6 @@
 {
   "name": "twinklebot",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "TwinkleBot — Multi-Bot AI Desktop Agent",
   "author": "TwinkleBot",
   "license": "MIT",
@@ -85,7 +85,11 @@
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "build/icon.icns",
-      "identity": null,
+      "type": "distribution",
+      "signIgnore": "\\.pak$",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "TwinkleBot connects to devices on your local network for pairing and for commands you authorize."
+      },
       "target": [
         {
           "target": "dmg",
