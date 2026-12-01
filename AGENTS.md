@@ -64,9 +64,9 @@ Its multi-bot runtime orchestrates Gemini / Vertex AI / OpenAI / DeepSeek / Open
   - `ci.yml` on `main` is build/package-only (no tests, no auto-publish, ignores `README*.md`, `AGENTS.md`, `CLAUDE.md`, `LICENSE`, `docs/**`, `.agents/**`). Bilingual docs: `README.md` (EN) + `README.zh-CN.md` (ZH).
   - **Monitor CI & Release runs to green**: After pushing or triggering `ci.yml`/`release.yml`, run `gh run watch <id> --exit-status`
     until every required job passes, and verify the published release (`isDraft: false`, expected assets, updated `ota-channel`).
-    For `ota-only`, notify the user immediately once the OTA assets are published and `ota-channel` points to them.
-    Installer rebuild and replacement run asynchronously at lower priority. Their completion is independent of the OTA notification.
-    Include the refresh run link when available. Send its terminal result separately, including failures, skips, or the superseding run.
+    For `ota-only`, report success as soon as the OTA assets and active channel manifest are verified. Include the installer-refresh run link.
+    Use the agent's native background terminal to watch that run ID, with a completion notification for success, failure, cancellation, or skip.
+    Once the watcher starts, end the turn immediately. Use an OS service only when the watcher must survive the agent app exiting.
   - Keep `scripts/build-ota-packages.mjs` free of top-level third-party imports (lazy-import core bundling)
     so zero-`node_modules` shell-refresh jobs can patch manifest hashes directly (enforced by `test/versioning-and-ota.test.ts`).
 
