@@ -16,6 +16,12 @@ export const DEFAULT_COMPACT_TOOL_OUTPUT_CHARS = 1200;
 export const RECENT_BUDGET_RATIO = 0.4;
 export const IN_TURN_MAX_WINDOW_RATIO = 0.92;
 export const IN_TURN_HYSTERESIS_MULTIPLIER = 1.15;
+export const HOT_CACHE_TRIGGER_MULTIPLIER = 1.12;
+export const HOT_CACHE_CEILING_MULTIPLIER = 1.35;
+export const COLD_CACHE_TRIGGER_MULTIPLIER = 0.75;
+export const COLD_CACHE_MIN_WINDOW_RATIO = 0.40;
+
+export type CompressionCacheState = "hot" | "cold" | "neutral";
 
 const SURROGATE_PAIR_CLEANUP_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -311,6 +317,7 @@ export interface CompressionBudgetOptions {
   overheadTokens?: number;
   outputReserveTokens?: number;
   inTurnStep?: boolean;
+  cacheState?: CompressionCacheState;
   /**
    * Empirical calibration multiplier (>= 1.0) derived from API `usage.input / localEstimatedInput`
    * so dense code/JSON/images never overrun the real tokenizer window.
@@ -368,15 +375,34 @@ export function resolveCompressionTokenBudgets(
   );
   const pct = Math.min(95, Math.max(30, Number(rules?.triggerPercent) || 75));
   const triggerTokens = Math.round(contextWindow * (pct / 100));
-  const costTrigger = options?.inTurnStep
-    ? Math.max(
-        triggerTokens,
-        Math.min(
-          Math.round(contextWindow * IN_TURN_MAX_WINDOW_RATIO),
-          Math.round(triggerTokens * IN_TURN_HYSTERESIS_MULTIPLIER)
-        )
+  const cacheState = options?.cacheState ?? "neutral";
+  let costTrigger = triggerTokens;
+  if (cacheState === "hot") {
+    const multiplier = options?.inTurnStep
+      ? Math.max(IN_TURN_HYSTERESIS_MULTIPLIER, HOT_CACHE_TRIGGER_MULTIPLIER)
+      : HOT_CACHE_TRIGGER_MULTIPLIER;
+    costTrigger = Math.max(
+      triggerTokens,
+      Math.min(
+        Math.round(contextWindow * IN_TURN_MAX_WINDOW_RATIO),
+        Math.round(triggerTokens * multiplier)
       )
-    : triggerTokens;
+    );
+  } else if (options?.inTurnStep) {
+    costTrigger = Math.max(
+      triggerTokens,
+      Math.min(
+        Math.round(contextWindow * IN_TURN_MAX_WINDOW_RATIO),
+        Math.round(triggerTokens * IN_TURN_HYSTERESIS_MULTIPLIER)
+      )
+    );
+  } else if (cacheState === "cold") {
+    const coldFloor = Math.round(contextWindow * COLD_CACHE_MIN_WINDOW_RATIO);
+    costTrigger = Math.min(
+      triggerTokens,
+      Math.max(coldFloor, Math.round(triggerTokens * COLD_CACHE_TRIGGER_MULTIPLIER))
+    );
+  }
   const outputReserve = Math.max(0, Math.round(options?.outputReserveTokens || 0));
   const effectiveTriggerTokens = Math.min(costTrigger, contextWindow - outputReserve);
   const tokenScale = Math.min(2.5, Math.max(1, Number(options?.tokenScale) || 1));
@@ -972,6 +998,7 @@ export async function compressContextHistory(
     overheadTokens: options?.overheadTokens,
     outputReserveTokens: options?.outputReserveTokens,
     inTurnStep: options?.inTurnStep,
+    cacheState: options?.cacheState,
     tokenScale: options?.tokenScale,
   };
 

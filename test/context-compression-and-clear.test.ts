@@ -16,6 +16,10 @@ import {
 } from "../src/shared/context-compression.js";
 import {
   CONTEXT_SUMMARY_PREFIX,
+  HOT_CACHE_TRIGGER_MULTIPLIER,
+  COLD_CACHE_TRIGGER_MULTIPLIER,
+  COLD_CACHE_MIN_WINDOW_RATIO,
+  IN_TURN_MAX_WINDOW_RATIO,
   applyCompressedSummary,
   buildCompressionTranscript,
   buildExtractiveFallbackSummary,
@@ -37,7 +41,15 @@ import {
   trimHistory,
   trimHistoryToTokenBudget,
 } from "../src/agent/context.js";
-import { createControl, runTask } from "../src/agent/loop.js";
+import {
+  createControl,
+  runTask,
+  updateSessionHotCache,
+  clearSessionHotCache,
+  resolveCompressionCacheState,
+  HOT_CACHE_TTL_MS,
+  DEEPSEEK_HOT_CACHE_TTL_MS,
+} from "../src/agent/loop.js";
 import { createModel, userStep } from "../src/agent/model.js";
 
 test("normalizeContextCompressionSettings applies defaults, clamps percent, and migrates legacy maxContextChars", () => {
@@ -1364,4 +1376,234 @@ test("soft compression ceiling does not reject indivisible input that fits the s
   });
   assert.equal(result.status, "done", result.text);
   assert.equal(attempts, 1);
+});
+
+test("resolveCompressionTokenBudgets adapts trigger watermarks to hot, cold, and neutral cache states", () => {
+  const rules = normalizeContextCompressionSettings({ enabled: true, triggerPercent: 75 });
+  const baseOpts = { contextWindow: 100_000, outputReserveTokens: 4_000 };
+
+  const neutral = resolveCompressionTokenBudgets(rules, { ...baseOpts, cacheState: "neutral" });
+  assert.equal(neutral.triggerTokens, 75_000);
+  assert.equal(neutral.effectiveTriggerTokens, 75_000);
+
+  const hot = resolveCompressionTokenBudgets(rules, { ...baseOpts, cacheState: "hot" });
+  assert.equal(
+    hot.effectiveTriggerTokens,
+    Math.min(Math.round(75_000 * HOT_CACHE_TRIGGER_MULTIPLIER), Math.round(100_000 * IN_TURN_MAX_WINDOW_RATIO), 96_000)
+  );
+  assert.ok(hot.effectiveTriggerTokens > neutral.effectiveTriggerTokens);
+
+  // Near-full window respects IN_TURN_MAX_WINDOW_RATIO and contextWindow - outputReserve
+  const highPctRules = normalizeContextCompressionSettings({ enabled: true, triggerPercent: 90 });
+  const hotCapped = resolveCompressionTokenBudgets(highPctRules, {
+    contextWindow: 100_000,
+    outputReserveTokens: 10_000,
+    cacheState: "hot",
+  });
+  assert.equal(hotCapped.effectiveTriggerTokens, 90_000);
+
+  // Cold cache pulls trigger down to 0.75x (with 40% floor) on pre-step checks, but never mid-turn
+  const cold = resolveCompressionTokenBudgets(rules, { ...baseOpts, cacheState: "cold", inTurnStep: false });
+  assert.equal(cold.effectiveTriggerTokens, Math.round(75_000 * COLD_CACHE_TRIGGER_MULTIPLIER));
+
+  const compactRules = normalizeContextCompressionSettings({ enabled: true, triggerPercent: 50 });
+  const coldFloored = resolveCompressionTokenBudgets(compactRules, { ...baseOpts, cacheState: "cold", inTurnStep: false });
+  assert.equal(coldFloored.effectiveTriggerTokens, Math.round(100_000 * COLD_CACHE_MIN_WINDOW_RATIO));
+
+  const coldInTurn = resolveCompressionTokenBudgets(rules, { ...baseOpts, cacheState: "cold", inTurnStep: true });
+  assert.ok(coldInTurn.effectiveTriggerTokens > neutral.effectiveTriggerTokens);
+});
+
+test("resolveCompressionCacheState handles hot continuity, model/thinking breaks, and cold idle expiry", () => {
+  assert.equal(
+    resolveCompressionCacheState({
+      inTurnStep: false,
+      isHotCache: true,
+      activeModel: "deepseek-flash",
+      hotCacheModel: "deepseek-flash",
+      activeThinkingLevel: "low",
+      hotCacheThinkingLevel: "low",
+      providerCacheTtlMs: DEEPSEEK_HOT_CACHE_TTL_MS,
+      hasPriorHistory: true,
+    }),
+    "hot"
+  );
+
+  // Model switch invalidates hot deferral
+  assert.equal(
+    resolveCompressionCacheState({
+      inTurnStep: false,
+      isHotCache: true,
+      activeModel: "deepseek-v4-pro",
+      hotCacheModel: "deepseek-flash",
+      sessionIdleMs: 10_000,
+      providerCacheTtlMs: DEEPSEEK_HOT_CACHE_TTL_MS,
+      hasPriorHistory: true,
+    }),
+    "neutral"
+  );
+
+  // DeepSeek / Gemini thinking-level change invalidates prefix cache
+  assert.equal(
+    resolveCompressionCacheState({
+      inTurnStep: false,
+      isHotCache: true,
+      activeModel: "deepseek-flash",
+      hotCacheModel: "deepseek-flash",
+      activeThinkingLevel: "high",
+      hotCacheThinkingLevel: "low",
+      providerCacheTtlMs: DEEPSEEK_HOT_CACHE_TTL_MS,
+      hasPriorHistory: true,
+    }),
+    "neutral"
+  );
+
+  // Idle > provider TTL on step 1 with prior history returns cold
+  assert.equal(
+    resolveCompressionCacheState({
+      inTurnStep: false,
+      isHotCache: false,
+      activeModel: "gpt-6.2-sol",
+      sessionIdleMs: HOT_CACHE_TTL_MS + 60_000,
+      providerCacheTtlMs: HOT_CACHE_TTL_MS,
+      hasPriorHistory: true,
+    }),
+    "cold"
+  );
+
+  // Mid-turn or missing sessionIdleMs stays neutral
+  assert.equal(
+    resolveCompressionCacheState({
+      inTurnStep: true,
+      isHotCache: false,
+      activeModel: "gpt-6.2-sol",
+      sessionIdleMs: HOT_CACHE_TTL_MS + 60_000,
+      providerCacheTtlMs: HOT_CACHE_TTL_MS,
+      hasPriorHistory: true,
+    }),
+    "neutral"
+  );
+  assert.equal(
+    resolveCompressionCacheState({
+      inTurnStep: false,
+      isHotCache: false,
+      activeModel: "gpt-6.2-sol",
+      sessionIdleMs: undefined,
+      providerCacheTtlMs: HOT_CACHE_TTL_MS,
+      hasPriorHistory: true,
+    }),
+    "neutral"
+  );
+});
+
+test("runTask triggers early cold-cache compression when resuming after provider TTL", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cold-cache-compress-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = createStore(tmpDir);
+  const session = store.createSession({ title: "隔夜恢复压缩" });
+
+  // Populate history to ~6,500 tokens (~65% of a 10,000-token window):
+  // neutral trigger (75% = 7,500) would NOT compress, cold trigger (75% * 0.75 = 5,625) WILL compress.
+  const filler = "历史任务记录内容，包含配置路径与待确认事项。".repeat(360);
+  store.saveHistory(session.id, [
+    userStep("第一轮旧任务"),
+    { type: "text", text: filler },
+  ]);
+  store.updateSession(session.id, {
+    lastTurnCompletedAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+  });
+
+  let mainInputTokens = 0;
+  let summarizeCalled = false;
+  const events: any[] = [];
+  const res = await runTask({
+    sessionId: session.id,
+    modelName: "openai::gpt-6.2-sol",
+    userText: "继续处理",
+    deps: {
+      store,
+      emit: (ev: any) => events.push(ev),
+      executor: { call: async () => ({}) } as any,
+      autoRoute: false,
+      config: {
+        defaultModel: "openai::gpt-6.2-sol",
+        contextWindow: 10_000,
+        maxSteps: 1,
+        settleMs: 0,
+      },
+      model: {
+        async nextTurn(opts: any) {
+          mainInputTokens = estimateEffectiveHistoryTokens(opts.input);
+          return { text: "已继续。", calls: [] };
+        },
+        async summarizeTurn() {
+          summarizeCalled = true;
+          return { text: "[Core Goals & Constraints]\n保留第一轮任务记录" };
+        },
+      } as any,
+    },
+  });
+
+  assert.equal(res.status, "done");
+  assert.equal(summarizeCalled, true, "Cold resume must trigger early summarization");
+  assert.ok(events.some((e) => e.type === "context_compressed"));
+  assert.ok(mainInputTokens < 5_000, `Expected compressed input < 5000 tokens, got ${mainInputTokens}`);
+});
+
+test("runTask preserves full tool declarations during trivial chat follow-up when cache is hot", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hot-cache-tool-lock-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = createStore(tmpDir);
+  const session = store.createSession({ title: "热缓存工具锁" });
+  t.after(() => clearSessionHotCache(session.id));
+
+  // History has prior tool calls and >= 30k tokens so initialHotCache activates
+  const bigToolOutput = "日志条目 ".repeat(11_000);
+  store.saveHistory(session.id, [
+    userStep("先检查目录文件"),
+    { type: "function_call", id: "c1", name: "run_shell", arguments: { command: "ls" } },
+    { type: "function_result", call_id: "c1", name: "run_shell", result: bigToolOutput },
+    { type: "text", text: "检查完毕。" },
+  ]);
+
+  updateSessionHotCache(session.id, {
+    cachedTokens: 65_000,
+    tier: "fast",
+    model: "gemini-4-hydrogen",
+    updatedAt: Date.now(),
+    toolProfile: "full",
+    thinkingLevel: "medium",
+  });
+
+  let declaredToolNames: string[] = [];
+  const res = await runTask({
+    sessionId: session.id,
+    userText: "谢谢",
+    deps: {
+      store,
+      executor: { call: async () => ({}) } as any,
+      enableBotTools: true,
+      autoRoute: true,
+      config: {
+        defaultModel: "gemini-4-argon",
+        deepModel: "gemini-4-carbon",
+        fastModel: "gemini-4-hydrogen",
+        models: ["gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen"],
+        maxSteps: 1,
+        settleMs: 0,
+      },
+      model: {
+        async nextTurn(opts: any) {
+          declaredToolNames = (opts.tools || []).map((tool: any) => String(tool?.name || ""));
+          return { text: "不客气！", calls: [] };
+        },
+      } as any,
+    },
+  });
+
+  assert.equal(res.status, "done");
+  assert.ok(
+    declaredToolNames.includes("run_shell") && declaredToolNames.includes("read_file"),
+    `Expected full tool list during hot cache, got ${declaredToolNames.join(", ")}`
+  );
 });

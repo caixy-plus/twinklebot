@@ -141,35 +141,6 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     sections.push(`Your Dedicated Bot Role & Persona:\n${botIdentity.rolePrompt}`);
   }
 
-  const botMemories = Array.isArray(botIdentity?.memories)
-    ? botIdentity.memories.filter(
-        (m: any) => m && m.enabled !== false && (m.instruction || m.content || m.desc)
-      )
-    : [];
-  if (botMemories.length > 0) {
-    const botMemoryLines = formatBoundedMemoryLines(botMemories);
-    if (botMemoryLines) {
-      sections.push(
-        `Your Dedicated Bot Memory (${botName} — Managed by you, shown under "专属记忆"):\n${botMemoryLines}`
-      );
-    }
-  }
-
-  const botSchedules = Array.isArray(botIdentity?.schedules)
-    ? botIdentity.schedules.filter((s: any) => s && s.title)
-    : [];
-  if (botSchedules.length > 0) {
-    const schedLines = botSchedules
-      .map(
-        (s: any) =>
-          `- [${s.enabled !== false ? "enabled" : "paused"}] ${s.title} (${s.scheduleLabel || s.repeat || "daily"}${s.cron ? `, cron: ${s.cron}` : ""}, ID: \`${s.id}\`): ${s.prompt}`
-      )
-      .join("\n");
-    sections.push(
-      `Your Scheduled Routines (${botName} — Managed via \`schedule_manage\`, shown under "即将进行"):\n${schedLines}`
-    );
-  }
-
   if (botIdentity?.isGroup && Array.isArray(botIdentity.groupMembers)) {
     const peers = botIdentity.groupMembers
       .map((m: any) => `- ${m.title}${m.rolePrompt ? ` (${m.rolePrompt})` : ""}`)
@@ -321,6 +292,24 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     if (config.mobileMcpActive && hostExecutionMode !== "off") {
       sections.push("For a connected Android phone, discover local devices with the live Mobile MCP tools. Read the current UI hierarchy, match the exact label or filename before tapping, then verify the resulting app state. Ask which device to use when the target is ambiguous.");
     }
+  }
+
+  const smartRoutingLine = config.smartRouterActive
+    ? "\n- SMART ROUTING: TwinkleBot dynamically routes across Hydrogen (low/medium/high/xhigh thinking for daily execution & routine desktop vision), Argon (dense chart/doc vision & heavy engineering), and Carbon (deep planning & rescue). Call `route_escalate` once when needed: `need: \"think\"` to elevate Hydrogen to xhigh thinking, `need: \"visual\"` for Argon precision, or `need: \"plan\" | \"rescue\"` for Carbon. Never call it for simple tasks."
+    : "";
+
+  sections.push(
+    renderPromptTemplate("web-grounding.md", {
+      width,
+      height,
+      smartRoutingLine,
+    })
+  );
+
+  sections.push(renderPromptTemplate("safety-and-style.md"));
+
+  // Dynamic per-session/per-user state goes at the tail so static instruction prefixes remain cacheable across turns.
+  if (config.enableBotTools) {
     const mailAccounts = Array.isArray(config.mailAccounts) ? config.mailAccounts : [];
     if (mailAccounts.length > 0) {
       const acctLines = mailAccounts
@@ -346,21 +335,6 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       sections.push(
         `Saved Vault Contacts & Credentials (Managed via \`vault_manage\`):\n${vaultLines}`
       );
-    }
-  }
-
-  const rawMemories = Array.isArray(config.globalMemories)
-    ? config.globalMemories
-    : Array.isArray(config.privateSkills)
-      ? config.privateSkills
-      : [];
-  const enabledMemories = rawMemories.filter(
-    (m: any) => m && m.enabled !== false && (m.instruction || m.content || m.desc)
-  );
-  if (enabledMemories.length > 0) {
-    const memoryLines = formatBoundedMemoryLines(enabledMemories);
-    if (memoryLines) {
-      sections.push(`Global Memory ("全局记忆"):\n${memoryLines}`);
     }
   }
 
@@ -391,19 +365,49 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     );
   }
 
-  const smartRoutingLine = config.smartRouterActive
-    ? "\n- SMART ROUTING: TwinkleBot dynamically routes across Hydrogen (low/medium/high/xhigh thinking for daily execution & routine desktop vision), Argon (dense chart/doc vision & heavy engineering), and Carbon (deep planning & rescue). Call `route_escalate` once when needed: `need: \"think\"` to elevate Hydrogen to xhigh thinking, `need: \"visual\"` for Argon precision, or `need: \"plan\" | \"rescue\"` for Carbon. Never call it for simple tasks."
-    : "";
-
-  sections.push(
-    renderPromptTemplate("web-grounding.md", {
-      width,
-      height,
-      smartRoutingLine,
-    })
+  const rawMemories = Array.isArray(config.globalMemories)
+    ? config.globalMemories
+    : Array.isArray(config.privateSkills)
+      ? config.privateSkills
+      : [];
+  const enabledMemories = rawMemories.filter(
+    (m: any) => m && m.enabled !== false && (m.instruction || m.content || m.desc)
   );
+  if (enabledMemories.length > 0) {
+    const memoryLines = formatBoundedMemoryLines(enabledMemories);
+    if (memoryLines) {
+      sections.push(`Global Memory ("全局记忆"):\n${memoryLines}`);
+    }
+  }
 
-  sections.push(renderPromptTemplate("safety-and-style.md"));
+  const botMemories = Array.isArray(botIdentity?.memories)
+    ? botIdentity.memories.filter(
+        (m: any) => m && m.enabled !== false && (m.instruction || m.content || m.desc)
+      )
+    : [];
+  if (botMemories.length > 0) {
+    const botMemoryLines = formatBoundedMemoryLines(botMemories);
+    if (botMemoryLines) {
+      sections.push(
+        `Your Dedicated Bot Memory (${botName} — Managed by you, shown under "专属记忆"):\n${botMemoryLines}`
+      );
+    }
+  }
+
+  const botSchedules = Array.isArray(botIdentity?.schedules)
+    ? botIdentity.schedules.filter((s: any) => s && s.title)
+    : [];
+  if (botSchedules.length > 0) {
+    const schedLines = botSchedules
+      .map(
+        (s: any) =>
+          `- [${s.enabled !== false ? "enabled" : "paused"}] ${s.title} (${s.scheduleLabel || s.repeat || "daily"}${s.cron ? `, cron: ${s.cron}` : ""}, ID: \`${s.id}\`): ${s.prompt}`
+      )
+      .join("\n");
+    sections.push(
+      `Your Scheduled Routines (${botName} — Managed via \`schedule_manage\`, shown under "即将进行"):\n${schedLines}`
+    );
+  }
 
   return sections.join("\n\n");
 }

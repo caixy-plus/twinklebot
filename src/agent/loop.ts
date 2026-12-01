@@ -49,6 +49,7 @@ import { buildSystemInstruction } from "./prompt.js";
 import { userStep, toolResultSteps } from "./model.js";
 import {
   DEFAULT_KEEP_SCREENSHOTS,
+  HOT_CACHE_CEILING_MULTIPLIER,
   contextReplyReserve,
   compressContextHistory,
   buildPersonalAssistantSummaryInstruction,
@@ -62,6 +63,7 @@ import {
   pruneScreenshotsOlderThanTurns,
   sanitizeOrphanedCalls,
   trimHistoryToTokenBudget,
+  type CompressionCacheState,
 } from "./context.js";
 import {
   getEffectiveCompressionWindow,
@@ -118,15 +120,100 @@ const sessionTokenScaleMap = new Map<string, number>();
 
 const MAX_SESSION_HOT_CACHE = 256;
 export const HOT_CACHE_TTL_MS = 5 * 60 * 1000;
+export const DEEPSEEK_HOT_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 
 export interface SessionHotCacheSnapshot {
   cachedTokens: number;
   tier: RouteTier;
   model: string;
   updatedAt: number;
+  providerType?: string;
+  toolProfile?: "full" | "trimmed";
+  thinkingLevel?: string;
 }
 
 const sessionHotCacheMap = new Map<string, SessionHotCacheSnapshot>();
+
+export function resolveHotCacheTtlMs(model?: string, providerType?: string): number {
+  const normalizedType = String(providerType || "").trim().toLowerCase();
+  if (normalizedType === "deepseek") {
+    return DEEPSEEK_HOT_CACHE_TTL_MS;
+  }
+  if (normalizedType && normalizedType !== "openai-compatible") {
+    return HOT_CACHE_TTL_MS;
+  }
+  let clean = String(model || "").trim();
+  const sepIdx = clean.indexOf("::");
+  if (sepIdx !== -1) {
+    clean = clean.slice(sepIdx + 2).trim();
+  }
+  if (/(?:^|\/)deepseek(?:-|$)/i.test(clean)) {
+    return DEEPSEEK_HOT_CACHE_TTL_MS;
+  }
+  return HOT_CACHE_TTL_MS;
+}
+
+function resolveProviderTypeForModel(
+  modelName: string,
+  usedProviderId?: string,
+  providers?: any[]
+): string | undefined {
+  if (!Array.isArray(providers) || providers.length === 0) return undefined;
+  let pid = typeof usedProviderId === "string" ? usedProviderId.trim() : "";
+  if (!pid) {
+    const raw = String(modelName || "").trim();
+    const sepIdx = raw.indexOf("::");
+    if (sepIdx > 0) pid = raw.slice(0, sepIdx).trim();
+  }
+  if (!pid) return undefined;
+  const matched = providers.find((p: any) => p && String(p.id || "").trim() === pid);
+  return typeof matched?.type === "string" && matched.type.trim()
+    ? matched.type.trim().toLowerCase()
+    : undefined;
+}
+
+export function resolveCompressionCacheState(opts: {
+  inTurnStep: boolean;
+  isHotCache: boolean;
+  activeModel: string;
+  hotCacheModel?: string;
+  activeThinkingLevel?: string;
+  hotCacheThinkingLevel?: string;
+  sessionIdleMs?: number;
+  providerCacheTtlMs: number;
+  hasPriorHistory: boolean;
+}): CompressionCacheState {
+  if (opts.isHotCache) {
+    const sameModel = !opts.hotCacheModel || opts.activeModel === opts.hotCacheModel;
+    let cleanModel = String(opts.activeModel || "").trim();
+    const sepIdx = cleanModel.indexOf("::");
+    if (sepIdx !== -1) {
+      cleanModel = cleanModel.slice(sepIdx + 2).trim();
+    }
+    const prefixSensitiveThinking = /(?:^|\/)(?:deepseek|gemini)(?:-|$)/i.test(cleanModel);
+    if (
+      prefixSensitiveThinking &&
+      opts.hotCacheThinkingLevel &&
+      opts.activeThinkingLevel &&
+      opts.hotCacheThinkingLevel !== opts.activeThinkingLevel
+    ) {
+      return "neutral";
+    }
+    if (sameModel) {
+      return "hot";
+    }
+  }
+  if (
+    !opts.inTurnStep &&
+    opts.hasPriorHistory &&
+    typeof opts.sessionIdleMs === "number" &&
+    Number.isFinite(opts.sessionIdleMs) &&
+    opts.sessionIdleMs > opts.providerCacheTtlMs
+  ) {
+    return "cold";
+  }
+  return "neutral";
+}
 
 export function computeHotCacheContext(cachedTokens: number, historyTokens: number): boolean {
   return cachedTokens >= 60_000 || (cachedTokens >= 30_000 && historyTokens >= 60_000);
@@ -139,7 +226,7 @@ export function getSessionHotCache(
   if (!sessionId) return null;
   const entry = sessionHotCacheMap.get(sessionId);
   if (!entry) return null;
-  if (now - entry.updatedAt > HOT_CACHE_TTL_MS) {
+  if (now - entry.updatedAt > resolveHotCacheTtlMs(entry.model, entry.providerType)) {
     sessionHotCacheMap.delete(sessionId);
     return null;
   }
@@ -699,6 +786,12 @@ async function runTaskInner({
   let turnHadPauseOrApproval = false;
   const prevTurnSnapshot =
     !speakerBot && !promptText && store?.getSession ? store.getSession(sessionId) || null : null;
+  const prevCompletedMs = prevTurnSnapshot?.lastTurnCompletedAt
+    ? Date.parse(String(prevTurnSnapshot.lastTurnCompletedAt))
+    : NaN;
+  const sessionIdleMs = Number.isFinite(prevCompletedMs)
+    ? Math.max(0, turnStartedAtMs - prevCompletedMs)
+    : undefined;
 
   const validClientTimeZone = sanitizeClientTimeZone(userMeta?.clientTimeZone);
   const parsedSentAt = userMeta?.sentAt ? Date.parse(String(userMeta.sentAt)) : NaN;
@@ -1507,11 +1600,17 @@ async function runTaskInner({
       initialHotCache && initialHistTokens >= 30_000 ? initialHotCache.model : "";
     let lastStepTier: RouteTier | null = lastStepCacheTier;
     let lastStepThinkingLevel = "";
+    let lastStepToolProfile: "full" | "trimmed" | null =
+      initialHotCache && initialHistTokens >= 30_000 ? (initialHotCache.toolProfile ?? null) : null;
+    let lastStepCacheThinkingLevel: string =
+      initialHotCache && initialHistTokens >= 30_000 ? String(initialHotCache.thinkingLevel || "") : "";
     const invalidateStepHotCache = () => {
       lastStepCachedTokens = 0;
       lastStepCacheTier = null;
       lastStepModel = "";
       lastStepTier = null;
+      lastStepToolProfile = null;
+      lastStepCacheThinkingLevel = "";
       if (!skipHistorySave) clearSessionHotCache(sessionId);
     };
 
@@ -1519,7 +1618,8 @@ async function runTaskInner({
       inTurnStep = false,
       activeModel = defaultModel,
       overheadTokens = 0,
-      force = false
+      force = false,
+      activeThinkingLevel?: string
     ): Promise<boolean> => {
       const summaryInvoke =
         typeof model?.summarizeTurn === "function"
@@ -1528,8 +1628,34 @@ async function runTaskInner({
             ? model.nextTurn.bind(model)
             : null;
       const routeWindow = getModelContextWindow(activeModel);
-      const contextWindow = Math.min(routeWindow, config?.contextWindow ||
-        getEffectiveCompressionWindow(activeModel, config?.effectiveContextCeiling));
+      const activeProviders = store?.readSettings?.()?.providers || config?.providers;
+      const activeProviderType = resolveProviderTypeForModel(activeModel, undefined, activeProviders);
+      const providerCacheTtlMs = resolveHotCacheTtlMs(activeModel, activeProviderType);
+      const isHotNow = computeHotCacheContext(
+        lastStepCachedTokens,
+        estimateEffectiveHistoryTokens(history)
+      );
+      const hasPriorHistory = history.filter(isRealUserTurnStep).length >= 2;
+      const cacheState: CompressionCacheState = force
+        ? "neutral"
+        : resolveCompressionCacheState({
+            inTurnStep,
+            isHotCache: isHotNow,
+            activeModel,
+            hotCacheModel: lastStepModel,
+            activeThinkingLevel,
+            hotCacheThinkingLevel: lastStepCacheThinkingLevel,
+            sessionIdleMs,
+            providerCacheTtlMs,
+            hasPriorHistory,
+          });
+      const baseEffectiveWindow =
+        config?.contextWindow ||
+        getEffectiveCompressionWindow(activeModel, config?.effectiveContextCeiling);
+      const contextWindow =
+        cacheState === "hot" && !config?.contextWindow && routeWindow > baseEffectiveWindow
+          ? Math.min(routeWindow, Math.round(baseEffectiveWindow * HOT_CACHE_CEILING_MULTIPLIER))
+          : Math.min(routeWindow, baseEffectiveWindow);
       // Leave reply headroom even when mid-turn hysteresis or a custom trigger approaches the limit.
       const outputReserveTokens = contextReplyReserve(contextWindow);
       const targetTriggerTokens = Math.round(
@@ -1540,9 +1666,10 @@ async function runTaskInner({
         contextWindow,
         outputReserveTokens,
         overheadTokens,
+        inTurnStep,
+        cacheState,
         tokenScale: getSessionTokenScale(sessionId, store),
         keepScreenshots: force ? Math.min(keepScreenshots, 1) : keepScreenshots,
-        inTurnStep,
         force,
         summarize: summaryInvoke
           ? async (transcript, meta) => {
@@ -2027,9 +2154,15 @@ async function runTaskInner({
             ...(smart ? [ROUTE_ESCALATE_TOOL_DECLARATION] : []),
           ]
         : allTools;
+      const lockFullToolsForHotCache =
+        isHotCache &&
+        (lastStepToolProfile === "full" ||
+          (lastStepToolProfile !== "trimmed" &&
+            history.some((s: any) => s?.type === "function_call" || s?.type === "function_result")));
       const shouldTrimTrivialChatTools =
         enableBotTools &&
         !fullToolsUnlocked &&
+        !lockFullToolsForHotCache &&
         Boolean(smart) &&
         smart?.plan?.complexity === "trivial" &&
         smart?.plan?.category === "chat" &&
@@ -2056,7 +2189,13 @@ async function runTaskInner({
         estimateTextTokens(systemInstruction) +
         estimateStepTokens({ arguments: stepTools });
 
-      await maybeAutoCompressHistory(stepNo > 1, requestedModel, overheadTokens);
+      await maybeAutoCompressHistory(
+        stepNo > 1,
+        requestedModel,
+        overheadTokens,
+        false,
+        stepRoute?.thinkingLevel
+      );
       // Keep append-only history prefix untouched until hysteresis watermark triggers (preserves Prompt Cache)
       let pruned = sanitizeOrphanedCalls(history);
       let rawEstimatedInput = overheadTokens + estimateEffectiveHistoryTokens(pruned);
@@ -2215,6 +2354,8 @@ async function runTaskInner({
       const actualUsedModel = turn?.usedModel || requestedModel;
       lastStepModel = actualUsedModel;
       lastStepTier = stepRoute?.tier || null;
+      lastStepToolProfile = shouldTrimTrivialChatTools ? "trimmed" : "full";
+      lastStepCacheThinkingLevel = String(stepRoute?.thinkingLevel || "");
       if (turn?.usage) {
         lastStepCachedTokens = Number(turn.usage.cached) || 0;
         lastStepCacheTier = stepRoute?.tier || null;
@@ -2225,6 +2366,13 @@ async function runTaskInner({
               tier: lastStepCacheTier,
               model: actualUsedModel,
               updatedAt: Date.now(),
+              providerType: resolveProviderTypeForModel(
+                actualUsedModel,
+                turn?.usedProviderId,
+                settings?.providers || config?.providers
+              ),
+              toolProfile: lastStepToolProfile,
+              thinkingLevel: lastStepCacheThinkingLevel,
             });
           } else {
             clearSessionHotCache(sessionId);

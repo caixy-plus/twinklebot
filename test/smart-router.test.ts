@@ -39,6 +39,8 @@ import {
   updateSessionHotCache,
   clearSessionHotCache,
   HOT_CACHE_TTL_MS,
+  DEEPSEEK_HOT_CACHE_TTL_MS,
+  resolveHotCacheTtlMs,
 } from "../src/agent/loop.js";
 import { createStore } from "../src/store/index.js";
 
@@ -993,13 +995,33 @@ test("resolveStepFromPlan, Branch 0/7, and cross-turn cache continuity protect h
   clearSessionHotCache(sid);
   assert.equal(getSessionHotCache(sid, now + 60_000), null);
 
+  // Non-DeepSeek models expire after HOT_CACHE_TTL_MS (5 minutes)
+  updateSessionHotCache(sid, {
+    cachedTokens: 82_000,
+    tier: "fast",
+    model: "gemini-4-hydrogen",
+    providerType: "gemini",
+    updatedAt: now,
+  });
+  assert.equal(getSessionHotCache(sid, now + HOT_CACHE_TTL_MS - 1)?.cachedTokens, 82_000);
+  assert.equal(getSessionHotCache(sid, now + HOT_CACHE_TTL_MS + 1), null);
+
+  // DeepSeek models retain hot-cache continuity across longer intervals up to DEEPSEEK_HOT_CACHE_TTL_MS (4 hours)
   updateSessionHotCache(sid, {
     cachedTokens: 82_000,
     tier: "fast",
     model: "deepseek-flash",
+    providerType: "deepseek",
     updatedAt: now,
   });
-  assert.equal(getSessionHotCache(sid, now + HOT_CACHE_TTL_MS + 1), null);
+  assert.equal(getSessionHotCache(sid, now + 60 * 60 * 1000)?.cachedTokens, 82_000);
+  assert.equal(getSessionHotCache(sid, now + DEEPSEEK_HOT_CACHE_TTL_MS + 1), null);
+
+  assert.equal(resolveHotCacheTtlMs("deepseek-flash", "deepseek"), DEEPSEEK_HOT_CACHE_TTL_MS);
+  assert.equal(resolveHotCacheTtlMs("ds::deepseek-v4-pro", "openai-compatible"), DEEPSEEK_HOT_CACHE_TTL_MS);
+  assert.equal(resolveHotCacheTtlMs("ds::custom-alias", "deepseek"), DEEPSEEK_HOT_CACHE_TTL_MS);
+  assert.equal(resolveHotCacheTtlMs("gpt-6.2-sol", "openai"), HOT_CACHE_TTL_MS);
+  assert.equal(resolveHotCacheTtlMs("gemini-4-hydrogen", "gemini"), HOT_CACHE_TTL_MS);
 });
 
 test("monotonic same-model thinking prevents pseudo-upgrade downgrades across fast/standard/deep", () => {
