@@ -312,7 +312,7 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       priority: "P0",
       featureTier: "F1",
       difficulty: "D2",
-      title: "单聊收发(Enter 发送 / Shift+Enter 换行)、自动改名、流式多气泡与状态徽章流转",
+      title: "单聊收发(Enter 发送 / Shift+Enter 换行)、自动改名、流式单气泡与状态徽章流转",
       module: "Chat / Composer",
     },
     async () => {
@@ -372,8 +372,12 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       mockLlm.setHandler(undefined);
 
       const bubbleCount = await chrome!.evalJs<number>(`document.querySelectorAll('.bot-bubble').length`);
-      assert.ok(bubbleCount >= 2, `Expected multi-bubble split, got ${bubbleCount}`);
-      const codeBlocks = await chrome!.evalJs<number>(`document.querySelectorAll('.msg-code-block').length`);
+      assert.equal(bubbleCount, 1, "A streamed reply should render in one bubble");
+      const paragraphs = await chrome!.evalJs<string[]>(
+        `Array.from(document.querySelectorAll('.bot-bubble p'), el => el.textContent?.trim())`
+      );
+      assert.deepEqual(paragraphs, ["第一段说明内容。", "第三段总结完毕。"]);
+      const codeBlocks = await chrome!.evalJs<number>(`document.querySelectorAll('.bot-bubble .msg-code-block').length`);
       assert.equal(codeBlocks, 1, "Code block must remain intact inside bubble");
 
       // Check NDJSON seq monotonicity and history persistence

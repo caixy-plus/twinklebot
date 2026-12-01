@@ -95,7 +95,7 @@
           "priority": "P0",
           "featureTier": "F1",
           "difficulty": "D2",
-          "title": "单聊收发(Enter 发送 / Shift+Enter 换行)、自动改名、流式多气泡与状态徽章流转",
+          "title": "单聊收发(Enter 发送 / Shift+Enter 换行)、自动改名、流式单气泡与状态徽章流转",
           "module": "Chat / Composer"
         },
         {
