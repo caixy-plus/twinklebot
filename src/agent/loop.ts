@@ -79,7 +79,7 @@ import {
   resolveUtilityModels,
   type RouteTier,
 } from "./router.js";
-import { isSimpleFollowUp, isTrivialChat, planRoute } from "./route-planner.js";
+import { isSimpleFollowUp, planRoute } from "./route-planner.js";
 import {
   createRouteRuntime,
   beginStep,
@@ -106,7 +106,9 @@ import { OFFICE_SKILLS, getSkillMeta, resolveInstalledSkillIds } from "../shared
 import {
   fallbackThinkingSummary,
   summarizeThinkingProgress,
-  decideInterimProgressVisibility,
+  progressCandidate,
+  openingProgressText,
+  MILESTONE_PREFIX,
 } from "./thinking-summarizer.js";
 import { runPostTurnMemoryExtraction } from "./memory-extractor.js";
 import {
@@ -869,7 +871,6 @@ async function runTaskInner({
   let latestUserText = userText;
   let memoryManagedInTurn = false;
   let runEnded = false;
-  let hasModelSummary = false;
   let activeSummaryCtrl: AbortController | null = null;
   let releaseTaskScreenLease: (() => void) | null = null;
   let inflightScreenLeasePromise: Promise<void> | null = null;
@@ -926,141 +927,93 @@ async function runTaskInner({
   };
   let smart: Record<string, any> | null = null;
   let consecutiveErrors = 0;
-  let lastSummaryDomain = "";
-  let lastModelSummaryStep = 0;
-  let lastModelSummaryAt = 0;
-  let emittedVisibleProgressCount = 0;
-  let lastVisibleProgressAtMs = turnStartedAtMs;
-  const classifySummaryDomain = (calls: any[] = []): string => {
-    const first = String(calls?.[0]?.name || "");
-    if (!first) return "init";
-    if (first === "run_shell" || first === "host_run_shell") return "shell";
-    if (first.includes("read_file") || first.includes("write_file") || first.includes("edit_file")) return "file";
-    if (first === "open_url" || first.startsWith("browser_")) return "browser";
-    if (first === "web_search" || first === "web_fetch") return "web";
-    if (first.startsWith("mail_")) return "mail";
-    return first;
-  };
+  const visibleProgress = new Set<string>();
   const thinkingSummaryCache = new Map<string, string>();
-  const scheduleThinkingSummary = ({
-    calls = [],
-    stepNo = 1,
-  }: {
-    calls?: any[];
-    stepNo?: number;
-  }) => {
-    if (ctrl.stopped || runEnded) return;
-    const summaryDomain = classifySummaryDomain(calls);
-    const isDomainChanged = Boolean(lastSummaryDomain && summaryDomain !== lastSummaryDomain);
-    const hasNewError = consecutiveErrors > 0;
-    const elapsedSinceLast = lastModelSummaryAt > 0 ? Date.now() - lastModelSummaryAt : Infinity;
-    const reachedCadence = stepNo - lastModelSummaryStep >= 3 || elapsedSinceLast >= 12_000;
-    if (
-      stepNo > 1 &&
-      Array.isArray(calls) &&
-      calls.length > 0 &&
-      !isDomainChanged &&
-      !hasNewError &&
-      !reachedCadence
-    ) {
-      lastSummaryDomain = summaryDomain;
-      const initialSettings = store?.readSettings?.() || {};
-      const initialRouting = normalizeRoutingSettings(initialSettings?.routing);
-      const { fastModel: utilityFastModel, fallbackModel: utilityDefaultModel } = resolveUtilityModels(
-        config,
-        Date.now(),
-        initialRouting
-      );
-      emitTagged({
-        type: "thinking_summary",
-        text: fallbackThinkingSummary(calls, stepNo),
-        model: utilityFastModel || utilityDefaultModel,
-        source: "fallback",
-      });
-      return;
-    }
-    if (activeSummaryCtrl) {
-      try {
-        activeSummaryCtrl.abort();
-      } catch {
-        // ignore
-      }
-    }
-    const summaryCtrl = new AbortController();
-    activeSummaryCtrl = summaryCtrl;
-    const combinedSignal =
-      typeof AbortSignal?.any === "function"
-        ? AbortSignal.any([ctrl.signal, summaryCtrl.signal])
-        : summaryCtrl.signal;
+  let lastVisibleProgressAtMs = turnStartedAtMs;
+  let lastVisibleText = "";
+  let lastSummaryKey = "";
+  let pendingSummary: { key: string; calls: any[]; stepNo: number; candidate: string; markedMilestone: boolean } | undefined;
 
-    const initialSettings = store?.readSettings?.() || {};
-    const initialRouting = normalizeRoutingSettings(initialSettings?.routing);
-    const { fastModel: utilityFastModel, fallbackModel: utilityDefaultModel } = resolveUtilityModels(
-      config,
-      Date.now(),
-      initialRouting
-    );
+  function resetProgress() {
+    pendingSummary = undefined;
+    activeSummaryCtrl?.abort();
+    activeSummaryCtrl = null;
+    lastSummaryKey = "";
+    thinkingSummaryCache.clear();
+    visibleProgress.clear();
+    lastVisibleText = "";
+    lastVisibleProgressAtMs = Date.now();
+  }
 
-    summarizeThinkingProgress({
-      model,
-      userText: latestUserText,
-      calls,
-      stepNo,
-      cache: thinkingSummaryCache,
-      config: { ...config, routing: initialRouting },
-      signal: combinedSignal,
-    })
-      .then((res) => {
-        if (
-          runEnded ||
-          ctrl.stopped ||
-          summaryCtrl.signal.aborted ||
-          activeSummaryCtrl !== summaryCtrl
-        ) {
-          return;
-        }
-        if (res?.source === "model") {
-          hasModelSummary = true;
-          lastModelSummaryStep = stepNo;
-          lastModelSummaryAt = Date.now();
-          lastSummaryDomain = summaryDomain;
-        } else if (hasModelSummary) {
-          return;
-        }
-        if (res?.usage && res?.usedModel) {
-          smart?.budget?.add?.(res.usedModel, res.usage);
+  function emitProgressChat(text: string) {
+    visibleProgress.add(text);
+    lastVisibleText = text;
+    lastVisibleProgressAtMs = Date.now();
+    emitTagged({ type: "assistant_text", text, interim: true, interimKind: "progress_update" });
+  }
+
+  async function reportPendingSummaries(controller: AbortController) {
+    const signal = AbortSignal.any([ctrl.signal, controller.signal]);
+    try {
+      while (pendingSummary && !signal.aborted && !runEnded && !ctrl.hasSteeredMessages()) {
+        const step = pendingSummary;
+        pendingSummary = undefined;
+        const routing = normalizeRoutingSettings(store?.readSettings?.()?.routing);
+        const res = await summarizeThinkingProgress({
+          model,
+          userText: redactSensitiveTokensInText(latestUserText),
+          candidate: step.candidate,
+          markedMilestone: step.markedMilestone,
+          calls: step.calls,
+          stepNo: step.stepNo,
+          visibleCount: visibleProgress.size,
+          previousChat: lastVisibleText,
+          sinceLastVisibleMs: Math.max(0, Date.now() - lastVisibleProgressAtMs),
+          cache: thinkingSummaryCache,
+          config: { ...config, routing },
+          signal,
+        });
+        if (res.usage && res.usedModel) {
           emitTagged({
-            type: "usage",
-            model: res.usedModel,
+            type: "usage", model: res.usedModel,
             ...(res.usedProviderId ? { providerId: res.usedProviderId } : {}),
-            routeTier: "summary",
-            routeLabel: "进度提炼",
-            input: res.usage.input ?? 0,
-            output: res.usage.output ?? 0,
+            routeTier: "summary", routeLabel: "进度提炼",
+            input: res.usage.input ?? 0, output: res.usage.output ?? 0,
             ...(res.usage.cached !== undefined ? { cached: res.usage.cached } : {}),
             ...(res.usage.thoughts ? { thoughts: res.usage.thoughts } : {}),
           });
         }
-        if (res?.text) {
-          emitTagged({
-            type: "thinking_summary",
-            text: res.text,
-            model: res.usedModel || utilityFastModel || utilityDefaultModel,
-            source: res.source,
-          });
-        }
-      })
-      .catch(() => {});
-  };
+        if (signal.aborted || runEnded || ctrl.stopped || ctrl.hasSteeredMessages()) return;
+        if (ctrl.isPaused?.() || lastSummaryKey !== step.key || res.source !== "model") continue;
 
-  const hasInitialAttachments = Boolean(
-    Array.isArray(userMeta?.attachments) && userMeta.attachments.length > 0
-  );
-  if (
-    (String(userText || "").trim() || hasInitialAttachments) &&
-    !isTrivialChat(userText, { hasAttachments: hasInitialAttachments })
-  ) {
-    scheduleThinkingSummary({ calls: [], stepNo: 1 });
+        emitTagged({ type: "thinking_summary", text: res.text, model: res.usedModel, source: res.source });
+        if (!res.chat || visibleProgress.has(res.chat)) continue;
+        if (visibleProgress.size && Date.now() - lastVisibleProgressAtMs < 15_000) continue;
+        emitProgressChat(res.chat);
+      }
+    } finally {
+      if (activeSummaryCtrl === controller) activeSummaryCtrl = null;
+    }
+  }
+
+  function scheduleThinkingSummary(calls: any[], stepNo: number, interimText: string) {
+    if (ctrl.stopped || runEnded || ctrl.hasSteeredMessages()) return;
+    const fallback = fallbackThinkingSummary(calls, stepNo);
+    const text = redactSensitiveTokensInText(interimText.replace(MILESTONE_PREFIX, ""));
+    const isOpening = visibleProgress.size === 0;
+    if (isOpening) emitProgressChat(openingProgressText(text, fallback));
+    const markedMilestone = !isOpening && MILESTONE_PREFIX.test(interimText);
+    const candidate = progressCandidate(text);
+    const key = JSON.stringify([fallback, candidate, markedMilestone]);
+    if (key === lastSummaryKey) return;
+    lastSummaryKey = key;
+    emitTagged({ type: "thinking_summary", text: fallback, source: "fallback" });
+
+    // While a request is running, coalesce rapid tool steps into the latest pending update.
+    pendingSummary = { key, calls, stepNo, candidate, markedMilestone };
+    if (activeSummaryCtrl) return;
+    activeSummaryCtrl = new AbortController();
+    void reportPendingSummaries(activeSummaryCtrl).catch(() => {});
   }
 
   try {
@@ -1552,7 +1505,6 @@ async function runTaskInner({
       const joined = formattedTexts.join("\n\n");
       if (rawTexts.length > 0) {
         latestUserText = rawTexts[rawTexts.length - 1];
-        thinkingSummaryCache.clear();
       }
       effectiveInputText = `${effectiveInputText}\n\n${joined}`.trim();
       history.push(
@@ -1566,8 +1518,7 @@ async function runTaskInner({
       }
       fullToolsUnlocked = true;
       frozenSystemInstruction = null;
-      emittedVisibleProgressCount = 0;
-      lastVisibleProgressAtMs = Date.now();
+      resetProgress();
       persistSessionHistory(history);
       setStatus("running");
       emitTagged({
@@ -1575,7 +1526,6 @@ async function runTaskInner({
         text: "正在处理最新消息",
         source: "steered",
       });
-      scheduleThinkingSummary({ calls: [], stepNo: 1 });
       return true;
     };
 
@@ -2481,6 +2431,7 @@ async function runTaskInner({
       }
 
       if (!turn?.calls || turn.calls.length === 0) {
+        if (typeof turn?.text === "string") turn.text = turn.text.replace(MILESTONE_PREFIX, "");
         if (ctrl.hasSteeredMessages()) {
           if (typeof turn?.text === "string" && turn.text.trim()) {
             emitTagged({
@@ -2663,6 +2614,7 @@ async function runTaskInner({
                 snippet: String(userText || "").replace(/\s+/g, " ").slice(0, 72),
               }
             : null);
+        resetProgress();
         const redactedAnswer = redactSensitiveTokensInText(answerText);
         emitTagged({
           type: "answer",
@@ -2764,69 +2716,7 @@ async function runTaskInner({
         }
       }
 
-      // Gate mid-turn progress bubbles so meaningful milestones surface while filler stays in thinking status.
-      let usedClassifierSummary = false;
-      if (typeof turn?.text === "string" && turn.text.trim() && !ctrl.hasSteeredMessages()) {
-        const nowMs = Date.now();
-        const interimText = turn.text.trim();
-        const interimRouting = normalizeRoutingSettings(store?.readSettings?.()?.routing);
-        const interimDecision = await decideInterimProgressVisibility({
-          text: interimText,
-          userText: latestUserText,
-          calls: turn.calls,
-          stepNo,
-          emittedVisibleCount: emittedVisibleProgressCount,
-          elapsedSinceTurnStartMs: Math.max(0, nowMs - turnStartedAtMs),
-          elapsedSinceLastVisibleMs: Math.max(0, nowMs - lastVisibleProgressAtMs),
-          model,
-          config: { ...config, routing: interimRouting },
-          signal: ctrl.signal,
-        });
-        if (interimDecision.usage && interimDecision.usedModel) {
-          smart?.budget?.add?.(interimDecision.usedModel, interimDecision.usage);
-          emitTagged({
-            type: "usage",
-            model: interimDecision.usedModel,
-            ...(interimDecision.usedProviderId ? { providerId: interimDecision.usedProviderId } : {}),
-            routeTier: "summary",
-            routeLabel: "进度提炼",
-            input: interimDecision.usage.input ?? 0,
-            output: interimDecision.usage.output ?? 0,
-            ...(interimDecision.usage.cached !== undefined ? { cached: interimDecision.usage.cached } : {}),
-            ...(interimDecision.usage.thoughts ? { thoughts: interimDecision.usage.thoughts } : {}),
-          });
-        }
-        if (interimDecision.emitToUser) {
-          emittedVisibleProgressCount += 1;
-          lastVisibleProgressAtMs = Date.now();
-        }
-        emitTagged({
-          type: "assistant_text",
-          text: interimText,
-          interim: true,
-          interimKind: interimDecision.interimKind,
-        });
-        if (interimDecision.thinkingSummary) {
-          hasModelSummary = true;
-          lastModelSummaryStep = stepNo;
-          lastModelSummaryAt = Date.now();
-          lastSummaryDomain = classifySummaryDomain(turn.calls);
-          usedClassifierSummary = true;
-          emitTagged({
-            type: "thinking_summary",
-            text: interimDecision.thinkingSummary,
-            ...(interimDecision.usedModel ? { model: interimDecision.usedModel } : {}),
-            source: "model",
-          });
-        }
-      }
-
-      if (!usedClassifierSummary) {
-        scheduleThinkingSummary({
-          calls: turn.calls,
-          stepNo,
-        });
-      }
+      scheduleThinkingSummary(turn.calls, stepNo, typeof turn.text === "string" ? turn.text : "");
 
       // Keep all function_result steps for this turn's parallel tool calls contiguous
       // before appending any "Current screen:" user_input steps so Chat Completions

@@ -78,55 +78,6 @@ export function sanitizeThinkingSummary(rawText = "", fallback = "正在思考�
   return compactThinkingSummary(rawText) || compactThinkingSummary(fallback) || "正在思考推进任务";
 }
 
-export const INTERIM_PROGRESS_COOLDOWN_MS = 15_000;
-export const INTERIM_PROGRESS_SILENCE_FALLBACK_MS = 30_000;
-export const INTERIM_PROGRESS_MAX_BUBBLES_PER_TURN = 3;
-export const INTERIM_PROGRESS_FIRST_MIN_CHARS = 10;
-export const INTERIM_PROGRESS_MID_MIN_CHARS = 14;
-export const INTERIM_PROGRESS_CLASSIFY_TIMEOUT_MS = 2_500;
-
-export type InterimProgressKind = "progress_update" | "thinking_only";
-
-export interface InterimProgressGateInput {
-  text: string;
-  stepNo: number;
-  emittedVisibleCount: number;
-  elapsedSinceTurnStartMs: number;
-  elapsedSinceLastVisibleMs: number;
-}
-
-export interface InterimProgressGateResult {
-  decision: "emit" | "fold" | "classify";
-  reason:
-    | "empty_or_leak"
-    | "too_short_or_filler"
-    | "max_bubbles_reached"
-    | "cooldown"
-    | "first_ack"
-    | "silence_fallback"
-    | "ambiguous_milestone";
-}
-
-export interface DecideInterimProgressOptions extends InterimProgressGateInput {
-  userText?: string;
-  calls?: any[];
-  model?: ModelAdapter | null;
-  config?: Record<string, any>;
-  signal?: AbortSignal;
-  timeoutMs?: number;
-}
-
-export interface DecideInterimProgressResult {
-  emitToUser: boolean;
-  interimKind: InterimProgressKind;
-  reason: string;
-  source: "rule" | "model" | "fallback";
-  thinkingSummary?: string;
-  usedModel?: string | null;
-  usedProviderId?: string | null;
-  usage?: TokenUsage | null;
-}
-
 const INTERIM_RAW_LEAK_RE =
   /\b(?:run_shell|host_run_shell|mcp__[a-z0-9_]+|read_file|write_file|host_read_file|host_write_file|browser_snapshot|function_call)\b/i;
 
@@ -146,186 +97,47 @@ function stripLeadingAckPrefixes(text: string): string {
   return out;
 }
 
-export function evaluateInterimProgressFastGate(
-  input: InterimProgressGateInput
-): InterimProgressGateResult {
-  const trimmed = String(input?.text || "").trim();
-  if (!trimmed || INTERIM_RAW_LEAK_RE.test(trimmed)) {
-    return { decision: "fold", reason: "empty_or_leak" };
-  }
+const sentences = new Intl.Segmenter("zh", { granularity: "sentence" });
 
-  const strippedAck = stripLeadingAckPrefixes(trimmed);
-  if (
-    INTERIM_PURE_FILLER_RE.test(trimmed) ||
-    !strippedAck ||
-    INTERIM_PURE_FILLER_RE.test(strippedAck)
-  ) {
-    return { decision: "fold", reason: "too_short_or_filler" };
-  }
+export const MILESTONE_PREFIX = /^\s*\[milestone\]\s*/i;
 
-  const substantive = strippedAck.replace(/[\p{P}\p{S}\s]/gu, "");
-  const substantiveChars = Array.from(substantive).length;
-  const minChars =
-    input.stepNo === 1 && input.emittedVisibleCount === 0
-      ? INTERIM_PROGRESS_FIRST_MIN_CHARS
-      : INTERIM_PROGRESS_MID_MIN_CHARS;
-  if (substantiveChars < minChars) {
-    return { decision: "fold", reason: "too_short_or_filler" };
-  }
-
-  if (input.stepNo === 1 && input.emittedVisibleCount === 0) {
-    return { decision: "emit", reason: "first_ack" };
-  }
-
-  if (input.emittedVisibleCount >= INTERIM_PROGRESS_MAX_BUBBLES_PER_TURN) {
-    return { decision: "fold", reason: "max_bubbles_reached" };
-  }
-
-  if (input.emittedVisibleCount > 0) {
-    if (input.elapsedSinceLastVisibleMs < INTERIM_PROGRESS_COOLDOWN_MS) {
-      return { decision: "fold", reason: "cooldown" };
-    }
-    if (input.elapsedSinceLastVisibleMs >= INTERIM_PROGRESS_SILENCE_FALLBACK_MS) {
-      return { decision: "emit", reason: "silence_fallback" };
-    }
-    return { decision: "classify", reason: "ambiguous_milestone" };
-  }
-
-  if (input.elapsedSinceTurnStartMs >= INTERIM_PROGRESS_SILENCE_FALLBACK_MS) {
-    return { decision: "emit", reason: "silence_fallback" };
-  }
-  return { decision: "classify", reason: "ambiguous_milestone" };
+export function openingProgressText(text: string, fallback: string): string {
+  const first = sentences.segment(text.trim())[Symbol.iterator]().next().value?.segment.trim();
+  return first && Array.from(first).length <= 180 && !INTERIM_RAW_LEAK_RE.test(first) ? first : fallback;
 }
 
-function parseInterimClassifierOutput(rawText = ""): {
-  emitToUser: boolean;
-  thinkingSummary?: string;
-} {
-  const stripped = String(rawText || "")
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
-  if (!stripped) {
-    return { emitToUser: false };
+export function progressCandidate(text = ""): string {
+  const clean = text.trim();
+  if (!clean || INTERIM_RAW_LEAK_RE.test(clean)) return "";
+  const content = stripLeadingAckPrefixes(clean);
+  if (!content || INTERIM_PURE_FILLER_RE.test(content)) return "";
+  let excerpt = "";
+  let length = 0;
+  for (const { segment } of sentences.segment(clean)) {
+    length += Array.from(segment).length;
+    if (length > 180) break;
+    excerpt += segment;
   }
-  try {
-    const parsed = JSON.parse(stripped);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const emitToUser = String((parsed as any).action || "").trim().toLowerCase() === "emit";
-      const thinkingSummary = compactThinkingSummary(String((parsed as any).summary || "")) || undefined;
-      return { emitToUser, thinkingSummary };
-    }
-  } catch {
-    // Fall through to plain-text fallback below.
-  }
-  const emitToUser = /\bemit\b/i.test(stripped) && !/\bfold\b/i.test(stripped);
-  const thinkingSummary = compactThinkingSummary(stripped) || undefined;
-  return { emitToUser, thinkingSummary };
+  return excerpt.trim();
 }
 
-export async function decideInterimProgressVisibility(
-  opts: DecideInterimProgressOptions
-): Promise<DecideInterimProgressResult> {
-  const gate = evaluateInterimProgressFastGate(opts);
-  if (gate.decision === "emit") {
-    return {
-      emitToUser: true,
-      interimKind: "progress_update",
-      reason: gate.reason,
-      source: "rule",
-    };
-  }
-  if (gate.decision === "fold") {
-    return {
-      emitToUser: false,
-      interimKind: "thinking_only",
-      reason: gate.reason,
-      source: "rule",
-    };
-  }
+// Some fast models echo a next-action sentence even when explicitly asked for a finding.
+const ROUTINE_NEXT_ACTION_RE =
+  /^(?:(?:我(?:会|将|要|准备|打算)?(?:先|再|接着|继续)|接下来我(?:会|将)?)(?:打开|检查|核对|查看|查阅|读取|看看)|(?:I'll|I will|let me) (?:check|open|read|review|verify)\b)[^，,。.!！？?；;]*[。.!！？?]?$/iu;
 
-  const targetModel = resolveProgressSummaryModel(opts.config || {});
-  if (!targetModel || !opts.model || typeof opts.model.summarizeTurn !== "function") {
-    return {
-      emitToUser: false,
-      interimKind: "thinking_only",
-      reason: "no_classifier_model",
-      source: "fallback",
-    };
-  }
-
-  const timeoutMs = opts.timeoutMs ?? INTERIM_PROGRESS_CLASSIFY_TIMEOUT_MS;
-  const timeoutCtrl = new AbortController();
-  const combinedSignal =
-    opts.signal && typeof AbortSignal?.any === "function"
-      ? AbortSignal.any([opts.signal, timeoutCtrl.signal])
-      : timeoutCtrl.signal;
-
-  const taskSnippet = Array.from(String(opts.userText || "").replace(/\s+/g, " ").trim())
-    .slice(0, 60)
-    .join("");
-  const candidateSnippet = Array.from(String(opts.text || "").replace(/\s+/g, " ").trim())
-    .slice(0, 180)
-    .join("");
-  const waitedSec = Math.max(
-    0,
-    Math.round(
-      (opts.emittedVisibleCount > 0 ? opts.elapsedSinceLastVisibleMs : opts.elapsedSinceTurnStartMs) /
-        1000
-    )
-  );
-  const fallbackLabel = fallbackThinkingSummary(opts.calls || [], opts.stepNo);
-  const prompt = [
-    taskSnippet ? `任务：${taskSnippet}` : "",
-    `已静默：${waitedSec}s`,
-    `当前动作：${fallbackLabel}`,
-    `候选汇报：${candidateSnippet}`,
-  ]
-    .filter(Boolean)
-    .join("\n");
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
+function parseProgressReply(raw: string, candidates: string[]): { label: string; chat?: string } {
+  const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   try {
-    const turnPromise = opts.model.summarizeTurn({
-      model: targetModel,
-      fallbackModel: targetModel,
-      thinkingLevel: "none",
-      timeoutMs,
-      systemInstruction:
-        'Classify a mid-task agent progress message. Reply JSON only: {"action":"emit"|"fold","summary":"正在..."}. Use "emit" ONLY for meaningful milestones (root cause found, major phase finished, blocker/plan change worth showing in chat). Use "fold" for routine transitions (checking another file/command). "summary" must be one short Chinese status phrase 「正在+动作和对象」 (8-12 chars), no punctuation, paths, URLs, or tool names.',
-      input: [{ type: "user_input", content: [{ type: "text", text: prompt }] }],
-      signal: combinedSignal,
-    });
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        timeoutCtrl.abort();
-        reject(new Error("interim progress classification timed out"));
-      }, timeoutMs);
-    });
-    turnPromise.catch(() => {});
-    const turn = await Promise.race([turnPromise, timeoutPromise]).finally(() => {
-      if (timer) clearTimeout(timer);
-    });
-    const parsed = parseInterimClassifierOutput(turn?.text || "");
-    return {
-      emitToUser: parsed.emitToUser,
-      interimKind: parsed.emitToUser ? "progress_update" : "thinking_only",
-      reason: parsed.emitToUser ? "milestone_emit" : "routine_fold",
-      source: "model",
-      thinkingSummary: parsed.thinkingSummary,
-      usedModel: turn?.usedModel || targetModel,
-      usedProviderId: turn?.usedProviderId || null,
-      usage: turn?.usage || null,
-    };
+    const result = JSON.parse(text);
+    const label = compactThinkingSummary(typeof result?.summary === "string" ? result.summary : "");
+    // Select by sentence number so paraphrasing cannot lose or invent a milestone.
+    const chat = Number.isInteger(result?.chat) ? candidates[result.chat - 1] : undefined;
+    if (!chat || !progressCandidate(chat) || ROUTINE_NEXT_ACTION_RE.test(stripLeadingAckPrefixes(chat))) {
+      return { label };
+    }
+    return { label, chat };
   } catch {
-    if (timer) clearTimeout(timer);
-    return {
-      emitToUser: false,
-      interimKind: "thinking_only",
-      reason: "classifier_fallback",
-      source: "fallback",
-    };
+    return { label: text.startsWith("{") ? "" : compactThinkingSummary(text) };
   }
 }
 
@@ -336,12 +148,18 @@ export interface SummarizeThinkingProgressOptions {
   stepNo?: number;
   config?: Record<string, any>;
   cache?: Map<string, string>;
+  candidate?: string;
+  markedMilestone?: boolean;
+  visibleCount?: number;
+  sinceLastVisibleMs?: number;
+  previousChat?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
 
 export interface SummarizeThinkingProgressResult {
   text: string;
+  chat?: string;
   source: "model" | "fallback";
   usedModel: string | null;
   usedProviderId?: string | null;
@@ -357,6 +175,11 @@ export async function summarizeThinkingProgress({
   cache,
   signal,
   timeoutMs = 8000,
+  candidate = "",
+  markedMilestone = false,
+  visibleCount = 0,
+  sinceLastVisibleMs = 0,
+  previousChat = "",
 }: SummarizeThinkingProgressOptions = {}): Promise<SummarizeThinkingProgressResult> {
   const fallback = fallbackThinkingSummary(calls, stepNo);
   const targetModel = resolveProgressSummaryModel(config);
@@ -370,8 +193,18 @@ export async function summarizeThinkingProgress({
   }
 
   const task = Array.from(userText.replace(/\s+/g, " ").trim()).slice(0, 72).join("");
-  const prompt = task ? `进度：${fallback}\n任务：${task}` : `进度：${fallback}`;
-  const cacheKey = `${targetModel}\n${prompt}`;
+  const actionPrompt = task ? `进度：${fallback}\n任务：${task}` : `进度：${fallback}`;
+  const excerpt = progressCandidate(candidate);
+  const candidates = Array.from(sentences.segment(excerpt), part => part.segment.trim()).filter(Boolean);
+  const prompt = [
+    actionPrompt,
+    ...(candidates.length && markedMilestone ? [
+      `已播${visibleCount}条，静默${Math.round(sinceLastVisibleMs / 1000)}秒`,
+      previousChat && `上条：${Array.from(previousChat).slice(0, 60).join("")}`,
+      `1. ${candidates[0]}`,
+    ] : [excerpt]),
+  ].filter(Boolean).join("\n");
+  const cacheKey = JSON.stringify([targetModel, actionPrompt, excerpt, markedMilestone]);
   const cached = cache?.get(cacheKey);
   if (cached) return { text: cached, source: "model", usedModel: null, usage: null };
 
@@ -389,7 +222,7 @@ export async function summarizeThinkingProgress({
       thinkingLevel: "none",
       timeoutMs,
       systemInstruction:
-        "Distill the current task progress into an ultra-short Chinese phrase. 一行「正在＋动作和对象」，8–12 字。省略称呼、标点、命令、路径、网址和工具名。",
+        'Distill the current task progress. 输出 JSON {"summary":"正在＋动作和对象","chat":0}。摘要8–12字，省称呼、标点、命令、路径和工具名。仅带编号的是主模型指定的关键进展；适合现在展示填1，否则填0。重复、15秒内或无编号只写摘要。',
       input: [{ type: "user_input", content: [{ type: "text", text: prompt }] }],
       signal: combinedSignal,
     });
@@ -404,10 +237,11 @@ export async function summarizeThinkingProgress({
       clearTimeout(timer)
     );
 
-    const text = compactThinkingSummary(turn?.text || "");
+    const { label: text, chat } = parseProgressReply(turn?.text || "", markedMilestone ? candidates.slice(0, 1) : []);
     if (text && !combinedSignal.aborted) cache?.set(cacheKey, text);
     return {
       text: text || fallback,
+      chat,
       source: "model",
       usedModel: turn?.usedModel || targetModel,
       usedProviderId: turn?.usedProviderId || null,
@@ -427,6 +261,4 @@ export default {
   fallbackThinkingSummary,
   sanitizeThinkingSummary,
   summarizeThinkingProgress,
-  evaluateInterimProgressFastGate,
-  decideInterimProgressVisibility,
 };

@@ -15,11 +15,6 @@ import {
   fallbackThinkingSummary,
   sanitizeThinkingSummary,
   summarizeThinkingProgress,
-  evaluateInterimProgressFastGate,
-  decideInterimProgressVisibility,
-  INTERIM_PROGRESS_COOLDOWN_MS,
-  INTERIM_PROGRESS_SILENCE_FALLBACK_MS,
-  INTERIM_PROGRESS_MAX_BUBBLES_PER_TURN,
 } from "../src/agent/thinking-summarizer.js";
 
 function createTempEnv() {
@@ -838,8 +833,7 @@ test("Phase 5 P1-1: thinking-summarizer throttles consecutive same-domain steps 
       },
     });
     assert.equal(res.status, "done");
-    // Step 1 init + step 2 domain change init->shell call summarizeTurn, step 3 (same domain shell, <3 steps & <12s) uses fallback!
-    assert.equal(summaryCalls.length, 2);
+    assert.equal(summaryCalls.length, 1, "consecutive shell steps share one summary request");
     assert.equal(summaryCalls[0].thinkingLevel, "none");
     assert.ok(emitted.some((e) => e.type === "thinking_summary" && e.source === "fallback"));
   } finally {
@@ -847,219 +841,159 @@ test("Phase 5 P1-1: thinking-summarizer throttles consecutive same-domain steps 
   }
 });
 
-test("evaluateInterimProgressFastGate enforces first-ack, noise fold, cooldown, max cap, and silence fallback", () => {
-  // 1. Step 1 meaningful opening line -> immediate emit
-  assert.deepEqual(
-    evaluateInterimProgressFastGate({
-      text: "我先检查一下本地配置和日志路径。",
-      stepNo: 1,
-      emittedVisibleCount: 0,
-      elapsedSinceTurnStartMs: 200,
-      elapsedSinceLastVisibleMs: 200,
-    }),
-    { decision: "emit", reason: "first_ack" }
-  );
-
-  // 2. Pure salutations, fillers, too-short phrases, and raw tool leaks -> fold
-  for (const noisy of [
-    "蔡大哥",
-    "好的，我先查一下",
-    "正在查阅官方文档",
-    "正在调用 run_shell 查看日志",
-  ]) {
-    const res = evaluateInterimProgressFastGate({
-      text: noisy,
-      stepNo: 1,
-      emittedVisibleCount: 0,
-      elapsedSinceTurnStartMs: 1000,
-      elapsedSinceLastVisibleMs: 1000,
+test("silence alone, boilerplate and ungrounded model output cannot create chat updates", async () => {
+  for (const [candidate, reply] of [
+    ["已确认故障原因是配置缺失。", { chat: 1 }],
+    ["好的", { chat: 1 }],
+    ["我再打开另一份配置文件核对一下。", { chat: 1 }],
+    ["调用 run_shell 核查配置", { chat: 1 }],
+    ["我再检查另一个文件。", { chat: "问题已经修复。" }],
+    ["我再检查另一个文件。", { chat: 99 }],
+    ["我再检查另一个文件。", "emit"],
+    ["我再检查另一个文件。", new Error("unavailable")],
+  ] as const) {
+    const result = await summarizeThinkingProgress({
+      candidate, sinceLastVisibleMs: 60_000, visibleCount: 1, calls: [{ name: "read_file" }],
+      model: { async summarizeTurn() {
+        if (reply instanceof Error) throw reply;
+        return { text: typeof reply === "string" ? reply : JSON.stringify(reply) };
+      } } as any,
     });
-    assert.equal(res.decision, "fold", `Expected fold for: ${noisy}`);
+    assert.equal(result.chat, undefined);
+    assert.equal(result.text, "正在查阅相关文件");
   }
-
-  // 3. Cooldown (< 15s since last visible bubble) -> fold
-  assert.deepEqual(
-    evaluateInterimProgressFastGate({
-      text: "已经定位到配置文件里的异常字段，接下来核对测试。",
-      stepNo: 2,
-      emittedVisibleCount: 1,
-      elapsedSinceTurnStartMs: 10_000,
-      elapsedSinceLastVisibleMs: INTERIM_PROGRESS_COOLDOWN_MS - 1,
-    }),
-    { decision: "fold", reason: "cooldown" }
-  );
-
-  // 4. Max bubbles per turn -> fold
-  assert.deepEqual(
-    evaluateInterimProgressFastGate({
-      text: "又发现了一个新的构建警告，我继续排查一下。",
-      stepNo: 6,
-      emittedVisibleCount: INTERIM_PROGRESS_MAX_BUBBLES_PER_TURN,
-      elapsedSinceTurnStartMs: 120_000,
-      elapsedSinceLastVisibleMs: INTERIM_PROGRESS_SILENCE_FALLBACK_MS + 5_000,
-    }),
-    { decision: "fold", reason: "max_bubbles_reached" }
-  );
-
-  // 5. Long silence (>= 30s) -> emit via silence_fallback
-  assert.deepEqual(
-    evaluateInterimProgressFastGate({
-      text: "我已经拉取并核对了完整编译日志，正在整理修复步骤。",
-      stepNo: 4,
-      emittedVisibleCount: 1,
-      elapsedSinceTurnStartMs: 40_000,
-      elapsedSinceLastVisibleMs: INTERIM_PROGRESS_SILENCE_FALLBACK_MS,
-    }),
-    { decision: "emit", reason: "silence_fallback" }
-  );
-
-  // 6. Mid-window (15s-30s) with substantive text -> classify
-  assert.deepEqual(
-    evaluateInterimProgressFastGate({
-      text: "已经找到根因是缓存前缀顺序变化，接下来准备修改源码。",
-      stepNo: 3,
-      emittedVisibleCount: 1,
-      elapsedSinceTurnStartMs: 20_000,
-      elapsedSinceLastVisibleMs: INTERIM_PROGRESS_COOLDOWN_MS + 1_000,
-    }),
-    { decision: "classify", reason: "ambiguous_milestone" }
-  );
 });
 
-test("decideInterimProgressVisibility classifies ambiguous milestones via fast model with safe fallback", async () => {
-  const emitRes = await decideInterimProgressVisibility({
-    text: "已经定位到根因是缓存键没有对齐，接下来修改配置并补单测。",
-    userText: "排查缓存命中率低的原因",
-    calls: [{ name: "read_file" }],
-    stepNo: 3,
-    emittedVisibleCount: 1,
-    elapsedSinceTurnStartMs: 22_000,
-    elapsedSinceLastVisibleMs: 18_000,
-    model: {
-      async summarizeTurn() {
-        return {
-          text: '{"action":"emit","summary":"正在修复缓存键对齐"}',
-          usedModel: "gemini-4-hydrogen",
-          usage: { input: 35, output: 12 },
-        };
-      },
-    } as any,
+test("a summary timeout aborts the helper and returns only the local action label", async () => {
+  let signal: AbortSignal | undefined;
+  const result = await summarizeThinkingProgress({
+    candidate: "已确认故障原因。", calls: [{ name: "read_file" }], timeoutMs: 10,
+    model: { async summarizeTurn(args: any) {
+      signal = args.signal;
+      return new Promise(() => {});
+    } } as any,
   });
-  assert.equal(emitRes.emitToUser, true);
-  assert.equal(emitRes.interimKind, "progress_update");
-  assert.equal(emitRes.thinkingSummary, "正在修复缓存键对齐");
-  assert.equal(emitRes.source, "model");
-
-  const foldRes = await decideInterimProgressVisibility({
-    text: "我再顺便打开另一个配置文件确认一下参数是不是一样。",
-    userText: "排查缓存命中率低的原因",
-    calls: [{ name: "read_file" }],
-    stepNo: 3,
-    emittedVisibleCount: 1,
-    elapsedSinceTurnStartMs: 22_000,
-    elapsedSinceLastVisibleMs: 18_000,
-    model: {
-      async summarizeTurn() {
-        return {
-          text: '```json\n{"action":"fold","summary":"正在继续核对配置文件"}\n```',
-          usedModel: "gemini-4-hydrogen",
-          usage: { input: 35, output: 12 },
-        };
-      },
-    } as any,
-  });
-  assert.equal(foldRes.emitToUser, false);
-  assert.equal(foldRes.interimKind, "thinking_only");
-  assert.equal(foldRes.thinkingSummary, "正在继续核对配置文件");
-
-  // Error/timeout falls back safely to thinking_only
-  const errRes = await decideInterimProgressVisibility({
-    text: "我再顺便打开另一个配置文件确认一下参数是不是一样。",
-    stepNo: 3,
-    emittedVisibleCount: 1,
-    elapsedSinceTurnStartMs: 22_000,
-    elapsedSinceLastVisibleMs: 18_000,
-    model: {
-      async summarizeTurn() {
-        throw new Error("network timeout");
-      },
-    } as any,
-  });
-  assert.equal(errRes.emitToUser, false);
-  assert.equal(errRes.interimKind, "thinking_only");
-  assert.equal(errRes.source, "fallback");
+  assert.ok(signal?.aborted);
+  assert.equal(result.source, "fallback");
+  assert.equal(result.text, "正在查阅相关文件");
+  assert.equal(result.chat, undefined);
 });
 
-test("runTask emits step-1 opening progress_update directly and folds step-2 within cooldown as thinking_only", async () => {
-  const { store, cleanup } = createTempEnv();
-  try {
-    const s = store.createSession({ title: "Interim Gate Loop" });
+for (const scenario of ["routine", "milestone", "late"] as const) {
+  test(`progress summary runs alongside the tool and handles a ${scenario} reply`, async () => {
+    const { store, cleanup } = createTempEnv();
+    const candidate = scenario === "routine"
+      ? "我再检查服务日志，确认配置是否已经生效。"
+      : "已定位到启动失败的原因是配置文件缺失。";
     const events: any[] = [];
-    let turnIdx = 0;
-    const model = {
-      async nextTurn() {
-        turnIdx += 1;
-        if (turnIdx === 1) {
-          return {
-            thoughts: [],
-            text: "我先核查一下服务端配置和最近的运行日志。",
-            calls: [{ id: "c1", name: "run_shell", args: { command: "ls" } }],
-            outputSteps: [{ id: "c1", type: "function_call", name: "run_shell", args: { command: "ls" } }],
-            usage: { input: 20, output: 10 },
-          };
-        }
-        if (turnIdx === 2) {
-          return {
-            thoughts: [],
-            text: "刚才确认目录结构没问题，我接着再核对一下环境变量配置。",
-            calls: [{ id: "c2", name: "read_file", args: { path: "README.md" } }],
-            outputSteps: [{ id: "c2", type: "function_call", name: "read_file", args: { path: "README.md" } }],
-            usage: { input: 30, output: 12 },
-          };
-        }
-        return {
-          thoughts: [],
-          text: "全部排查完成，配置一切正常。",
-          calls: [],
-          outputSteps: [{ type: "model_output", text: "全部排查完成，配置一切正常。" }],
-          usage: { input: 40, output: 15 },
-        };
-      },
-      async summarizeTurn() {
-        return {
-          text: "正在核查运行环境配置",
-          usedModel: "gemini-4-hydrogen",
-          usage: { input: 15, output: 5 },
-        };
-      },
-    };
-    const executor = {
-      async call() {
-        return { exit_code: 0, stdout: "ok", stderr: "" };
-      },
-    };
-
-    const res = await runTask({
-      sessionId: s.id,
-      userText: "帮我检查一下当前服务配置",
-      deps: {
-        model: model as any,
-        executor: executor as any,
-        store,
-        config: {
-          fastModel: "gemini-4-hydrogen",
-          thinkingSummaryModel: "gemini-4-hydrogen",
-          settleMs: 0,
+    const requests: any[] = [];
+    let releaseSummary!: () => void;
+    const toolStarted = new Promise<void>(resolve => { releaseSummary = resolve; });
+    let releaseLate!: () => void;
+    const afterDone = new Promise<void>(resolve => { releaseLate = resolve; });
+    let summaryWasPendingAtToolStart = false;
+    let pending = false;
+    let step = 0;
+    const call = { id: "c1", name: "run_shell", args: { command: "pwd" } };
+    try {
+      const res = await runTask({
+        sessionId: store.createSession({ title: "progress" }).id,
+        userText: "帮我检查一下当前服务配置",
+        deps: {
+          model: {
+            async nextTurn() {
+              if (++step === 1) return {
+                text: scenario === "routine" ? candidate : "[milestone] " + candidate, thoughts: [], calls: [call], outputSteps: [{ type: "function_call", ...call }],
+              };
+              return { text: "检查完成。", thoughts: [], calls: [], outputSteps: [] };
+            },
+            async summarizeTurn(args: any) {
+              requests.push(args);
+              pending = true;
+              await toolStarted;
+              if (scenario === "late") await afterDone;
+              pending = false;
+              return {
+                text: JSON.stringify({ summary: "正在核查服务配置", chat: 1 }),
+                usage: { input: 18, output: 8 },
+              };
+            },
+          } as any,
+          executor: { async call() {
+            summaryWasPendingAtToolStart = pending && !requests.at(-1)?.signal.aborted;
+            releaseSummary();
+            await new Promise(resolve => setImmediate(resolve));
+            return { exit_code: 0, stdout: "ok", stderr: "" };
+          } } as any,
+          store, config: { settleMs: 0 }, emit: (e: any) => events.push(e),
         },
-        emit: (e: any) => events.push(e),
+      });
+      assert.equal(res.status, "done");
+      releaseLate();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(summaryWasPendingAtToolStart, true);
+      assert.equal(requests.length, 1, "one utility call for both the label and visibility");
+      assert.equal(requests[0].thinkingLevel, "none");
+      assert.ok(requests[0].input[0].content[0].text.includes(candidate));
+      assert.deepEqual(events.filter(e => e.interimKind === "progress_update").map(e => e.text),
+        [candidate]);
+      assert.ok(events.some(e => e.type === "thinking_summary" && e.text ===
+        (scenario === "late" ? "正在核查运行环境" : "正在核查服务配置")));
+      assert.equal(events.filter(e => e.type === "answer").length, 1);
+    } finally {
+      releaseSummary();
+      releaseLate();
+      cleanup();
+    }
+  });
+}
+
+test("slow utility work coalesces intermediate steps and drops a superseded milestone", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, cleanup } = createTempEnv();
+  const candidates = ["已核实第一项配置。", "我再检查第二项配置。", "已定位最后一项错误。"];
+  const requests: string[] = [];
+  const events: any[] = [];
+  let release!: () => void;
+  const reachedLastTool = new Promise<void>(resolve => { release = resolve; });
+  let step = 0;
+  try {
+    const res = await runTask({
+      sessionId: store.createSession({ title: "coalesce" }).id,
+      userText: "帮我检查三项配置",
+      deps: {
+        model: {
+          async nextTurn() {
+            const text = candidates[step++];
+            if (!text) return { text: "检查结束。", thoughts: [], calls: [], outputSteps: [] };
+            const call = { id: `step${step}`, name: "run_shell", args: { command: "pwd" } };
+            return { text: "[milestone] " + text, thoughts: [], calls: [call], outputSteps: [{ type: "function_call", ...call }] };
+          },
+          async summarizeTurn(args: any) {
+            const input = args.input[0].content[0].text;
+            requests.push(input);
+            await reachedLastTool;
+            return { text: JSON.stringify({ summary: "正在核查任务配置", chat: 1 }) };
+          },
+        } as any,
+        executor: { async call() {
+          if (step === 3) {
+            t.mock.timers.tick(16000);
+            release();
+            await new Promise(resolve => setImmediate(resolve));
+          }
+          return { exit_code: 0, stdout: "ok", stderr: "" };
+        } } as any,
+        store, config: { settleMs: 0 }, emit: (e: any) => events.push(e),
       },
     });
     assert.equal(res.status, "done");
-    const interimEvents = events.filter((e) => e.type === "assistant_text" && e.interim === true);
-    assert.equal(interimEvents.length, 2);
-    assert.equal(interimEvents[0].interimKind, "progress_update");
-    assert.equal(interimEvents[1].interimKind, "thinking_only");
+    assert.equal(requests.length, 2);
+    assert.ok(requests[0].includes(candidates[0]));
+    assert.ok(requests[1].includes(candidates[2]));
+    assert.deepEqual(events.filter(e => e.interimKind === "progress_update").map(e => e.text), [candidates[0], candidates[2]]);
   } finally {
+    release();
     cleanup();
   }
 });

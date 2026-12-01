@@ -23,7 +23,7 @@ function createTempEnv() {
   };
 }
 
-test("loop emits interim assistant_text bubble before tool execution when model provides pre-action text", async () => {
+test("loop shows the opening in chat before the tool even without a summary model", async () => {
   const { store, cleanup } = createTempEnv();
   try {
     const s = store.createSession({ title: "Nori" });
@@ -93,17 +93,13 @@ test("loop emits interim assistant_text bubble before tool execution when model 
     assert.equal(userEvt.replyTo.snippet, "你好");
     assert.deepEqual(userEvt.quotes, ["出口 IP"]);
 
-    const interimIdx = events.findIndex(
-      (e) => e.type === "assistant_text" && e.interim === true
-    );
-    const actionIdx = events.findIndex((e) => e.type === "action");
-    const finalIdx = events.findIndex((e) => e.type === "answer");
-
-    assert.ok(interimIdx !== -1, "should emit interim pre-action bubble");
-    assert.ok(interimIdx < actionIdx, "interim bubble must precede tool action");
-    assert.ok(actionIdx < finalIdx, "tool action must precede final answer");
-    assert.equal(events[interimIdx].text, "我马上查一下我这台电脑现在的出口 IP 在哪。");
-    assert.equal(events[interimIdx].interimKind, "progress_update");
+    const actionIdx = events.findIndex(e => e.type === "action");
+    const statusIdx = events.findIndex(e => e.type === "thinking_summary" && e.text === "正在核查运行环境");
+    assert.ok(statusIdx >= 0 && statusIdx < actionIdx);
+    assert.ok(actionIdx < events.findIndex(e => e.type === "answer"));
+    const openingIdx = events.findIndex(e => e.interimKind === "progress_update");
+    assert.ok(openingIdx >= 0 && openingIdx < actionIdx);
+    assert.equal(events[openingIdx].text, "我马上查一下我这台电脑现在的出口 IP 在哪。");
   } finally {
     cleanup();
   }
