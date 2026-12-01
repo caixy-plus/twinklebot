@@ -416,6 +416,7 @@
         "src/web/components/chat/InteractiveCards.tsx",
         "src/web/components/chat/MessageGroup.tsx",
         "src/web/components/chat/MarkupPreviewCard.tsx",
+        "src/web/components/common/PersonaEditor.tsx",
         "src/web/components/inspector/RightInspector.tsx",
         "src/web/services/realtime.ts",
         "src/web/preview-utils.ts"
@@ -514,7 +515,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "右侧人设保存、Bot 专属记忆 UI 启停开关注入/剥离 Prompt、例行定时任务 UI 弹窗 CRUD(含 5 段 Cron 表达式校验/实时预览/schedule-cron-v1)与到期自动唤醒执行",
+          "title": "右侧人设弹窗编辑保存、Bot 专属记忆 UI 启停开关注入/剥离 Prompt、例行定时任务 UI 弹窗 CRUD(含 5 段 Cron 表达式校验/实时预览/schedule-cron-v1)与到期自动唤醒执行",
           "module": "RightInspector / Memories / Scheduler"
         }
       ]
@@ -789,6 +790,7 @@
       "compiledFile": "e2e/p1-mobile-ux-and-gestures.e2e.js",
       "sourceGlobs": [
         "src/web/components/common/AppSelect.tsx",
+        "src/web/components/common/PersonaEditor.tsx",
         "src/web/components/mobile/MobileSheets.tsx",
         "src/web/mobile-bridge.ts",
         "src/web/mobile-ui.ts",
@@ -812,7 +814,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "移动端全抽屉深入交互：检查器活动/资料库 Tab、编辑 Bot 13×11、设置 6 项独立子页返回闭环与拖拽手势",
+          "title": "移动端全抽屉深入交互：检查器活动/资料库 Tab、人设弹窗编辑保存、编辑 Bot 13×11、设置 6 项独立子页返回闭环与拖拽手势",
           "module": "Mobile Deep Sheets & Drag Gestures"
         },
         {

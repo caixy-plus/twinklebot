@@ -462,6 +462,7 @@ export const ZH_CN_MESSAGES = {
   "inspector.memoryLabel": "专属记忆",
   "inspector.modelUsageSection": "模型用量",
   "inspector.openUsageTitle": "点击查看当前 Bot 的用量与账单",
+  "inspector.personaEdit": "编辑职责与人设",
   "inspector.personaLabel": "职责与人设",
   "inspector.personaPlaceholder": "设置该 Bot 的专属职责（例如：专门跟进工单、代码审查或管理某账号）...",
   "inspector.personaSaved": "职责与人设已保存",

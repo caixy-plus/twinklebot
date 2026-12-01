@@ -992,7 +992,7 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "右侧人设保存、Bot 专属记忆 UI 启停开关注入/剥离 Prompt、例行定时任务 UI 弹窗 CRUD 与到期自动唤醒执行",
+      title: "右侧人设弹窗编辑保存、Bot 专属记忆 UI 启停开关注入/剥离 Prompt、例行定时任务 UI 弹窗 CRUD 与到期自动唤醒执行",
       module: "RightInspector / Memories / Scheduler",
     },
     async () => {
@@ -1011,8 +1011,10 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       await chrome!.waitFor(`document.querySelector('#header-bot-name')?.textContent?.includes('InspSchedBot')`);
 
       // Edit persona & save
+      await chrome!.click("#bot-persona-edit-btn");
+      await chrome!.waitFor(`document.querySelector('#bot-persona-dialog')?.open`);
       await chrome!.fill("#bot-persona-input", "你是严谨的架构评审专家_MARKER_99");
-      await chrome!.waitFor(`!document.querySelector('#save-persona-btn')?.hidden`);
+      await chrome!.waitFor(`document.querySelector('#save-persona-btn')?.disabled === false`);
       await chrome!.click("#save-persona-btn");
       await ws.waitUntil(() => Boolean(ws.store.getSession(inspBot.id)?.rolePrompt?.includes("MARKER_99")), 4000, "persona saved");
 

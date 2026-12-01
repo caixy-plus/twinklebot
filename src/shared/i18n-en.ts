@@ -464,6 +464,7 @@ export const EN_MESSAGES: Record<I18nKey, string> = {
   "inspector.memoryLabel": "Bot Memory",
   "inspector.modelUsageSection": "Model Usage",
   "inspector.openUsageTitle": "View usage & billing for this Bot",
+  "inspector.personaEdit": "Edit Role & Persona",
   "inspector.personaLabel": "Role & Persona",
   "inspector.personaPlaceholder": "Define this Bot's dedicated role (e.g., ticket triage, code review, or account ops)...",
   "inspector.personaSaved": "Role & persona saved",

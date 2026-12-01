@@ -46,6 +46,7 @@ import {
 } from "../../state/store.js";
 import { MascotSvg, SessionAvatar } from "../common/AvatarView.js";
 import { AppSelect } from "../common/AppSelect.js";
+import { PersonaEditor } from "../common/PersonaEditor.js";
 import {
   BotMemoriesList,
   LibraryItemsPanel,
@@ -116,9 +117,6 @@ export function RightInspector({
   const isGroup = activeSession?.type === "group";
 
   const [nameInput, setNameInput] = useState(displayName);
-  const [personaInput, setPersonaInput] = useState(activeSession?.rolePrompt || "");
-  const [personaDirty, setPersonaDirty] = useState(false);
-
   const [avatarTab, setAvatarTab] = useState<"bot" | "generate" | "upload">("bot");
   const [avatarPrompt, setAvatarPrompt] = useState("");
   const [avatarGenerating, setAvatarGenerating] = useState(false);
@@ -128,11 +126,6 @@ export function RightInspector({
   useEffect(() => {
     setNameInput(displayName);
   }, [activeSessionId, displayName]);
-
-  useEffect(() => {
-    setPersonaInput(activeSession?.rolePrompt || "");
-    setPersonaDirty(false);
-  }, [activeSessionId, activeSession?.rolePrompt]);
 
   const currentAvatar = resolveBotAvatar(activeSession, primarySessionId);
 
@@ -242,17 +235,6 @@ export function RightInspector({
       body: JSON.stringify({ title, touch: false }),
     });
     upsertLocalSession(updated);
-  };
-
-  const handleSavePersona = async () => {
-    if (!activeSessionId) return;
-    const updated = await apiJson(`/api/sessions/${activeSessionId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ rolePrompt: personaInput.trim(), touch: false }),
-    });
-    upsertLocalSession(updated);
-    setPersonaDirty(false);
-    showToast(t("inspector.personaSaved"));
   };
 
   const handleAddGroupMember = async () => {
@@ -721,27 +703,14 @@ export function RightInspector({
         <section className="inspector-section" id="bot-persona-section" hidden={isGroup}>
           <div className="section-header-row">
             <h3 className="section-label">{t("inspector.personaLabel")}</h3>
-            <button
-              id="save-persona-btn"
-              type="button"
-              className="section-action-link"
-              hidden={!personaDirty}
-              onClick={handleSavePersona}
-            >
-              {t("common.save")}
-            </button>
           </div>
-          <textarea
-            id="bot-persona-input"
-            className="persona-textarea"
-            rows={2}
-            placeholder={t("inspector.personaPlaceholder")}
-            value={personaInput}
-            onChange={(e) => {
-              setPersonaInput(e.target.value);
-              setPersonaDirty(true);
-            }}
-          />
+          {!isGroup && activeSession?.id && (
+            <PersonaEditor
+              key={activeSession.id}
+              sessionId={activeSession.id}
+              rolePrompt={activeSession.rolePrompt}
+            />
+          )}
         </section>
 
         {/* Per-Bot Browser Automation Mode Override (#8) */}

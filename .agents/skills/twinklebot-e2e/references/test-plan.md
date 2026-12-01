@@ -76,7 +76,7 @@
 | **P1** | `P1-MSG-03` | `F2×D2` | `test/e2e/p1-collab-cards-and-messages.e2e.ts` | Attachments & File Delivery | 三入口附件上传(选文件/粘贴图片/舞台拖拽) + 筹码移除 + FileAttachmentCard 下载与缺失置灰 |
 | **P1** | `P1-MSG-04` | `F2×D2` | `test/e2e/p1-collab-cards-and-messages.e2e.ts` | HTML/SVG Sandboxed Preview | MarkupPreviewCard HTML/SVG 实时沙盒预览、无 allow-same-origin 隔离与全屏三档视口切换 |
 | **P1** | `P1-SYNC-01` | `F2×D2` | `test/e2e/p1-collab-cards-and-messages.e2e.ts` | Realtime Transport / Multi-Tab Sync | 双桌面标签页实时同步 & 首连 /ws 失败自动降级 SSE(/api/events) + billing_updated 通道取证 |
-| **P1** | `P1-INSP-01` | `F2×D2` | `test/e2e/p1-collab-cards-and-messages.e2e.ts` | RightInspector / Memories / Scheduler | 右侧人设保存、Bot 专属记忆 UI 启停开关注入/剥离 Prompt、例行定时任务 UI 弹窗 CRUD(含 5 段 Cron 表达式校验/实时预览/schedule-cron-v1)与到期自动唤醒执行 |
+| **P1** | `P1-INSP-01` | `F2×D2` | `test/e2e/p1-collab-cards-and-messages.e2e.ts` | RightInspector / Memories / Scheduler | 右侧人设弹窗编辑保存、Bot 专属记忆 UI 启停开关注入/剥离 Prompt、例行定时任务 UI 弹窗 CRUD(含 5 段 Cron 表达式校验/实时预览/schedule-cron-v1)与到期自动唤醒执行 |
 | **P1** | `P1-SKILL-01` | `F2×D1` | `test/e2e/p1-skills-mail-and-mcp.e2e.ts` | Skills Store | 技能商店搜索/空搜索态/分类筛选/已添加入口/内置常驻标签禁删(400)、遮罩关闭与一键创建「邮箱管家」模板 Bot |
 | **P1** | `P1-SKILL-02` | `F2×D1` | `test/e2e/p1-skills-mail-and-mcp.e2e.ts` | Custom Skills | 自定义 SKILL.md 全 UI 生命周期(新建/校验/YAML预览/搜索/启停开关/内联编辑重命名/删除确认)与 Agent custom_skill_manage 全动作 |
 | **P1** | `P1-SKILL-03` | `F2×D2` | `test/e2e/p1-skills-mail-and-mcp.e2e.ts` | Mail Integration (Custom Mail) | 通用邮箱表单全交互(域名预设/手动改Host保护/密码显隐/协议端口联动/测试/发自测信/两级返回) + Agent 查账号/收读/草稿确认发信 |
@@ -100,7 +100,7 @@
 | **P1** | `P1-NET-06` | `F2×D2` | `test/e2e/p1-network-resilience-and-offline.e2e.ts` | Foreground Resume Probe | 前台切回探活(visibilitychange)与浏览器 online/offline 恢复联动 |
 | **P1** | `P1-NET-07` | `F2×D2` | `test/e2e/p1-network-resilience-and-offline.e2e.ts` | Mobile Cloud QR Scan & Self-Connect Guard | 移动端(390×844 dist-web)纯本地/云端模型、QrScanner扫码添加跨电脑Cloud账号与桌面端禁止自连校验 |
 | **P1** | `P1-MOB-04` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Layout, Tap Actions & Composer | 移动端零横向溢出护栏(375/390px 长命令卡片/表格/代码)、点击消息气泡弹出操作栏、Composer Enter 换行与更多菜单 |
-| **P1** | `P1-MOB-05` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Deep Sheets & Drag Gestures | 移动端全抽屉深入交互：检查器活动/资料库 Tab、编辑 Bot 13×11、设置 6 项独立子页返回闭环与拖拽手势 |
+| **P1** | `P1-MOB-05` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Deep Sheets & Drag Gestures | 移动端全抽屉深入交互：检查器活动/资料库 Tab、人设弹窗编辑保存、编辑 Bot 13×11、设置 6 项独立子页返回闭环与拖拽手势 |
 | **P1** | `P1-MOB-06` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile OTA Updater UI | 移动端 OTA 热更新全 UI 链路(WebUpdater 检查/更新徽章 #mobile-update-btn/下载应用进度) |
 | **P2** | `P2-SET-01` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings General / Profile | 设置·通用：个人昵称保存(按钮+回车保存+空值防误存提示)与 6 色头像圆点切换(侧边栏联动 + 刷新持久化) |
 | **P2** | `P2-SET-02` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings General / Appearance | 设置·通用：浅色/深色/跟随系统三态主题(color-scheme 同步)、Bot 强调色 vs 默认黑灰与拼写检查(#message-input spellcheck)开关 |

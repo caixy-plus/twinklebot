@@ -475,7 +475,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "移动端全抽屉深入交互：检查器活动/资料库 Tab、编辑 Bot 13×11、设置 6 项独立子页返回闭环与拖拽手势",
+      title: "移动端全抽屉深入交互：检查器活动/资料库 Tab、人设弹窗编辑保存、编辑 Bot 13×11、设置 6 项独立子页返回闭环与拖拽手势",
       module: "Mobile Deep Sheets & Drag Gestures",
     },
     async () => {
@@ -563,6 +563,8 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       await tab.click('#mobile-inspector-sheet [data-mobile-inspector-tab="library"]');
       await tab.waitFor(`Boolean(document.querySelector('#mobile-refresh-library-btn'))`, 4000);
       await tab.click('#mobile-inspector-sheet [data-mobile-inspector-tab="activity"]');
+      await tab.click("#mobile-inspector-persona-edit-btn");
+      await tab.waitFor(`document.querySelector('#mobile-inspector-persona-dialog')?.open`);
       await tab.fill("#mobile-inspector-persona-input", "移动端定制人设_OK");
       await tab.click("#mobile-inspector-persona-save-btn");
       await tab.waitFor(`document.querySelector('#ui-toast')?.textContent?.includes('已保存')`, 4000);

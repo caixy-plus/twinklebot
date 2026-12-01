@@ -52,6 +52,7 @@ import {
 } from "../../state/store.js";
 import { AvatarNode, MascotSvg } from "../common/AvatarView.js";
 import { AppSelect } from "../common/AppSelect.js";
+import { PersonaEditor } from "../common/PersonaEditor.js";
 import { StatusText, UiIcon } from "../common/Icon.js";
 import {
   BotMemoriesList,
@@ -114,11 +115,6 @@ export function MobileSheets() {
   const settingsAnim = useAnimatedSheet(mobileSheets.settingsOpen, closeSettings, { axis: "x" });
   const nodeAnim = useAnimatedSheet(mobileSheets.nodeOpen, closeNode, { axis: "y" });
   const botEditorAnim = useAnimatedSheet(mobileSheets.botEditorOpen, closeBotEditor, { axis: "x" });
-
-  const [personaDraft, setPersonaDraft] = useState(activeSession?.rolePrompt || "");
-  useEffect(() => {
-    setPersonaDraft(activeSession?.rolePrompt || "");
-  }, [activeSession?.id, activeSession?.rolePrompt]);
 
   const [manualIp, setManualIp] = useState("");
   const [lanRetrying, setLanRetrying] = useState(false);
@@ -493,35 +489,15 @@ export function MobileSheets() {
             <section className="mobile-inspector-section">
               <div className="mobile-sheet-header">
                 <span className="mobile-section-caption">{t("inspector.personaLabel")}</span>
-                <button
-                  id="mobile-inspector-persona-save-btn"
-                  type="button"
-                  className="settings-blue-pill"
-                  onClick={async () => {
-                    if (!activeSession?.id) return;
-                    try {
-                      const updated = await apiJson(`/api/sessions/${activeSession.id}`, {
-                        method: "PATCH",
-                        body: JSON.stringify({ rolePrompt: personaDraft }),
-                      });
-                      upsertLocalSession(updated);
-                      showToast(t("inspector.personaSaved"));
-                    } catch (err: any) {
-                      showToast(t("mobile.saveFailedToast", { error: err.message }));
-                    }
-                  }}
-                >
-                  {t("mobile.savePersonaBtn")}
-                </button>
               </div>
-              <textarea
-                id="mobile-inspector-persona-input"
-                className="persona-textarea"
-                rows={3}
-                placeholder={t("mobile.personaPlaceholder")}
-                value={personaDraft}
-                onChange={(e) => setPersonaDraft(e.target.value)}
-              />
+              {activeSession?.id && (
+                <PersonaEditor
+                  key={activeSession.id}
+                  sessionId={activeSession.id}
+                  rolePrompt={activeSession.rolePrompt}
+                  mobile
+                />
+              )}
             </section>
 
             {activeSession?.type !== "group" &&

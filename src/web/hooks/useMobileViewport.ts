@@ -108,6 +108,13 @@ export function useMobileViewport(chatStageRef: RefObject<HTMLElement | null>) {
         setState({ shortcutsDialogOpen: false });
         return;
       }
+      const personaDialog = document.querySelector<HTMLDialogElement>(".persona-dialog[open]");
+      if (personaDialog) {
+        if (personaDialog.dispatchEvent(new Event("cancel", { cancelable: true }))) {
+          personaDialog.close();
+        }
+        return;
+      }
       if (s.mobilePairModalOpen) {
         setState({ mobilePairModalOpen: false });
         return;

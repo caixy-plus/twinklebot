@@ -214,6 +214,7 @@
 .avatar-color-swatch { width: 100%; height: 100%; border-radius: 999px; display: block; }
 
 .avatar-prompt-textarea,
+.persona-preview,
 .persona-textarea {
   width: 100%;
   border-radius: 12px;
@@ -225,6 +226,70 @@
   padding: 9px 11px;
   resize: none;
   outline: none;
+}
+
+.persona-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.persona-preview > span {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.persona-preview > .icon-svg {
+  flex-shrink: 0;
+  color: var(--accent-blue);
+}
+
+.persona-placeholder {
+  color: var(--text-secondary);
+}
+
+.persona-dialog.compact-dialog {
+  width: min(640px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(var(--mobile-vv-height, 100dvh) - 32px);
+  margin: auto;
+  overflow: auto;
+  color: var(--text-primary);
+}
+
+.persona-dialog:not([open]) {
+  display: none;
+}
+
+.persona-dialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+.persona-textarea {
+  display: block;
+  height: min(320px, 44dvh);
+  min-height: 96px;
+  flex: 0 0 auto;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.persona-textarea:focus-visible,
+.persona-preview:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: -2px;
+}
+
+.persona-error {
+  margin: 0;
 }
 
 .avatar-prompt-textarea { height: 96px; margin-bottom: 10px; }
