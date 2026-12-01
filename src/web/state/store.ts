@@ -1196,7 +1196,7 @@ export function reduceSessionEvent(
 
     case "thinking_summary": {
       if (evt.text && isSessionCurrentlyBusy(sessionStatus)) {
-        liveThinkingSummary = sanitizeLiveThinkingSummary(evt.text, undefined, locale);
+        liveThinkingSummary = sanitizeLiveThinkingSummary(evt.text, liveThinkingSummary, locale);
       }
       break;
     }
@@ -1507,7 +1507,7 @@ export function reduceSessionEvent(
       const text = evt.text || "";
       if (evt.type === "assistant_text" && evt.interim && evt.interimKind !== "partial_answer") {
         if (text && isSessionCurrentlyBusy(sessionStatus)) {
-          liveThinkingSummary = sanitizeLiveThinkingSummary(text, undefined, locale);
+          liveThinkingSummary = sanitizeLiveThinkingSummary(text, liveThinkingSummary, locale);
         }
         break;
       }

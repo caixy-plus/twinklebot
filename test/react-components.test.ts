@@ -199,11 +199,14 @@ test("tool progress updates the working status without adding chat bubbles in li
       state = ssr.reduceSessionEvent(state, event, { replay }).next;
     };
     apply({ type: "user", seq: 1, text: "查一下缓存" });
-    apply({ type: "assistant_text", seq: 2, text: "正在查文档", interim: true });
-    assert.equal(state.liveThinkingSummary, "正在查文档");
+    apply({ type: "thinking_summary", text: "正在核查模型缓存" });
+    apply({ type: "assistant_text", text: "蔡大哥", interim: true });
+    assert.equal(state.liveThinkingSummary, "正在核查模型缓存");
+    apply({ type: "assistant_text", seq: 2, text: "正在查阅官方文档", interim: true });
+    assert.equal(state.liveThinkingSummary, "正在查阅官方文档");
     apply({ type: "action", seq: 3, callId: "search", name: "web_search" });
-    apply({ type: "assistant_text", seq: 4, text: "正在核对源码", interim: true });
-    assert.equal(state.liveThinkingSummary, "正在核对源码");
+    apply({ type: "assistant_text", seq: 4, text: "正在核对项目源码", interim: true });
+    assert.equal(state.liveThinkingSummary, "正在核对项目源码");
     assert.equal(state.streamItems.filter((item: any) => item.kind === "message").length, 1);
 
     apply({ type: "answer", seq: 5, text: "结论\n\n测试方法" });

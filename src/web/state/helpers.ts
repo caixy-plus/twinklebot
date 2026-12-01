@@ -88,7 +88,7 @@ export function sanitizeLiveThinkingSummary(
   fallback?: string,
   locale: ResolvedLocale = "zh-CN"
 ): string {
-  const defaultFallback = locale === "en" ? "Thinking…" : "正在思考处理中";
+  const defaultFallback = locale === "en" ? "Thinking…" : "正在分析当前任务";
   return compactThinkingSummary(rawText) ||
     compactThinkingSummary(fallback) ||
     defaultFallback;
@@ -112,7 +112,7 @@ export function getLiveWorkingLabel(
     default:
       return sanitizeLiveThinkingSummary(
         liveThinkingSummary,
-        isEn ? "Thinking…" : "正在思考处理中",
+        isEn ? "Thinking…" : "正在分析当前任务",
         locale
       );
   }

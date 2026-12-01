@@ -152,10 +152,16 @@ test("summarizeThinkingProgress uses gemini-4-hydrogen (low thinking) and saniti
 test("thinking summaries preserve complete phrases up to 15 characters and shorten longer output cleanly", () => {
   assert.equal(sanitizeThinkingSummary("正在比对本地模型的缓存命中结果"), "正在比对本地模型的缓存命中结果");
   assert.equal(sanitizeThinkingSummary("正在比对本地模型的缓存命中结果并核查账单"), "正在比对本地模型的缓存命中结…");
-  assert.equal(sanitizeThinkingSummary("正在核对邮件，准备整理附件并发送回复"), "正在核对邮件");
+  assert.equal(sanitizeThinkingSummary("正在核对邮件内容，准备整理附件并发送回复"), "正在核对邮件内容");
   assert.equal(sanitizeThinkingSummary("Checking cache usage"), "Checking cache…");
   assert.equal(sanitizeThinkingSummary("Checking cache"), "Checking cache");
   assert.equal(sanitizeThinkingSummary("`run_shell`"), "正在思考推进任务");
+});
+
+test("thinking summaries skip salutations and reject fragments shorter than eight characters", () => {
+  assert.equal(sanitizeThinkingSummary("蔡大哥", "正在核查运行环境"), "正在核查运行环境");
+  assert.equal(sanitizeThinkingSummary("蔡大哥，我先核对最新缓存规则，再查看代码"), "正在核对最新缓存规则");
+  assert.equal(sanitizeThinkingSummary("正在查", "正在核查运行环境"), "正在核查运行环境");
 });
 
 test("summarizeThinkingProgress and detectSemanticStopIntent honor bound routing.tiers instead of falling back to gemini-4-hydrogen", async () => {
@@ -551,7 +557,7 @@ test("frontend unlocks composer during execution and renders compact thinking bu
   assert.ok(!appJs.includes("updateHeaderStats(liveHint)"), "thinking bubble must not show raw tool step commands");
   assert.ok(appJs.includes("liveThinkingSummary"), "thinking bubble must read sanitized summary");
 
-  for (const label of ["等待确认当前操作", "等待你的选择确认", "已接管等待恢复", "正在思考处理中"]) {
+  for (const label of ["等待确认当前操作", "等待你的选择确认", "已接管等待恢复", "正在分析当前任务"]) {
     assert.ok(appJs.includes(`"${label}"`), `missing frontend working label: ${label}`);
     assert.ok(Array.from(label).length < 10, `frontend label must be < 10 chars: ${label}`);
     assert.equal(/[\p{P}\p{S}\s]/u.test(label), false, `frontend label must have zero punctuation: ${label}`);

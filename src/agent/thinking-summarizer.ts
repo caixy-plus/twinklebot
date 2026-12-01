@@ -138,7 +138,7 @@ export async function summarizeThinkingProgress({
       thinkingLevel: "none",
       timeoutMs,
       systemInstruction:
-        "Distill the current task progress into an ultra-short Chinese phrase. Aim for 10 characters and fit within 15. Output one natural line, for example 正在核对服务运行状态. No quotes, trailing punctuation, commands, paths, URLs or tool names.",
+        "Distill the current task progress into an ultra-short Chinese phrase. 一行「正在＋动作和对象」，8–12 字。省略称呼、标点、命令、路径、网址和工具名。",
       input: [{ type: "user_input", content: [{ type: "text", text: prompt }] }],
       signal: combinedSignal,
     });
