@@ -599,7 +599,7 @@ export function AccountDisconnectedGate() {
                   type="text"
                   inputMode="url"
                   className="inline-text-input"
-                  placeholder="https://bot.example.com / twinklebot://relay?..."
+                  placeholder={t("gate.cloudUrlPlaceholder")}
                   autoComplete="url"
                   autoCapitalize="none"
                   required

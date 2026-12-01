@@ -709,7 +709,6 @@ export function MobileSheets() {
               <UiIcon name="chevron-left" />
             </button>
             <h2 className="mobile-sheet-title">{t("mobile.settingsTitle")}</h2>
-            <span style={{ width: "42px" }} aria-hidden="true" />
           </div>
 
           <div className="mobile-grouped-card">

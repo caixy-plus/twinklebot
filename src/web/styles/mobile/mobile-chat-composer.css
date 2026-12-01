@@ -34,23 +34,12 @@
   display: none;
 }
 
-#mobile-back-btn,
-#mobile-inspector-btn,
-.share-pill-btn,
 .stage-bot-pill {
   background: var(--glass-surface-gradient), var(--glass-pill-bg);
   -webkit-backdrop-filter: blur(28px) saturate(210%);
   backdrop-filter: blur(28px) saturate(210%);
   border: 0.5px solid var(--glass-pill-border);
   box-shadow: var(--glass-shadow-pill);
-}
-
-.share-pill-btn:hover,
-.stage-bot-pill:hover {
-  background: var(--glass-surface-gradient), var(--glass-pill-bg);
-}
-
-.stage-bot-pill {
   margin: 0 auto;
   max-width: calc(100vw - 84px - var(--safe-left) - var(--safe-right));
   padding: 4px 10px;
@@ -130,9 +119,7 @@
   content: none;
 }
 
-.scroll-bottom-btn,
-.chat-stage.has-live-bubble .scroll-bottom-btn,
-.chat-stage:has(#live-working-bubble) .scroll-bottom-btn {
+.scroll-bottom-btn {
   right: calc(14px + var(--safe-right));
   bottom: calc(var(--mobile-composer-bottom) + 12px);
   background: var(--glass-surface-gradient), var(--glass-pill-bg);
@@ -175,17 +162,11 @@
 
 .msg-group.is-bot .msg-bubble-row {
   align-items: flex-start;
-  flex-direction: column !important;
-}
-
-.msg-group.is-user .msg-bubble-row {
-  align-items: flex-end;
-  flex-direction: column !important;
 }
 
 .msg-bubble {
   max-width: 100% !important;
-  font-size: 15px;
+  font-size: var(--mobile-label-size);
   line-height: 1.55;
 }
 
@@ -350,44 +331,9 @@
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
-    --glass-tint-strong: rgba(255, 255, 255, 0.92);
-    --glass-pill-bg: rgba(255, 255, 255, 0.92);
-    --glass-sheet-bg: rgba(255, 255, 255, 0.96);
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --glass-tint-strong: rgba(28, 28, 30, 0.92);
-      --glass-pill-bg: rgba(28, 28, 30, 0.92);
-      --glass-sheet-bg: rgba(28, 28, 30, 0.96);
-    }
-  }
-
-  @supports (color: light-dark(white, black)) {
-    :root {
-      --glass-tint-strong: light-dark(rgba(255, 255, 255, 0.92), rgba(28, 28, 30, 0.92));
-      --glass-pill-bg: light-dark(rgba(255, 255, 255, 0.92), rgba(28, 28, 30, 0.92));
-      --glass-sheet-bg: light-dark(rgba(255, 255, 255, 0.96), rgba(28, 28, 30, 0.96));
-    }
-  }
-
-  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
-    --glass-tint-strong: rgba(28, 28, 30, 0.92);
-    --glass-pill-bg: rgba(28, 28, 30, 0.92);
-    --glass-sheet-bg: rgba(28, 28, 30, 0.96);
-  }
-
-  :root:has(> head > meta[name="color-scheme"][content="light"]) {
-    --glass-tint-strong: rgba(255, 255, 255, 0.92);
-    --glass-pill-bg: rgba(255, 255, 255, 0.92);
-    --glass-sheet-bg: rgba(255, 255, 255, 0.96);
-  }
-
-  :root[data-theme="dark"],
-  [data-theme="dark"] {
-    --glass-tint-strong: rgba(28, 28, 30, 0.92);
-    --glass-pill-bg: rgba(28, 28, 30, 0.92);
-    --glass-sheet-bg: rgba(28, 28, 30, 0.96);
+    --glass-tint-strong: light-dark(rgba(255, 255, 255, 0.92), rgba(28, 28, 30, 0.92));
+    --glass-pill-bg: var(--glass-tint-strong);
+    --glass-sheet-bg: light-dark(rgba(255, 255, 255, 0.96), rgba(28, 28, 30, 0.96));
   }
 
   .stage-header,
@@ -400,14 +346,10 @@
     display: none;
   }
 
-  #mobile-back-btn,
-  #mobile-inspector-btn,
-  .share-pill-btn,
   .stage-bot-pill,
   .composer-pill,
   .mobile-search-pill,
   .scroll-bottom-btn,
-  .mobile-list-topbar .mobile-circle-btn:not(.mobile-update-btn),
   .composer-wrap > .live-activity-row,
   .composer-wrap > .live-activity-row .live-working-bubble {
     background: var(--glass-pill-bg);
@@ -420,6 +362,18 @@
   }
 }
 
+
+textarea:not(.sr-only) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-inline-size: 100%;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
+}
 
 /* Prevent iOS WKWebView automatic focus zoom on inputs/selects/textareas smaller than 16px */
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.sr-only),

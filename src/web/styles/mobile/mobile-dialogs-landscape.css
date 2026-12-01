@@ -106,9 +106,13 @@
 
 .app-confirm-btn {
   flex: 1;
+  min-width: 0;
   min-height: 44px;
   padding: 10px 14px;
-  font-size: 14.5px;
+  border-radius: var(--mobile-action-radius);
+  font-size: var(--mobile-body-size);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 #mobile-pair-code-input {
@@ -156,48 +160,51 @@
   display: none !important;
 }
 
-.modal-close-btn {
-  width: 38px;
-  height: 38px;
-  font-size: 16px !important;
-  background: var(--bg-card, rgba(128, 128, 138, 0.14));
-  border: 1px solid var(--border-hairline);
-  color: var(--text-primary);
-  transition: transform 0.14s ease, background 0.16s ease, opacity 0.14s ease;
-}
-
 .modal-back-btn {
-  width: 42px;
-  height: 42px;
-  padding: 0 !important;
-  border-radius: 50%;
-  background: var(--glass-surface-gradient), var(--glass-pill-bg);
-  -webkit-backdrop-filter: blur(26px) saturate(210%);
-  backdrop-filter: blur(26px) saturate(210%);
-  border: 0.5px solid var(--glass-pill-border);
-  box-shadow: var(--glass-shadow-pill);
-  color: var(--text-primary);
-  justify-content: center;
-  gap: 0;
   margin-bottom: 8px;
-  flex-shrink: 0;
-  transition: transform 0.14s ease, background 0.16s ease, opacity 0.14s ease;
 }
 
-.modal-back-btn > span {
-  display: none !important;
+.apps-modal-title,
+.skill-detail-heading .apps-modal-title,
+.settings-pane-title,
+.compact-dialog-title,
+.app-confirm-title {
+  font-size: var(--mobile-title-size);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
-.modal-back-btn .icon-svg {
-  width: 17px;
-  height: 17px;
-  display: block;
+.settings-row-title {
+  font-size: var(--mobile-body-size);
+  line-height: 1.4;
 }
 
-.modal-back-btn:active,
-.modal-close-btn:active {
-  transform: scale(0.96);
-  opacity: 0.86;
+.settings-row-sub,
+.skill-row-desc {
+  font-size: var(--mobile-caption-size);
+  line-height: 1.45;
+}
+
+.settings-row-title,
+.settings-row-sub,
+.onboarding-field > span {
+  overflow-wrap: anywhere;
+}
+
+.settings-pill-btn,
+.settings-blue-pill,
+.settings-danger-pill,
+.settings-red-btn,
+.vault-new-btn,
+.skill-pill-btn {
+  border-radius: var(--mobile-action-compact-radius);
+}
+
+.settings-blue-pill,
+.skill-pill-btn.is-primary {
+  background: var(--mobile-action-primary);
+  color: #fff;
 }
 
 .settings-modal {

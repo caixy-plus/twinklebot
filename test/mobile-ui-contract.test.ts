@@ -328,7 +328,7 @@ test("Desktop popover/inspector rows & mobile custom-skills/settings layouts pre
   assert.equal(/\.event-stream\s*\{[^}]*padding:[^;]*--mobile-composer-bottom/s.test(mobileCss), true);
 });
 
-test("Mobile stage-header & composer-wrap use enhanced liquid glass pills with mask-fade layers, unified transitions, iPhone safe-area matrix, and @supports fallback", () => {
+test("Mobile stage-header & composer-wrap preserve glass framing and share opaque icon controls", () => {
   const mobileCss = fs.readFileSync(path.join(PROJECT_ROOT, "public/mobile.css"), "utf8");
   const webSrc = readWebSourceTs();
 
@@ -341,8 +341,14 @@ test("Mobile stage-header & composer-wrap use enhanced liquid glass pills with m
   assert.ok(mobileCss.includes("--mobile-ease-spring:"));
   assert.ok(mobileCss.includes("--safe-left: env(safe-area-inset-left, 0px)"));
   assert.ok(mobileCss.includes("--safe-right: env(safe-area-inset-right, 0px)"));
-  assert.match(mobileCss, /@media\s*\(prefers-color-scheme:\s*dark\)[\s\S]*?--glass-pill-bg:\s*rgba\(34,\s*34,\s*40,\s*0\.56\)/);
-  assert.match(mobileCss, /\[data-theme="dark"\][\s\S]*?--glass-pill-bg:\s*rgba\(34,\s*34,\s*40,\s*0\.56\)/);
+  assert.match(
+    mobileCss,
+    /--glass-pill-bg:\s*light-dark\(rgba\(255, 255, 255, 0\.62\), rgba\(34, 34, 40, 0\.56\)\)/
+  );
+  const styleCss = fs.readFileSync(path.join(PROJECT_ROOT, "public/style.css"), "utf8");
+  for (const theme of ["light", "dark"]) {
+    assert.ok(styleCss.includes(`meta[name="color-scheme"][content="${theme}"]) {\n      color-scheme: ${theme};`));
+  }
 
   assert.equal(/\.stage-header\s*\{[^}]*background:\s*var\(--bg-bar-glass\)/s.test(mobileCss), false);
   assert.equal(/\.stage-header\s*\{[^}]*border-bottom:\s*1px/s.test(mobileCss), false);
@@ -362,7 +368,12 @@ test("Mobile stage-header & composer-wrap use enhanced liquid glass pills with m
 
   assert.match(
     mobileCss,
-    /#mobile-back-btn,\s*#mobile-inspector-btn,\s*\.share-pill-btn,\s*\.stage-bot-pill\s*\{[^}]*backdrop-filter:\s*blur\(28px\)\s+saturate\(210%\)[^}]*border:\s*0\.5px\s+solid\s+var\(--glass-pill-border\)/s
+    /\.stage-bot-pill\s*\{[^}]*backdrop-filter:\s*blur\(28px\)\s+saturate\(210%\)[^}]*border:\s*0\.5px\s+solid\s+var\(--glass-pill-border\)/s
+  );
+  assert.match(mobileCss, /--mobile-icon-control-size:\s*44px/);
+  assert.match(
+    mobileCss,
+    /\.mobile-circle-btn,\s*\.clear-session-btn,\s*\.modal-back-btn,\s*\.modal-close-btn\s*\{[^}]*width:\s*var\(--mobile-icon-control-size\)[^}]*height:\s*var\(--mobile-icon-control-size\)[^}]*background:\s*var\(--mobile-icon-control-bg\)/s
   );
   const pillMatch = mobileCss.match(/\.composer-pill\s*\{[^}]*\}/s);
   assert.ok(pillMatch, "mobile.css must style .composer-pill");
@@ -419,7 +430,7 @@ test("SE3 small-screen, keyboard viewport lock, and direct-attach composer contr
   assert.ok(mobileCss.includes(".mobile-sheet-panel > *:not(.mobile-inspector-scroll)"));
   assert.ok(mobileCss.includes(".mobile-sheet.is-fullscreen.is-open::before"));
   assert.ok(mobileCss.includes("#mobile-bot-editor-sheet .mobile-sheet-header"));
-  assert.ok(mobileCss.includes("grid-template-columns: minmax(42px, 1fr) minmax(0, auto) minmax(42px, 1fr)"));
+  assert.ok(mobileCss.includes("grid-template-columns: minmax(var(--mobile-icon-control-size), 1fr) minmax(0, auto) minmax(var(--mobile-icon-control-size), 1fr)"));
   assert.ok(mobileCss.includes(".msg-reply-anchor"));
   assert.ok(mobileCss.includes("font-size: 16px !important"));
   assert.ok(mobileCss.includes("height: 100% !important"));

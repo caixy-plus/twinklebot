@@ -1219,7 +1219,7 @@ export function SecondaryModals() {
               inputMode="url"
               autoCapitalize="none"
               className="inline-text-input"
-              placeholder="https://bot.example.com / twinklebot://relay?..."
+              placeholder={t("gate.cloudUrlPlaceholder")}
               value={cloudAccountModal.baseUrl}
               onChange={(e) => {
                 const rawVal = e.target.value;

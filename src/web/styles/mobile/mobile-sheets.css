@@ -193,17 +193,19 @@
   justify-content: center;
 }
 
-/* Keep Bot Editor & Inspector titles dead-center */
+#mobile-settings-sheet .mobile-sheet-header,
 #mobile-bot-editor-sheet .mobile-sheet-header,
 #mobile-inspector-sheet > .mobile-sheet-panel > .mobile-sheet-header {
   display: grid;
-  grid-template-columns: minmax(42px, 1fr) minmax(0, auto) minmax(42px, 1fr);
+  grid-template-columns: minmax(var(--mobile-icon-control-size), 1fr) minmax(0, auto) minmax(var(--mobile-icon-control-size), 1fr);
   align-items: center;
 }
+#mobile-settings-close-btn,
 #mobile-bot-editor-close-btn {
   grid-column: 1;
   justify-self: start;
 }
+#mobile-settings-sheet .mobile-sheet-title,
 #mobile-bot-editor-title,
 #mobile-inspector-title {
   grid-column: 2;
@@ -222,8 +224,9 @@
 }
 
 .mobile-sheet-title {
-  font-size: 17px;
-  font-weight: 650;
+  font-size: var(--mobile-title-size);
+  font-weight: 600;
+  line-height: 1.35;
   color: var(--text-primary);
   margin: 0;
 }
@@ -387,13 +390,17 @@
 }
 
 .mobile-card-row-title {
-  font-size: 15.5px;
-  font-weight: 500;
+  font-size: var(--mobile-label-size);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .mobile-card-row-sub {
-  font-size: 12.5px;
+  font-size: var(--mobile-caption-size);
   color: var(--text-secondary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
   margin-top: 2px;
 }
 
@@ -476,9 +483,9 @@
 .mobile-primary-cta {
   width: 100%;
   height: 48px;
-  border-radius: 999px;
+  border-radius: var(--mobile-action-radius);
   border: none;
-  background: var(--accent-blue, #1e86fc);
+  background: var(--mobile-action-primary);
   color: #fff;
   font-size: 16px;
   font-weight: 600;
@@ -529,11 +536,30 @@
 }
 
 .skills-header-row {
+  display: grid;
+  grid-template-columns: var(--mobile-icon-control-size) minmax(0, 1fr) var(--mobile-icon-control-size);
   padding-right: 0;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   margin-bottom: 12px;
+}
+
+.skills-header-row .apps-modal-title {
+  grid-column: 2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.skills-header-row .skills-added-pill {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.skills-header-row #connected-count-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .skills-added-pill {
@@ -664,14 +690,6 @@
 .bot-templates-pill {
   white-space: nowrap;
   flex-shrink: 0;
-}
-
-.mobile-card-row-title {
-  font-size: 15.5px;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .mobile-card-row > div:first-child {
