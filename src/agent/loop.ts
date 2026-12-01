@@ -106,6 +106,7 @@ import { OFFICE_SKILLS, getSkillMeta, resolveInstalledSkillIds } from "../shared
 import {
   fallbackThinkingSummary,
   summarizeThinkingProgress,
+  decideInterimProgressVisibility,
 } from "./thinking-summarizer.js";
 import { runPostTurnMemoryExtraction } from "./memory-extractor.js";
 import {
@@ -928,6 +929,8 @@ async function runTaskInner({
   let lastSummaryDomain = "";
   let lastModelSummaryStep = 0;
   let lastModelSummaryAt = 0;
+  let emittedVisibleProgressCount = 0;
+  let lastVisibleProgressAtMs = turnStartedAtMs;
   const classifySummaryDomain = (calls: any[] = []): string => {
     const first = String(calls?.[0]?.name || "");
     if (!first) return "init";
@@ -1563,6 +1566,8 @@ async function runTaskInner({
       }
       fullToolsUnlocked = true;
       frozenSystemInstruction = null;
+      emittedVisibleProgressCount = 0;
+      lastVisibleProgressAtMs = Date.now();
       persistSessionHistory(history);
       setStatus("running");
       emitTagged({
@@ -2759,19 +2764,69 @@ async function runTaskInner({
         }
       }
 
-      // Publish the latest progress before executing tools.
+      // Gate mid-turn progress bubbles so meaningful milestones surface while filler stays in thinking status.
+      let usedClassifierSummary = false;
       if (typeof turn?.text === "string" && turn.text.trim() && !ctrl.hasSteeredMessages()) {
+        const nowMs = Date.now();
+        const interimText = turn.text.trim();
+        const interimRouting = normalizeRoutingSettings(store?.readSettings?.()?.routing);
+        const interimDecision = await decideInterimProgressVisibility({
+          text: interimText,
+          userText: latestUserText,
+          calls: turn.calls,
+          stepNo,
+          emittedVisibleCount: emittedVisibleProgressCount,
+          elapsedSinceTurnStartMs: Math.max(0, nowMs - turnStartedAtMs),
+          elapsedSinceLastVisibleMs: Math.max(0, nowMs - lastVisibleProgressAtMs),
+          model,
+          config: { ...config, routing: interimRouting },
+          signal: ctrl.signal,
+        });
+        if (interimDecision.usage && interimDecision.usedModel) {
+          smart?.budget?.add?.(interimDecision.usedModel, interimDecision.usage);
+          emitTagged({
+            type: "usage",
+            model: interimDecision.usedModel,
+            ...(interimDecision.usedProviderId ? { providerId: interimDecision.usedProviderId } : {}),
+            routeTier: "summary",
+            routeLabel: "进度提炼",
+            input: interimDecision.usage.input ?? 0,
+            output: interimDecision.usage.output ?? 0,
+            ...(interimDecision.usage.cached !== undefined ? { cached: interimDecision.usage.cached } : {}),
+            ...(interimDecision.usage.thoughts ? { thoughts: interimDecision.usage.thoughts } : {}),
+          });
+        }
+        if (interimDecision.emitToUser) {
+          emittedVisibleProgressCount += 1;
+          lastVisibleProgressAtMs = Date.now();
+        }
         emitTagged({
           type: "assistant_text",
-          text: turn.text.trim(),
+          text: interimText,
           interim: true,
+          interimKind: interimDecision.interimKind,
         });
+        if (interimDecision.thinkingSummary) {
+          hasModelSummary = true;
+          lastModelSummaryStep = stepNo;
+          lastModelSummaryAt = Date.now();
+          lastSummaryDomain = classifySummaryDomain(turn.calls);
+          usedClassifierSummary = true;
+          emitTagged({
+            type: "thinking_summary",
+            text: interimDecision.thinkingSummary,
+            ...(interimDecision.usedModel ? { model: interimDecision.usedModel } : {}),
+            source: "model",
+          });
+        }
       }
 
-      scheduleThinkingSummary({
-        calls: turn.calls,
-        stepNo,
-      });
+      if (!usedClassifierSummary) {
+        scheduleThinkingSummary({
+          calls: turn.calls,
+          stepNo,
+        });
+      }
 
       // Keep all function_result steps for this turn's parallel tool calls contiguous
       // before appending any "Current screen:" user_input steps so Chat Completions

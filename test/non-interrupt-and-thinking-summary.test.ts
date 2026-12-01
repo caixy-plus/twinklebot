@@ -15,6 +15,11 @@ import {
   fallbackThinkingSummary,
   sanitizeThinkingSummary,
   summarizeThinkingProgress,
+  evaluateInterimProgressFastGate,
+  decideInterimProgressVisibility,
+  INTERIM_PROGRESS_COOLDOWN_MS,
+  INTERIM_PROGRESS_SILENCE_FALLBACK_MS,
+  INTERIM_PROGRESS_MAX_BUBBLES_PER_TURN,
 } from "../src/agent/thinking-summarizer.js";
 
 function createTempEnv() {
@@ -837,6 +842,223 @@ test("Phase 5 P1-1: thinking-summarizer throttles consecutive same-domain steps 
     assert.equal(summaryCalls.length, 2);
     assert.equal(summaryCalls[0].thinkingLevel, "none");
     assert.ok(emitted.some((e) => e.type === "thinking_summary" && e.source === "fallback"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("evaluateInterimProgressFastGate enforces first-ack, noise fold, cooldown, max cap, and silence fallback", () => {
+  // 1. Step 1 meaningful opening line -> immediate emit
+  assert.deepEqual(
+    evaluateInterimProgressFastGate({
+      text: "我先检查一下本地配置和日志路径。",
+      stepNo: 1,
+      emittedVisibleCount: 0,
+      elapsedSinceTurnStartMs: 200,
+      elapsedSinceLastVisibleMs: 200,
+    }),
+    { decision: "emit", reason: "first_ack" }
+  );
+
+  // 2. Pure salutations, fillers, too-short phrases, and raw tool leaks -> fold
+  for (const noisy of [
+    "蔡大哥",
+    "好的，我先查一下",
+    "正在查阅官方文档",
+    "正在调用 run_shell 查看日志",
+  ]) {
+    const res = evaluateInterimProgressFastGate({
+      text: noisy,
+      stepNo: 1,
+      emittedVisibleCount: 0,
+      elapsedSinceTurnStartMs: 1000,
+      elapsedSinceLastVisibleMs: 1000,
+    });
+    assert.equal(res.decision, "fold", `Expected fold for: ${noisy}`);
+  }
+
+  // 3. Cooldown (< 15s since last visible bubble) -> fold
+  assert.deepEqual(
+    evaluateInterimProgressFastGate({
+      text: "已经定位到配置文件里的异常字段，接下来核对测试。",
+      stepNo: 2,
+      emittedVisibleCount: 1,
+      elapsedSinceTurnStartMs: 10_000,
+      elapsedSinceLastVisibleMs: INTERIM_PROGRESS_COOLDOWN_MS - 1,
+    }),
+    { decision: "fold", reason: "cooldown" }
+  );
+
+  // 4. Max bubbles per turn -> fold
+  assert.deepEqual(
+    evaluateInterimProgressFastGate({
+      text: "又发现了一个新的构建警告，我继续排查一下。",
+      stepNo: 6,
+      emittedVisibleCount: INTERIM_PROGRESS_MAX_BUBBLES_PER_TURN,
+      elapsedSinceTurnStartMs: 120_000,
+      elapsedSinceLastVisibleMs: INTERIM_PROGRESS_SILENCE_FALLBACK_MS + 5_000,
+    }),
+    { decision: "fold", reason: "max_bubbles_reached" }
+  );
+
+  // 5. Long silence (>= 30s) -> emit via silence_fallback
+  assert.deepEqual(
+    evaluateInterimProgressFastGate({
+      text: "我已经拉取并核对了完整编译日志，正在整理修复步骤。",
+      stepNo: 4,
+      emittedVisibleCount: 1,
+      elapsedSinceTurnStartMs: 40_000,
+      elapsedSinceLastVisibleMs: INTERIM_PROGRESS_SILENCE_FALLBACK_MS,
+    }),
+    { decision: "emit", reason: "silence_fallback" }
+  );
+
+  // 6. Mid-window (15s-30s) with substantive text -> classify
+  assert.deepEqual(
+    evaluateInterimProgressFastGate({
+      text: "已经找到根因是缓存前缀顺序变化，接下来准备修改源码。",
+      stepNo: 3,
+      emittedVisibleCount: 1,
+      elapsedSinceTurnStartMs: 20_000,
+      elapsedSinceLastVisibleMs: INTERIM_PROGRESS_COOLDOWN_MS + 1_000,
+    }),
+    { decision: "classify", reason: "ambiguous_milestone" }
+  );
+});
+
+test("decideInterimProgressVisibility classifies ambiguous milestones via fast model with safe fallback", async () => {
+  const emitRes = await decideInterimProgressVisibility({
+    text: "已经定位到根因是缓存键没有对齐，接下来修改配置并补单测。",
+    userText: "排查缓存命中率低的原因",
+    calls: [{ name: "read_file" }],
+    stepNo: 3,
+    emittedVisibleCount: 1,
+    elapsedSinceTurnStartMs: 22_000,
+    elapsedSinceLastVisibleMs: 18_000,
+    model: {
+      async summarizeTurn() {
+        return {
+          text: '{"action":"emit","summary":"正在修复缓存键对齐"}',
+          usedModel: "gemini-4-hydrogen",
+          usage: { input: 35, output: 12 },
+        };
+      },
+    } as any,
+  });
+  assert.equal(emitRes.emitToUser, true);
+  assert.equal(emitRes.interimKind, "progress_update");
+  assert.equal(emitRes.thinkingSummary, "正在修复缓存键对齐");
+  assert.equal(emitRes.source, "model");
+
+  const foldRes = await decideInterimProgressVisibility({
+    text: "我再顺便打开另一个配置文件确认一下参数是不是一样。",
+    userText: "排查缓存命中率低的原因",
+    calls: [{ name: "read_file" }],
+    stepNo: 3,
+    emittedVisibleCount: 1,
+    elapsedSinceTurnStartMs: 22_000,
+    elapsedSinceLastVisibleMs: 18_000,
+    model: {
+      async summarizeTurn() {
+        return {
+          text: '```json\n{"action":"fold","summary":"正在继续核对配置文件"}\n```',
+          usedModel: "gemini-4-hydrogen",
+          usage: { input: 35, output: 12 },
+        };
+      },
+    } as any,
+  });
+  assert.equal(foldRes.emitToUser, false);
+  assert.equal(foldRes.interimKind, "thinking_only");
+  assert.equal(foldRes.thinkingSummary, "正在继续核对配置文件");
+
+  // Error/timeout falls back safely to thinking_only
+  const errRes = await decideInterimProgressVisibility({
+    text: "我再顺便打开另一个配置文件确认一下参数是不是一样。",
+    stepNo: 3,
+    emittedVisibleCount: 1,
+    elapsedSinceTurnStartMs: 22_000,
+    elapsedSinceLastVisibleMs: 18_000,
+    model: {
+      async summarizeTurn() {
+        throw new Error("network timeout");
+      },
+    } as any,
+  });
+  assert.equal(errRes.emitToUser, false);
+  assert.equal(errRes.interimKind, "thinking_only");
+  assert.equal(errRes.source, "fallback");
+});
+
+test("runTask emits step-1 opening progress_update directly and folds step-2 within cooldown as thinking_only", async () => {
+  const { store, cleanup } = createTempEnv();
+  try {
+    const s = store.createSession({ title: "Interim Gate Loop" });
+    const events: any[] = [];
+    let turnIdx = 0;
+    const model = {
+      async nextTurn() {
+        turnIdx += 1;
+        if (turnIdx === 1) {
+          return {
+            thoughts: [],
+            text: "我先核查一下服务端配置和最近的运行日志。",
+            calls: [{ id: "c1", name: "run_shell", args: { command: "ls" } }],
+            outputSteps: [{ id: "c1", type: "function_call", name: "run_shell", args: { command: "ls" } }],
+            usage: { input: 20, output: 10 },
+          };
+        }
+        if (turnIdx === 2) {
+          return {
+            thoughts: [],
+            text: "刚才确认目录结构没问题，我接着再核对一下环境变量配置。",
+            calls: [{ id: "c2", name: "read_file", args: { path: "README.md" } }],
+            outputSteps: [{ id: "c2", type: "function_call", name: "read_file", args: { path: "README.md" } }],
+            usage: { input: 30, output: 12 },
+          };
+        }
+        return {
+          thoughts: [],
+          text: "全部排查完成，配置一切正常。",
+          calls: [],
+          outputSteps: [{ type: "model_output", text: "全部排查完成，配置一切正常。" }],
+          usage: { input: 40, output: 15 },
+        };
+      },
+      async summarizeTurn() {
+        return {
+          text: "正在核查运行环境配置",
+          usedModel: "gemini-4-hydrogen",
+          usage: { input: 15, output: 5 },
+        };
+      },
+    };
+    const executor = {
+      async call() {
+        return { exit_code: 0, stdout: "ok", stderr: "" };
+      },
+    };
+
+    const res = await runTask({
+      sessionId: s.id,
+      userText: "帮我检查一下当前服务配置",
+      deps: {
+        model: model as any,
+        executor: executor as any,
+        store,
+        config: {
+          fastModel: "gemini-4-hydrogen",
+          thinkingSummaryModel: "gemini-4-hydrogen",
+          settleMs: 0,
+        },
+        emit: (e: any) => events.push(e),
+      },
+    });
+    assert.equal(res.status, "done");
+    const interimEvents = events.filter((e) => e.type === "assistant_text" && e.interim === true);
+    assert.equal(interimEvents.length, 2);
+    assert.equal(interimEvents[0].interimKind, "progress_update");
+    assert.equal(interimEvents[1].interimKind, "thinking_only");
   } finally {
     cleanup();
   }

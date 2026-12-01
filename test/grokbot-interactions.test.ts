@@ -103,6 +103,7 @@ test("loop emits interim assistant_text bubble before tool execution when model 
     assert.ok(interimIdx < actionIdx, "interim bubble must precede tool action");
     assert.ok(actionIdx < finalIdx, "tool action must precede final answer");
     assert.equal(events[interimIdx].text, "我马上查一下我这台电脑现在的出口 IP 在哪。");
+    assert.equal(events[interimIdx].interimKind, "progress_update");
   } finally {
     cleanup();
   }

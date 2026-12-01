@@ -216,6 +216,48 @@ test("tool progress updates the working status without adding chat bubbles in li
 
     apply({ type: "assistant_text", seq: 6, text: "插话前已给出的回答", interim: true, interimKind: "partial_answer" });
     assert.equal(state.streamItems.at(-1).text, "插话前已给出的回答");
+
+    // thinking_only folds into liveThinkingSummary without adding a chat bubble;
+    // progress_update renders a visible interim bubble while keeping liveThinkingSummary active.
+    let midState = { ...ssr.createInitialState(), sessionStatus: "running" };
+    const applyMid = (event: Record<string, unknown>) => {
+      midState = ssr.reduceSessionEvent(midState, event, { replay }).next;
+    };
+    applyMid({ type: "user", seq: 1, text: "排查服务问题" });
+    applyMid({ type: "thinking_summary", text: "正在核查运行环境" });
+    applyMid({
+      type: "assistant_text",
+      seq: 2,
+      text: "我先查看服务配置和日志目录。",
+      interim: true,
+      interimKind: "progress_update",
+    });
+    assert.equal(midState.liveThinkingSummary, "正在核查运行环境");
+    const midBubbles = midState.streamItems.filter((item: any) => item.kind === "message" && !item.isUser);
+    assert.equal(midBubbles.length, 1);
+    assert.equal(midBubbles[0].text, "我先查看服务配置和日志目录。");
+    assert.equal(midBubbles[0].interim, true);
+
+    applyMid({
+      type: "assistant_text",
+      seq: 3,
+      text: "正在核对环境变量配置",
+      interim: true,
+      interimKind: "thinking_only",
+    });
+    assert.equal(midState.liveThinkingSummary, "正在核对环境变量配置");
+    assert.equal(
+      midState.streamItems.filter((item: any) => item.kind === "message" && !item.isUser).length,
+      1
+    );
+
+    applyMid({ type: "answer", seq: 4, text: "已修复完成。" });
+    assert.equal(midState.liveThinkingSummary, "");
+    const finalBubbles = midState.streamItems.filter((item: any) => item.kind === "message" && !item.isUser);
+    assert.deepEqual(
+      finalBubbles.map((item: any) => item.text),
+      ["我先查看服务配置和日志目录。", "已修复完成。"]
+    );
   }
 });
 

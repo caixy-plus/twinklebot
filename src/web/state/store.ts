@@ -1505,13 +1505,17 @@ export function reduceSessionEvent(
     case "assistant_text":
     case "done": {
       const text = evt.text || "";
-      if (evt.type === "assistant_text" && evt.interim && evt.interimKind !== "partial_answer") {
+      const isVisibleInterim =
+        evt.interimKind === "partial_answer" || evt.interimKind === "progress_update";
+      if (evt.type === "assistant_text" && evt.interim && !isVisibleInterim) {
         if (text && isSessionCurrentlyBusy(sessionStatus)) {
           liveThinkingSummary = sanitizeLiveThinkingSummary(text, liveThinkingSummary, locale);
         }
         break;
       }
-      liveThinkingSummary = "";
+      if (!evt.interim || evt.interimKind === "partial_answer") {
+        liveThinkingSummary = "";
+      }
       if (evt.type === "done" && !replay) {
         sessionStatus = "done";
         effects.shouldRefreshUsage = true;
