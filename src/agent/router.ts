@@ -200,6 +200,17 @@ export function resolveUtilityModels(
   };
 }
 
+export function resolveProgressSummaryModel(config: Record<string, any> = {}): string {
+  const fastModel =
+    formatTierBinding(config.routing?.tiers?.fast) ||
+    config.fastModel ||
+    config.thinkingSummaryModel ||
+    (Array.isArray(config.models)
+      ? config.models.find((model: string) => /hydrogen|flash/i.test(model))
+      : "gemini-4-hydrogen");
+  return fastModel && isModelAvailable(fastModel) ? fastModel : "";
+}
+
 function formatModelRouteLabel(modelName = "", fallback = "轻量全能"): string {
   const raw = String(modelName || "").trim();
   const sep = raw.indexOf("::");

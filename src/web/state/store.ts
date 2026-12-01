@@ -161,6 +161,7 @@ export type TraceItem =
   | {
       kind: "thought";
       id: string;
+      at: number;
       botName?: string;
       routeLabel?: string;
       text: string;
@@ -179,6 +180,21 @@ export type TraceItem =
       screenUrl?: string | null;
       isMcpScreen?: boolean;
     };
+
+const RECENT_TRACE_LIMIT = 100;
+
+function traceTimestamp(value: unknown): number {
+  const at = typeof value === "number" ? value : Date.parse(String(value || ""));
+  return Number.isFinite(at) ? at : Date.now();
+}
+
+function insertRecentTrace(items: TraceItem[], item: TraceItem): TraceItem[] {
+  const index = items.findIndex(existing => existing.at <= item.at);
+  if (index === -1) {
+    return items.length < RECENT_TRACE_LIMIT ? [...items, item] : items;
+  }
+  return [...items.slice(0, index), item, ...items.slice(index, RECENT_TRACE_LIMIT - 1)];
+}
 
 export interface ConfirmDialogState {
   open: boolean;
@@ -1111,6 +1127,7 @@ export function reduceSessionEvent(
   switch (evt.type) {
     case "user":
     case "user_message": {
+      liveThinkingSummary = "";
       maybePushTimeDivider(evt.at);
       streamItems = [
         ...streamItems,
@@ -1202,16 +1219,14 @@ export function reduceSessionEvent(
         lastRouteLabel = formatClientRouteLabel(evt.routeLabel, evt.usedModel, locale);
       }
       if (!evt.text) break;
-      traceItems = [
-        ...traceItems,
-        {
-          kind: "thought",
-          id: nextStreamItemId("tr-thought"),
-          botName: evt.botName,
-          routeLabel: evt.routeLabel ? formatClientRouteLabel(evt.routeLabel, evt.usedModel, locale) : "",
-          text: evt.text,
-        },
-      ];
+      traceItems = insertRecentTrace(traceItems, {
+        kind: "thought",
+        id: nextStreamItemId("tr-thought"),
+        at: traceTimestamp(evt.at),
+        botName: evt.botName,
+        routeLabel: evt.routeLabel ? formatClientRouteLabel(evt.routeLabel, evt.usedModel, locale) : "",
+        text: evt.text,
+      });
       break;
     }
 
@@ -1220,20 +1235,17 @@ export function reduceSessionEvent(
       stepCount += 1;
       const argSummary =
         summarizeArgs(evt.args) || (isEn ? `Step #${stepCount}` : `步骤 #${stepCount}`);
-      traceItems = [
-        ...traceItems,
-        {
-          kind: "tool",
-          id: nextStreamItemId("tr-tool"),
-          callId: evt.callId,
-          name: evt.name || "action",
-          argSummary,
-          argsJson: JSON.stringify(evt.args || {}, null, 2),
-          at: evt.at ? Date.parse(evt.at) : Date.now(),
-          status: "pending",
-          summaryText: argSummary,
-        },
-      ];
+      traceItems = insertRecentTrace(traceItems, {
+        kind: "tool",
+        id: nextStreamItemId("tr-tool"),
+        callId: evt.callId,
+        name: evt.name || "action",
+        argSummary,
+        argsJson: JSON.stringify(evt.args || {}, null, 2),
+        at: traceTimestamp(evt.at),
+        status: "pending",
+        summaryText: argSummary,
+      });
       break;
     }
 
@@ -1274,7 +1286,7 @@ export function reduceSessionEvent(
                   ? "Done"
                   : "完成"
                 : "";
-        const endTs = evt.at ? Date.parse(evt.at) : Date.now();
+        const endTs = traceTimestamp(evt.at);
         const elapsedMs = Math.max(0, endTs - (existing.at || endTs));
         const durTag =
           elapsedMs >= 100 && elapsedMs < 300000 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : "";
@@ -1291,23 +1303,20 @@ export function reduceSessionEvent(
         };
       } else {
         const doneSummary = isEn ? "Done" : "执行完成";
-        traceItems = [
-          ...traceItems,
-          {
-            kind: "tool",
-            id: nextStreamItemId("tr-res"),
-            callId: evt.callId,
-            name: evt.name || "result",
-            argSummary: summarizeArgs(resultCopy) || doneSummary,
-            argsJson: "",
-            at: evt.at ? Date.parse(evt.at) : Date.now(),
-            status: "ok",
-            summaryText: summarizeArgs(resultCopy) || doneSummary,
-            resultJson: Object.keys(resultCopy).length > 0 ? JSON.stringify(resultCopy, null, 2) : undefined,
-            screenUrl,
-            isMcpScreen,
-          },
-        ];
+        traceItems = insertRecentTrace(traceItems, {
+          kind: "tool",
+          id: nextStreamItemId("tr-res"),
+          callId: evt.callId,
+          name: evt.name || "result",
+          argSummary: summarizeArgs(resultCopy) || doneSummary,
+          argsJson: "",
+          at: traceTimestamp(evt.at),
+          status: "ok",
+          summaryText: summarizeArgs(resultCopy) || doneSummary,
+          resultJson: Object.keys(resultCopy).length > 0 ? JSON.stringify(resultCopy, null, 2) : undefined,
+          screenUrl,
+          isMcpScreen,
+        });
       }
       break;
     }
@@ -1496,9 +1505,15 @@ export function reduceSessionEvent(
     case "assistant_text":
     case "done": {
       const text = evt.text || "";
+      if (evt.type === "assistant_text" && evt.interim && evt.interimKind !== "partial_answer") {
+        if (text && isSessionCurrentlyBusy(sessionStatus)) {
+          liveThinkingSummary = sanitizeLiveThinkingSummary(text, undefined, locale);
+        }
+        break;
+      }
+      liveThinkingSummary = "";
       if (evt.type === "done" && !replay) {
         sessionStatus = "done";
-        liveThinkingSummary = "";
         effects.shouldRefreshUsage = true;
       }
       if (text) {
@@ -1622,14 +1637,12 @@ export function reduceSessionEvent(
     }
 
     case "status": {
-      if (!replay && evt.status) {
+      if (evt.status) {
+        const ended = ["done", "completed", "stopped", "error", "idle", "max_steps", "interrupted"].includes(evt.status);
+        if (ended) liveThinkingSummary = "";
+        if (replay) break;
         sessionStatus = evt.status;
-        if (
-          ["done", "completed", "stopped", "error", "idle", "max_steps", "interrupted"].includes(
-            evt.status
-          )
-        ) {
-          liveThinkingSummary = "";
+        if (ended) {
           streamItems = finalizeOrphanedInteractiveItems(
             streamItems,
             evt.status === "stopped"
@@ -1677,9 +1690,9 @@ export function reduceSessionEvent(
     }
 
     case "error": {
+      liveThinkingSummary = "";
       if (!replay) {
         sessionStatus = "error";
-        liveThinkingSummary = "";
       }
       const errSeq =
         typeof evt.seq === "number" && Number.isFinite(evt.seq) ? evt.seq : undefined;

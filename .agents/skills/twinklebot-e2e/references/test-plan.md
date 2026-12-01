@@ -38,7 +38,7 @@
 | **P0** | `P0-ONB-02` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Onboarding / Providers | 引导页 4 类供应商预设切换、去重联动 3 档、测速(败/胜)与提交脱敏落盘 |
 | **P0** | `P0-GEM-01` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Gemini Driver | 原生 Gemini Interactions API 驱动链路：thought_tokens 计费与 invalid thought signature 自动剥离重试 |
 | **P0** | `P0-CHAT-01` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Chat / Composer | 单聊收发(Enter 发送 / Shift+Enter 换行)、自动改名、流式多气泡与状态徽章流转 |
-| **P0** | `P0-CHAT-02` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Thinking Summarizer | 运行中呼吸工作条浓缩思考摘要(<=9字)及脏工具路径泄漏拦截 |
+| **P0** | `P0-CHAT-02` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Thinking Summarizer | 运行中单行思考摘要及工具名与路径拦截 |
 | **P0** | `P0-CHAT-03` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Agent Loop / Live Steering | 运行中 Live Steering 非打断插话：并行多 tool_call 中途插话自动补齐配对并续答 |
 | **P0** | `P0-CHAT-04` | `F1×D1` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Stop Detector / Control | 显式停止按钮 + 自然语言停止词('停下'/'stop')中止 vs 正常指令('stop nginx')区分 |
 | **P0** | `P0-RELOAD-01` | `F1×D1` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Session Persistence / Reload Recovery | F5 整页刷新后挂起审批态(awaiting_approval)无损恢复与错误提示跨端持久化同步关闭 |

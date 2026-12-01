@@ -1142,3 +1142,257 @@ test("fetchProviderModels discovers & sorts DeepSeek, OpenAI, Compat, and Gemini
   assert.equal(errRes.upstreamStatus, 401);
   assert.match(String(errRes.error), /Authentication Fails/);
 });
+
+test("official OpenAI routes use stable per-session cache keys and compatible gateways omit them", async () => {
+  const { createModel } = await import("../src/agent/model.js");
+  const requests: any[] = [];
+  const model = createModel({
+    providers: ["official", "gateway"].map(id => ({
+      id, type: "openai", name: id, enabled: true, apiKey: ["t", "est"].join(""),
+      baseUrl: id === "official" ? "https://api.openai.com/v1" : "https://example.test/v1",
+      models: ["gpt-5"], imageModels: [], billingCurrency: "USD",
+    })),
+    fetchImpl: async (_url, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json({ choices: [{ message: { content: "ok" } }] });
+    },
+  });
+  for (const [route, sessionId] of [["official", "mail"], ["official", "mail"], ["official", "calendar"], ["gateway", "mail"]]) {
+    await model.nextTurn({ model: route + "::gpt-5", sessionId, input: [userStep("resume")] });
+  }
+  assert.equal(typeof requests[0].prompt_cache_key, "string");
+  assert.equal(requests[0].prompt_cache_key, requests[1].prompt_cache_key);
+  assert.notEqual(requests[0].prompt_cache_key, requests[2].prompt_cache_key);
+  assert.equal(requests[3].prompt_cache_key, undefined);
+});
+
+test("cache metrics distinguish reported zero from unknown in each protocol", async () => {
+  const { extractGeminiUsage } = await import("../src/agent/providers/gemini-driver.js");
+  const { responsesObjectToTurn } = await import("../src/agent/providers/openai-responses-driver.js");
+  const { estimateModelCost } = await import("../src/agent/pricing.js");
+  for (const value of [0, 600, undefined]) {
+    const usages = [
+      extractGeminiUsage({ usage: { total_input_tokens: 1000, total_cached_tokens: value } }),
+      openAiResponseToTurn({ usage: { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: value } } }).usage!,
+      responsesObjectToTurn({ usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: value } } }).usage!,
+    ];
+    for (const usage of usages) {
+      assert.equal(usage.input, 1000);
+      assert.equal(usage.cached, value);
+      const cost = estimateModelCost("gpt-5", usage);
+      assert.equal(cost.cachedTokens, value ?? 0);
+      assert.equal(cost.inputCostNative, Number((((1000 - (value ?? 0)) * cost.rates.inputPer1M + (value ?? 0) * cost.rates.cachedInputPer1M) / 1e6).toFixed(6)));
+    }
+  }
+});
+
+test("Gemini Chat Completions replays streamed parallel call signatures only to the originating route and model", async () => {
+  const requests: any[] = [];
+  const driver = createOpenAiCompatDriver({
+    providerType: "openai-compatible", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    fetchImpl: async (_url, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      if (requests.length > 1) return Response.json({ choices: [{ message: { content: "ok" } }] });
+      const delta = [0, 1].map(index => ({ index, id: "c" + index, function: { name: "read", arguments: "{}" }, extra_content: { google: { thought_signature: "sig" + index } } }));
+      return new Response("data: " + JSON.stringify({ choices: [{ delta: { tool_calls: delta } }] }) + "\n\n", { headers: { "Content-Type": "text/event-stream" } });
+    },
+  });
+  const first = await driver.nextTurn({ model: "gemini-route-a", input: [userStep("read")] });
+  const input = [userStep("read"), ...first.outputSteps!, ...[0,1].map(i => ({ type: "function_result", name: "read", call_id: "c" + i, result: "ok" }))];
+  for (const model of ["gemini-route-b", "gemini-route-a"]) await driver.nextTurn({ model, input });
+  const calls = (request: any) => request.messages.find((m: any) => m.tool_calls).tool_calls;
+  assert.deepEqual(calls(requests[1]).map((c: any) => c.extra_content), [undefined, undefined]);
+  assert.deepEqual(calls(requests[2]).map((c: any) => [c.id, c.extra_content?.google.thought_signature]), [["c0","sig0"], ["c1","sig1"]]);
+});
+
+test("optional cache-key downgrade is bounded to a rejected HTTP request on both OpenAI protocols", async () => {
+  const { createOpenAiResponsesDriver } = await import("../src/agent/providers/openai-responses-driver.js");
+  for (const factory of [createOpenAiCompatDriver, createOpenAiResponsesDriver]) {
+    for (const scenario of ["unsupported", "unauthorized", "aborted", "accepted-stream"]) {
+      const bodies: any[] = [];
+      const controller = new AbortController();
+      const driver = factory({
+        fetchImpl: async (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)));
+          if (bodies.length > 1) return Response.json({});
+          if (scenario === "accepted-stream") {
+            const content = { type: "response.output_text.delta", delta: "draft", choices: [{ delta: { content: "draft" } }] };
+            const failure = { type: "error", error: { code: 400, message: "unsupported prompt_cache_key" } };
+            return new Response('data: ' + JSON.stringify(content) + '\n\ndata: ' + JSON.stringify(failure) + '\n\n', {
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          }
+          if (scenario === "aborted") controller.abort();
+          return Response.json({ error: { message: "Unsupported parameter: prompt_cache_key" } }, {
+            status: scenario === "unauthorized" ? 401 : 400,
+          });
+        },
+      });
+      const request = driver.nextTurn({ model: "gpt-5", sessionId: "reminders", input: [userStep("draft")], signal: controller.signal });
+      if (scenario === "unsupported") {
+        await request;
+        assert.equal(typeof bodies[0].prompt_cache_key, "string");
+        const { prompt_cache_key, ...original } = bodies[0];
+        assert.deepEqual(bodies.slice(1), [original]);
+      } else {
+        await assert.rejects(request);
+        assert.equal(bodies.length, 1, scenario);
+      }
+    }
+  }
+});
+
+test("Gemini native signature and call result survive a round trip through a different protocol", () => {
+  const original = [
+    userStep("Check my calendar and draft a reply."),
+    { type: "thought", signature: "calendar-signature" },
+    { type: "function_call", id: "calendar-call", name: "check_calendar", arguments: {} },
+    { type: "function_result", call_id: "calendar-call", name: "check_calendar", result: "free" },
+  ];
+  const stored = structuredClone(original);
+  const first = sanitizeInputForGemini(original);
+  canonicalToOpenAiMessages(undefined, original);
+  const restored = sanitizeInputForGemini(original);
+  assert.deepEqual(restored, first);
+  assert.deepEqual(restored.slice(1), stored.slice(1));
+  assert.deepEqual(original, stored);
+});
+
+test("each optional context capability is selected independently for the actual endpoint and protocol", async () => {
+  const { resolveContextPolicy } = await import("../src/agent/providers/context-policy.js");
+  const official = {
+    providerType: "openai", protocol: "responses" as const,
+    baseUrl: "https://api.openai.com/v1", model: "gpt-5",
+  };
+  const defaults = {
+    summaryMode: "transcript", promptCacheKey: "omit", geminiToolSignatures: false,
+  };
+  assert.deepEqual(resolveContextPolicy(official), { ...defaults, promptCacheKey: "session" });
+  for (const route of [
+    { ...official, baseUrl: "https://api.openai.com.example.test/v1" },
+    { ...official, baseUrl: "https://api.openai.com/v1/custom" },
+    { ...official, protocol: "interactions" as const },
+    { ...official, providerType: "openai-compatible" },
+    { ...official, providerType: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash" },
+  ]) assert.deepEqual(resolveContextPolicy(route), defaults);
+  const gateway = {
+    providerType: "openai-compatible", protocol: "chat-completions" as const,
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-4",
+  };
+  assert.deepEqual(resolveContextPolicy(gateway), { ...defaults, geminiToolSignatures: true });
+  assert.deepEqual(resolveContextPolicy({ ...gateway, model: "custom" }), defaults);
+});
+
+test("Gemini retry totals disclose cache reads only when both attempts measured them", async () => {
+  for (const [first, second, expected] of [
+    [400, undefined, undefined], [undefined, 400, undefined], [0, 0, 0], [400, 200, 600],
+  ]) {
+    let attempts = 0;
+    const driver = createGeminiDriver({
+      client: { interactions: { create: async () => {
+        const retry = attempts++ > 0;
+        return {
+          status: retry ? "completed" : "failed",
+          errors: retry ? [] : [{ code: "malformed_tool_call", message: "Invalid JSON" }],
+          steps: retry ? [{ type: "model_output", text: "ok" }] : [],
+          usage: { total_input_tokens: 1000, total_cached_tokens: retry ? second : first },
+        };
+      } } },
+    });
+    const turn = await driver.nextTurn({ model: "gemini-flash", input: [userStep("resume")] });
+    assert.equal(attempts, 2);
+    assert.equal(turn.usage?.input, 2000);
+    assert.equal(turn.usage?.cached, expected);
+  }
+});
+
+test("Responses keeps a stream without Content-Type alive while events arrive", async () => {
+  const { createOpenAiResponsesDriver } = await import("../src/agent/providers/openai-responses-driver.js");
+  const encoder = new TextEncoder();
+  const driver = createOpenAiResponsesDriver({
+    fetchImpl: async (_url, init) => new Response(new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const signal = init?.signal;
+        controller.enqueue(encoder.encode("da"));
+        for (const chunk of [
+          'ta: {"type":"response.output_text.delta","delta":"draft"}\n\n',
+          ": heartbeat\n\n",
+          ': heartbeat\n\n',
+          'data: {"type":"response.completed","response":{"model":"gpt-5","output":[{"type":"message","content":[{"type":"output_text","text":"draft"}]}],"usage":{"input_tokens":1500,"input_tokens_details":{"cached_tokens":1024}}}}\n\n',
+        ]) {
+          await new Promise(resolve => setTimeout(resolve, 45));
+          if (signal?.aborted) {
+            controller.error(signal.reason);
+            return;
+          }
+          controller.enqueue(encoder.encode(chunk));
+        }
+        controller.close();
+      },
+    })),
+  });
+  const result = await driver.nextTurn({ model: "gpt-5", input: [userStep("draft")], timeoutMs: 150 });
+  assert.equal(result.text, "draft");
+  assert.equal(result.usage?.cached, 1024);
+});
+
+test("official GPT-6 Responses sends distinct supported efforts for the same model", async () => {
+  const { createOpenAiResponsesDriver } = await import("../src/agent/providers/openai-responses-driver.js");
+  const payloads: any[] = [];
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    payloads.push(JSON.parse(String(init?.body)));
+    return Response.json({ output: [] });
+  };
+  const input = [userStep("Compare the same prompt.")];
+  const official = createOpenAiResponsesDriver({ fetchImpl });
+  for (const thinkingLevel of ["low", "high", "xhigh"]) {
+    await official.nextTurn({ model: "gpt-6.2-sol", thinkingLevel, input, sessionId: "compare" });
+  }
+  await official.nextTurn({ model: "gpt-6-luna", thinkingLevel: "off", input });
+  await official.nextTurn({ model: "gpt-6.2-sol", thinkingLevel: "off", input });
+  const proxy = createOpenAiResponsesDriver({ fetchImpl, baseUrl: "https://gateway.example/v1" });
+  await proxy.nextTurn({ model: "gpt-6.2-sol", thinkingLevel: "xhigh", input });
+  assert.deepEqual(payloads.map(body => body.reasoning?.effort), ["low", "high", "xhigh", "none", "low", undefined]);
+  assert.deepEqual(payloads[0].input, payloads[2].input);
+  assert.equal(payloads[0].prompt_cache_key, payloads[2].prompt_cache_key);
+});
+
+test("official DeepSeek captures low, high and max while keeping the tool history prefix stable", async () => {
+  const payloads: any[] = [];
+  const driver = createOpenAiCompatDriver({
+    providerType: "deepseek", baseUrl: "https://api.deepseek.com/v1",
+    fetchImpl: async (_url, init) => {
+      payloads.push(JSON.parse(String(init?.body)));
+      return Response.json({ choices: [{ message: { content: "OK" } }] });
+    },
+  });
+  const input = [userStep("Compare"), { type: "model_output", content: [{ type: "text", text: "Checking." }] }, userStep("Continue")];
+  const tools = [{ name: "check", description: "Check", parameters: { type: "object" } }];
+  for (const thinkingLevel of ["low", "medium", "high", "xhigh", "off"]) {
+    await driver.nextTurn({ model: "deepseek-flash", thinkingLevel, input, tools });
+  }
+  assert.deepEqual(payloads.map(body => body.reasoning_effort), ["low", "high", "high", "max", "none"]);
+  assert.equal(payloads[0].messages[1].reasoning_content, "");
+  assert.deepEqual(payloads[0].messages, payloads[3].messages);
+  assert.deepEqual(payloads[0].tools, payloads[3].tools);
+  assert.equal(payloads[3].prompt_cache_key, undefined);
+});
+
+test("Gemini native sends supported levels while preserving stateless prompt content", async () => {
+  const payloads: any[] = [];
+  const driver = createGeminiDriver({ client: { interactions: { async create(params: any) {
+    payloads.push(params);
+    return { status: "completed", steps: [{ type: "model_output", content: [{ type: "text", text: "OK" }] }] };
+  } } } });
+  const input = [userStep("Compare the same prompt.")];
+  for (const [model, thinkingLevel] of [
+    ["gemini-4-argon", "high"], ["gemini-4-argon", "xhigh"], ["gemini-4-carbon", "off"],
+    ["gemini-4-hydrogen", "xhigh"], ["gemini-3.6-flash", "off"], ["gemini-custom", "xhigh"],
+  ]) {
+    await driver.nextTurn({ model, thinkingLevel, input, systemInstruction: "Keep the reference." });
+  }
+  assert.deepEqual(payloads.map(p => p.generation_config.thinking_level), ["high", "high", "low", "xhigh", "minimal", "xhigh"]);
+  assert.equal(payloads[2].generation_config.thinking_summaries, "none");
+  assert.deepEqual(payloads[0], payloads[1]);
+  assert.ok(payloads.every(p => p.store === false));
+});

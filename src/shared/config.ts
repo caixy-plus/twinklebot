@@ -56,6 +56,7 @@ export type RoutingMode = "economy" | "balanced" | "quality";
 export interface RoutingSettings {
   smartRouter: boolean;
   mode: RoutingMode;
+  /** Zero disables the per-turn budget guard. */
   maxTurnUsd: number;
   tiers?: {
     fast?: RoutingTierRef;

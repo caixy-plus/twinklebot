@@ -6,7 +6,6 @@ import path from "node:path";
 import {
   detectPreviewableMarkup,
   extractMessageSegments,
-  splitIntoMessageChunksWithMarkup,
   buildPreviewSrcdoc,
 } from "../public/dist/preview-utils.js";
 import { createServer } from "../src/server/index.js";
@@ -111,7 +110,7 @@ test("extractMessageSegments parses unfenced raw HTML, pure HTM fragments (<styl
   assert.match(segs[4].text, /提到 <div> 标签/);
 });
 
-test("splitIntoMessageChunksWithMarkup keeps unfenced HTML and SVG blocks with blank lines atomic", () => {
+test("extractMessageSegments keeps unfenced SVG blocks with blank lines atomic", () => {
   const botReply = [
     "已为你生成徽章：",
     "",
@@ -123,11 +122,12 @@ test("splitIntoMessageChunksWithMarkup keeps unfenced HTML and SVG blocks with b
     "需要调整配色请随时告诉我。",
   ].join("\n");
 
-  const chunks = splitIntoMessageChunksWithMarkup(botReply);
-  assert.equal(chunks.length, 3);
-  assert.equal(chunks[0], "已为你生成徽章：");
-  assert.match(chunks[1], /^<svg[\s\S]*<\/svg>$/);
-  assert.equal(chunks[2], "需要调整配色请随时告诉我。");
+  const segments = extractMessageSegments(botReply);
+  assert.equal(segments.length, 3);
+  assert.deepEqual(segments[0], { type: "prose", text: "已为你生成徽章：\n" });
+  assert.equal(segments[1].type, "raw_markup");
+  assert.match(segments[1].code, /^<svg[^\n]*\n\n[\s\S]*<\/svg>$/);
+  assert.deepEqual(segments[2], { type: "prose", text: "\n需要调整配色请随时告诉我。" });
 });
 
 test("buildPreviewSrcdoc wraps HTML fragments, full HTML docs, and SVGs with resize postMessage", () => {

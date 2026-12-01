@@ -20,7 +20,7 @@ import {
   scanWorkspaceFiles,
   sendJson,
 } from "../http-utils.js";
-import { computeInitialNextRun } from "../../agent/scheduler.js";
+import { computeInitialNextRun, rescheduledOnceLabel } from "../../agent/scheduler.js";
 import { optimizeScheduleContrastive } from "../../agent/schedule-optimizer.js";
 import { describeCronExpression, resolveScheduleCronConfig } from "../../shared/cron.js";
 
@@ -196,7 +196,10 @@ export async function handleSchedulesVaultRoutes(
               ...body,
               id: sid,
               repeat: nextRepeat,
-              scheduleLabel: nextLabel,
+              scheduleLabel: nextRepeat === "once" && body?.scheduleLabel === undefined &&
+                (body?.nextRunAt || timingChanged)
+                ? rescheduledOnceLabel(nextLabel, body?.nextRunAt || body?.time || nextRunAt)
+                : nextLabel,
               nextRunAt,
             };
             if (normalizedCron) {

@@ -72,6 +72,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const busy = isSessionCurrentlyBusy(sessionStatus);
+  const workingLabel = busy ? getLiveWorkingLabel(sessionStatus, liveThinkingSummary, locale) : "";
   const mobileMode = isMobileViewport();
 
   const displayName =
@@ -222,9 +223,7 @@ export function Composer({
       {busy && (
         <div id="live-working-bubble" className="live-activity-row">
           <span className="live-pulse-dot" aria-hidden="true" />
-          <span className="live-working-text">
-            {getLiveWorkingLabel(sessionStatus, liveThinkingSummary, locale)}
-          </span>
+          <span className="live-working-text" title={workingLabel}>{workingLabel}</span>
           <button
             type="button"
             id="live-working-stop-btn"

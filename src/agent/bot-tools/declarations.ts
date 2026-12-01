@@ -261,7 +261,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "request_credential",
     description:
-      "Render an inline encrypted Credential / OTP input card when login, password, or 2FA verification code is needed to continue a task. Returns an opaque `secret_ref` handle (`{{secret:cred_...}}`) that is resolved in host memory ONLY when passed directly as the `text` argument of `browser_type` or OS-level `type_text` (never `run_shell`, `key`, or URLs) without ever exposing plaintext credentials in logs.",
+      "Render an inline encrypted Credential / OTP input card when a password is missing from the Vault or a live verification code is needed. For a saved password on the verified sign-in page, use vault_manage get_secret first. Returns an opaque `secret_ref` handle (`{{secret:cred_...}}`) that is resolved in host memory ONLY when passed directly as the `text` argument of `browser_type` or OS-level `type_text` (never `run_shell`, `key`, or URLs) without ever exposing plaintext credentials in logs.",
     parameters: {
       type: "object",
       properties: {

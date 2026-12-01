@@ -5,7 +5,7 @@
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
     "noEmit": true,
-    "rootDir": "src/web",
+    "rootDir": "src",
     "outDir": "public/dist",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "strict": true,

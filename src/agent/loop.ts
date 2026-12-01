@@ -49,7 +49,9 @@ import { buildSystemInstruction } from "./prompt.js";
 import { userStep, toolResultSteps } from "./model.js";
 import {
   DEFAULT_KEEP_SCREENSHOTS,
+  contextReplyReserve,
   compressContextHistory,
+  buildPersonalAssistantSummaryInstruction,
   estimateEffectiveHistoryTokens,
   estimateHistoryChars,
   estimateStepTokens,
@@ -843,12 +845,11 @@ async function runTaskInner({
     if (first.startsWith("mail_")) return "mail";
     return first;
   };
+  const thinkingSummaryCache = new Map<string, string>();
   const scheduleThinkingSummary = ({
-    thoughts = [],
     calls = [],
     stepNo = 1,
   }: {
-    thoughts?: string[];
     calls?: any[];
     stepNo?: number;
   }) => {
@@ -907,9 +908,9 @@ async function runTaskInner({
     summarizeThinkingProgress({
       model,
       userText: latestUserText,
-      thoughts,
       calls,
       stepNo,
+      cache: thinkingSummaryCache,
       config: { ...config, routing: initialRouting },
       signal: combinedSignal,
     })
@@ -940,7 +941,7 @@ async function runTaskInner({
             routeLabel: "进度提炼",
             input: res.usage.input ?? 0,
             output: res.usage.output ?? 0,
-            ...(res.usage.cached ? { cached: res.usage.cached } : {}),
+            ...(res.usage.cached !== undefined ? { cached: res.usage.cached } : {}),
             ...(res.usage.thoughts ? { thoughts: res.usage.thoughts } : {}),
           });
         }
@@ -963,7 +964,7 @@ async function runTaskInner({
     (String(userText || "").trim() || hasInitialAttachments) &&
     !isTrivialChat(userText, { hasAttachments: hasInitialAttachments })
   ) {
-    scheduleThinkingSummary({ thoughts: [], calls: [], stepNo: 1 });
+    scheduleThinkingSummary({ calls: [], stepNo: 1 });
   }
 
   try {
@@ -1118,6 +1119,7 @@ async function runTaskInner({
       let planned: any;
       try {
         planned = await planRoute({
+          sessionId,
           model,
           rawUserText: userText,
           recentContext: buildRecentRouteContext(store, sessionId),
@@ -1140,7 +1142,7 @@ async function runTaskInner({
           routeLabel: "路由判断",
           input: planned.usage.input ?? 0,
           output: planned.usage.output ?? 0,
-          ...(planned.usage.cached ? { cached: planned.usage.cached } : {}),
+          ...(planned.usage.cached !== undefined ? { cached: planned.usage.cached } : {}),
           ...(planned.usage.thoughts ? { thoughts: planned.usage.thoughts } : {}),
         });
       }
@@ -1454,6 +1456,7 @@ async function runTaskInner({
       const joined = formattedTexts.join("\n\n");
       if (rawTexts.length > 0) {
         latestUserText = rawTexts[rawTexts.length - 1];
+        thinkingSummaryCache.clear();
       }
       effectiveInputText = `${effectiveInputText}\n\n${joined}`.trim();
       history.push(
@@ -1474,7 +1477,7 @@ async function runTaskInner({
         text: "正在处理最新消息",
         source: "steered",
       });
-      scheduleThinkingSummary({ thoughts: [], calls: [], stepNo: 1 });
+      scheduleThinkingSummary({ calls: [], stepNo: 1 });
       return true;
     };
 
@@ -1524,15 +1527,18 @@ async function runTaskInner({
           : typeof model?.nextTurn === "function"
             ? model.nextTurn.bind(model)
             : null;
-      const contextWindow =
-        config?.contextWindow ||
-        getEffectiveCompressionWindow(activeModel, config?.effectiveContextCeiling);
+      const routeWindow = getModelContextWindow(activeModel);
+      const contextWindow = Math.min(routeWindow, config?.contextWindow ||
+        getEffectiveCompressionWindow(activeModel, config?.effectiveContextCeiling));
+      // Leave reply headroom even when mid-turn hysteresis or a custom trigger approaches the limit.
+      const outputReserveTokens = contextReplyReserve(contextWindow);
       const targetTriggerTokens = Math.round(
         contextWindow * (compressionRules.triggerPercent / 100)
       );
 
       const result = await compressContextHistory(history, compressionRules, {
         contextWindow,
+        outputReserveTokens,
         overheadTokens,
         tokenScale: getSessionTokenScale(sessionId, store),
         keepScreenshots: force ? Math.min(keepScreenshots, 1) : keepScreenshots,
@@ -1541,21 +1547,27 @@ async function runTaskInner({
         summarize: summaryInvoke
           ? async (transcript, meta) => {
               const tierModels = resolveTierModels(config, Date.now(), routingSettings);
-              const summaryModel = tierModels.fast || config?.fastModel || defaultModel;
-              const fallbackModel = tierModels.standard || defaultModel;
               const summaryWordCap =
                 targetTriggerTokens >= 96_000
                   ? 1800
                   : targetTriggerTokens >= 48_000
                     ? 1200
                     : 800;
-              const ruleHint = compressionRules.customInstruction
-                ? `\nAdditional retention rule: ${compressionRules.customInstruction}`
-                : "";
               const userPrompt = meta?.priorSummary
                 ? `Merge and update the "Prior Summary" and "New Turns to Archive" into a single complete structured memory summary:\n\n[Prior Summary]\n${meta.priorSummary}\n\n[New Turns to Archive]\n${meta.deltaTranscript || transcript}`
                 : `Compress the following earlier conversation history into a structured memory summary:\n\n${transcript}`;
 
+              const summaryInstruction = buildPersonalAssistantSummaryInstruction(summaryWordCap, compressionRules.customInstruction);
+              const summaryInputTokens = estimateTextTokens(userPrompt) + estimateTextTokens(summaryInstruction);
+              const candidates = [
+                tierModels.fast || config?.fastModel || defaultModel,
+                tierModels.standard || defaultModel,
+                activeModel,
+              ];
+              const [summaryModel, fallbackModel] = [...new Set(candidates)].filter(
+                candidate => getModelContextWindow(candidate) > summaryInputTokens + summaryWordCap
+              );
+              if (!summaryModel) return "";
               const timeoutCtrl = new AbortController();
               const timer = setTimeout(() => timeoutCtrl.abort(), 12_000);
               const combinedSignal =
@@ -1565,13 +1577,12 @@ async function runTaskInner({
 
               try {
                 const summaryRes = await summaryInvoke!({
+                  sessionId,
                   model: summaryModel,
-                  fallbackModel,
+                  fallbackModel: fallbackModel || summaryModel,
                   thinkingLevel: "low",
                   timeoutMs: 12_000,
-                  systemInstruction:
-                    `You are a context compression assistant. Compress earlier conversation turns and tool calls into a structured 4-section memory summary using these exact section headers: [Core Goals & Constraints], [Completed Decisions], [Key Files & Environment], and [Pending Tasks & Next Steps]. Write the summary body in the primary language of the conversation while preserving exact file paths, ports, command outputs, proper nouns, and user constraints verbatim. If a Prior Summary is provided, perform an incremental state merge and refresh — keep still-valid facts and drop obsolete details. Keep the total length concise (under ~${summaryWordCap} characters/words) and NEVER fabricate information.` +
-                    ruleHint,
+                  systemInstruction: summaryInstruction,
                   input: [userStep(userPrompt, null)],
                   tools: [],
                   signal: combinedSignal,
@@ -1587,7 +1598,7 @@ async function runTaskInner({
                     routeLabel: "上下文摘要",
                     input: summaryRes.usage.input ?? 0,
                     output: summaryRes.usage.output ?? 0,
-                    ...(summaryRes.usage.cached ? { cached: summaryRes.usage.cached } : {}),
+                    ...(summaryRes.usage.cached !== undefined ? { cached: summaryRes.usage.cached } : {}),
                     ...(summaryRes.usage.thoughts
                       ? { thoughts: summaryRes.usage.thoughts }
                       : {}),
@@ -2062,12 +2073,30 @@ async function runTaskInner({
         continue;
       }
 
-      const invokeStepModel = () =>
-        model.nextTurn({
-          model: requestedModel,
+      let attemptModel = requestedModel;
+      const requireRouteCapacity = (destination: string) => {
+        // The local compression target may be smaller than the provider's physical window.
+        const capacity = getModelContextWindow(destination);
+        if (rawEstimatedInput * getSessionTokenScale(sessionId, store) > capacity - contextReplyReserve(capacity)) {
+          throw new Error(`压缩后的输入仍超过模型 ${destination} 的可用容量，已保留本轮任务。`);
+        }
+      };
+      const invokeStepModel = () => {
+        requireRouteCapacity(attemptModel);
+        return model.nextTurn({
+          sessionId,
+          model: attemptModel,
           ...(autoRoute
             ? {
-                fallbackModel: stepRoute.fallbackModel,
+                fallbackModel: attemptModel === requestedModel ? stepRoute.fallbackModel : undefined,
+                prepareFallbackInput: async (destination: string) => {
+                  attemptModel = destination;
+                  await maybeAutoCompressHistory(false, destination, overheadTokens);
+                  pruned = sanitizeOrphanedCalls(history);
+                  rawEstimatedInput = overheadTokens + estimateEffectiveHistoryTokens(pruned);
+                  requireRouteCapacity(destination);
+                  return pruned;
+                },
                 thinkingLevel: stepRoute.thinkingLevel,
                 timeoutMs: stepRoute.timeoutMs,
               }
@@ -2077,6 +2106,7 @@ async function runTaskInner({
           input: pruned,
           signal: stepSignal,
         });
+      };
 
       let turn: any;
       try {
@@ -2092,7 +2122,7 @@ async function runTaskInner({
             throw firstErr;
           }
           // Reactive context-overflow recovery: calibrate token scale, force compaction / emergency trim, then retry once.
-          const emergencyWindow = config?.contextWindow || getModelContextWindow(requestedModel);
+          const emergencyWindow = Math.min(config?.contextWindow || Infinity, getModelContextWindow(attemptModel));
           updateSessionTokenScale(
             sessionId,
             rawEstimatedInput,
@@ -2100,7 +2130,7 @@ async function runTaskInner({
           );
           const beforeOverflowTokens = estimateEffectiveHistoryTokens(pruned);
           const beforeOverflowChars = estimateHistoryChars(pruned);
-          const compressed = await maybeAutoCompressHistory(true, requestedModel, overheadTokens, true);
+          const compressed = await maybeAutoCompressHistory(true, attemptModel, overheadTokens, true);
           let nextPruned = sanitizeOrphanedCalls(history);
           if (!compressed || estimateEffectiveHistoryTokens(nextPruned) >= beforeOverflowTokens * 0.9) {
             const emergencyBudget = Math.max(
@@ -2133,7 +2163,8 @@ async function runTaskInner({
               });
             }
           }
-          if (estimateEffectiveHistoryTokens(nextPruned) >= beforeOverflowTokens && nextPruned.length >= pruned.length) {
+          const reducedTokens = estimateEffectiveHistoryTokens(nextPruned);
+          if (reducedTokens >= beforeOverflowTokens) {
             throw firstErr;
           }
           pruned = nextPruned;
@@ -2267,7 +2298,7 @@ async function runTaskInner({
             : {}),
           input: turn.usage.input ?? 0,
           output: turn.usage.output ?? 0,
-          ...(turn.usage.cached ? { cached: turn.usage.cached } : {}),
+          ...(turn.usage.cached !== undefined ? { cached: turn.usage.cached } : {}),
           ...(turn.usage.thoughts ? { thoughts: turn.usage.thoughts } : {}),
         });
       }
@@ -2303,6 +2334,7 @@ async function runTaskInner({
               type: "assistant_text",
               text: turn.text.trim(),
               interim: true,
+              interimKind: "partial_answer",
             });
           }
           appendSteeredMessages(ctrl.consumeSteeredMessages());
@@ -2579,7 +2611,7 @@ async function runTaskInner({
         }
       }
 
-      // GrokBot conversational UX: emit natural pre-action acknowledgment bubble before running tools
+      // Publish the latest progress before executing tools.
       if (typeof turn?.text === "string" && turn.text.trim() && !ctrl.hasSteeredMessages()) {
         emitTagged({
           type: "assistant_text",
@@ -2589,7 +2621,6 @@ async function runTaskInner({
       }
 
       scheduleThinkingSummary({
-        thoughts: Array.isArray(turn?.thoughts) ? turn.thoughts : [],
         calls: turn.calls,
         stepNo,
       });
@@ -2774,7 +2805,7 @@ async function runTaskInner({
                   routeLabel: "子任务收敛",
                   input: info.usage.input ?? 0,
                   output: info.usage.output ?? 0,
-                  ...(info.usage.cached ? { cached: info.usage.cached } : {}),
+                  ...(info.usage.cached !== undefined ? { cached: info.usage.cached } : {}),
                   ...(info.usage.thoughts ? { thoughts: info.usage.thoughts } : {}),
                 });
               }

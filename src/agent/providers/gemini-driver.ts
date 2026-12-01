@@ -76,7 +76,7 @@ export function extractGeminiUsage(res: any): TokenUsage {
     res?.usage?.total_input_tokens ?? res?.usage?.input_tokens ?? 0;
   const rawOutput =
     res?.usage?.total_output_tokens ?? res?.usage?.output_tokens ?? 0;
-  const rawCached = res?.usage?.total_cached_tokens ?? 0;
+  const rawCached = res?.usage?.total_cached_tokens;
   const rawThoughts = res?.usage?.total_thought_tokens ?? 0;
   const rawTotal = res?.usage?.total_tokens;
 
@@ -88,7 +88,7 @@ export function extractGeminiUsage(res: any): TokenUsage {
   return {
     input: rawInput,
     output: billableOutput,
-    ...(rawCached > 0 ? { cached: rawCached } : {}),
+    ...(Number.isFinite(rawCached) && rawCached >= 0 ? { cached: rawCached } : {}),
     ...(rawThoughts > 0 ? { thoughts: rawThoughts } : {}),
   };
 }
@@ -523,15 +523,14 @@ function formatInteractionErrors(res: any): string {
     .join("; ");
 }
 
-function mergeTokenUsage(a: TokenUsage | null | undefined, b: TokenUsage | null | undefined): TokenUsage {
+function mergeTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   const input = (a?.input ?? 0) + (b?.input ?? 0);
   const output = (a?.output ?? 0) + (b?.output ?? 0);
-  const cached = (a?.cached ?? 0) + (b?.cached ?? 0);
   const thoughts = (a?.thoughts ?? 0) + (b?.thoughts ?? 0);
   return {
     input,
     output,
-    ...(cached > 0 ? { cached } : {}),
+    ...(a.cached !== undefined && b.cached !== undefined ? { cached: a.cached + b.cached } : {}),
     ...(thoughts > 0 ? { thoughts } : {}),
   };
 }
@@ -647,6 +646,7 @@ export function createGeminiDriver({
     async nextTurn({
       model,
       fallbackModel,
+      prepareFallbackInput,
       thinkingLevel = "low",
       timeoutMs: callTimeoutMs,
       systemInstruction,
@@ -656,6 +656,7 @@ export function createGeminiDriver({
     }: {
       model: string;
       fallbackModel?: string;
+      prepareFallbackInput?: () => Promise<any[]>;
       thinkingLevel?: string;
       timeoutMs?: number;
       systemInstruction?: string;
@@ -664,25 +665,28 @@ export function createGeminiDriver({
       signal?: AbortSignal;
     }): Promise<ModelTurnResult> {
       const normalizedThinking = String(thinkingLevel || "low").trim().toLowerCase();
-      const effectiveThinkingLevel =
-        normalizedThinking === "none" || normalizedThinking === "off"
-          ? "minimal"
-          : normalizedThinking || "low";
       const disableThinkingSummaries =
         normalizedThinking === "none" ||
         normalizedThinking === "off" ||
-        effectiveThinkingLevel === "minimal";
-      const buildParams = (targetModel: string, sanitizedInput: any) => ({
-        model: targetModel,
-        system_instruction: systemInstruction,
-        tools,
-        input: sanitizedInput,
-        store: false,
-        generation_config: {
-          thinking_summaries: disableThinkingSummaries ? "none" : "auto",
-          thinking_level: effectiveThinkingLevel,
-        },
-      });
+        normalizedThinking === "minimal";
+      const buildParams = (targetModel: string, sanitizedInput: any) => {
+        const gemini4 = /^(?:models\/)?gemini-4-(carbon|argon|neon|hydrogen)$/i.exec(targetModel);
+        let level = disableThinkingSummaries ? (gemini4 ? "low" : "minimal") : normalizedThinking || "low";
+        if (gemini4 && (level === "xhigh" || level === "max")) {
+          level = /^(?:carbon|argon)$/i.test(gemini4[1]) ? "high" : "xhigh";
+        }
+        return {
+          model: targetModel,
+          system_instruction: systemInstruction,
+          tools,
+          input: sanitizedInput,
+          store: false,
+          generation_config: {
+            thinking_summaries: disableThinkingSummaries ? "none" : "auto",
+            thinking_level: level,
+          },
+        };
+      };
 
       const invokeWithRecovery = async (
         targetModel: string,
@@ -781,6 +785,10 @@ export function createGeminiDriver({
           throw err;
         }
         if (hasDistinctFallback && fallbackModel && isModelUnavailableError(err)) {
+          if (prepareFallbackInput) {
+            input = await prepareFallbackInput();
+            signal?.throwIfAborted();
+          }
           markModelUnavailable(model, {
             permanent: isPermanentModelError(err),
           });

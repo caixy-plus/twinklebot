@@ -981,6 +981,7 @@ export function SettingsModal() {
 
   // Budget & Context Compression local state
   const routing = settings?.routing || { smartRouter: true, mode: "balanced", maxTurnUsd: 0.5 };
+  const budgetUnlimited = routing.maxTurnUsd === 0;
   const cnyBudgetDefault = String(
     Math.round(Number(routing.maxTurnUsd ?? 0.5) * CLIENT_USD_TO_CNY * 100) / 100
   );
@@ -1625,10 +1626,11 @@ export function SettingsModal() {
     }
   };
 
+  const budgetUsdFromInput = (value: string) =>
+    Math.max(0.05, Math.min(10, Math.round(((Number(value) || 3.63) / CLIENT_USD_TO_CNY) * 100) / 100));
   const commitBudget = async (rawValue = budgetInputRef.current) => {
-    const cny = Math.max(0.35, Math.min(72.5, Number(rawValue) || 3.63));
-    const maxTurnUsd = Math.round((cny / CLIENT_USD_TO_CNY) * 1000) / 1000;
-    const prevUsd = Math.round(Number(routing.maxTurnUsd ?? 0.5) * 1000) / 1000;
+    const maxTurnUsd = rawValue === "unlimited" ? 0 : budgetUsdFromInput(rawValue);
+    const prevUsd = routing.maxTurnUsd ?? 0.5;
     budgetDirtyRef.current = false;
     if (maxTurnUsd === prevUsd) {
       setBudgetInput(cnyBudgetDefault);
@@ -1636,7 +1638,7 @@ export function SettingsModal() {
       return;
     }
     try {
-      await commitSettingsPatch({ routing: { ...routing, maxTurnUsd } });
+      await commitSettingsPatch({ routing: { maxTurnUsd } });
     } catch (err: any) {
       setBudgetInput(cnyBudgetDefault);
       budgetInputRef.current = cnyBudgetDefault;
@@ -1688,9 +1690,8 @@ export function SettingsModal() {
         };
       }
       if (budgetDirtyRef.current) {
-        const cny = Math.max(0.35, Math.min(72.5, Number(budgetInputRef.current) || 3.63));
         dirtyPatch.routing = {
-          maxTurnUsd: Math.round((cny / CLIENT_USD_TO_CNY) * 1000) / 1000,
+          maxTurnUsd: budgetUsdFromInput(budgetInputRef.current),
         };
       }
       if (Object.keys(dirtyPatch).length === 0) return;
@@ -3233,7 +3234,7 @@ export function SettingsModal() {
                 </label>
               </div>
               <div className="settings-divider" />
-              <div className="settings-item-row">
+              <div className="settings-item-row settings-routing-mode-row">
                 <div>
                   <div className="settings-row-title">{t("settings.routingModeTitle")}</div>
                   <div className="settings-row-sub">
@@ -3265,35 +3266,48 @@ export function SettingsModal() {
                 <div>
                   <div className="settings-row-title">{t("settings.turnBudgetTitle")}</div>
                   <div className="settings-row-sub">
-                    {t("settings.turnBudgetDesc")}
+                    {t(budgetUnlimited ? "settings.turnBudgetUnlimitedDesc" : "settings.turnBudgetDesc")}
                   </div>
                 </div>
-                <input
-                  id="setting-routing-budget"
-                  type="number"
-                  className="settings-number-input"
-                  min="0.35"
-                  max="72.5"
-                  step="0.35"
-                  disabled={routing.smartRouter === false}
-                  value={budgetInput}
-                  aria-label={t("settings.turnBudgetAria")}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    budgetInputRef.current = v;
-                    budgetDirtyRef.current = true;
-                    setBudgetInput(v);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void commitBudget(e.currentTarget.value);
-                    }
-                  }}
-                  onBlur={(e) => {
-                    void commitBudget(e.currentTarget.value);
-                  }}
-                />
+                <div className="settings-budget-controls">
+                  <AppSelect
+                    id="setting-routing-budget-preset"
+                    className="settings-select"
+                    aria-label={t("settings.turnBudgetTitle")}
+                    disabled={routing.smartRouter === false}
+                    value={budgetUnlimited ? "unlimited" : "custom"}
+                    onChange={(e) => void commitBudget(e.target.value === "unlimited" ? "unlimited" : "3.63")}
+                  >
+                    <option value="custom">{t("settings.turnBudgetCustom")}</option>
+                    <option value="unlimited">{t("settings.turnBudgetUnlimited")}</option>
+                  </AppSelect>
+                  {!budgetUnlimited && <input
+                    id="setting-routing-budget"
+                    type="number"
+                    className="settings-number-input"
+                    min="0.35"
+                    max="72.5"
+                    step="0.01"
+                    disabled={routing.smartRouter === false}
+                    value={budgetInput}
+                    aria-label={t("settings.turnBudgetAria")}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      budgetInputRef.current = v;
+                      budgetDirtyRef.current = true;
+                      setBudgetInput(v);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (budgetDirtyRef.current) void commitBudget(e.currentTarget.value);
+                      }
+                    }}
+                    onBlur={(e) => {
+                      if (budgetDirtyRef.current) void commitBudget(e.currentTarget.value);
+                    }}
+                  />}
+                </div>
               </div>
             </div>
 

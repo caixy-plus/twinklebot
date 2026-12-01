@@ -1,3 +1,4 @@
+import { compactThinkingSummary } from "../../shared/thinking-summary.js";
 import type { ResolvedLocale } from "./constants.js";
 import {
   CLIENT_CN_HOLIDAYS,
@@ -82,52 +83,15 @@ export function isImeConfirmEnter(event: { isComposing?: boolean; keyCode?: numb
   return false;
 }
 
-export const LIVE_SUMMARY_LEAK_RE =
-  /(\brun_shell\b|\bhost_run_shell\b|\bmcp__[a-z0-9_]+\b|\bread_file\b|\bwrite_file\b|\bhost_read_file\b|\bhost_write_file\b|\bbrowser_snapshot\b|\bfunction_call\b|\/Users\/|\/etc\/|\/var\/|\/tmp\/|&&|\|\||sudo\s)/i;
-export const LIVE_SUMMARY_PUNCT_RE = /[\p{P}\p{S}\s]+/gu;
-export const LIVE_SUMMARY_MAX_CHARS = 9;
-
-export function normalizeLiveSummaryPhrase(text = ""): string {
-  const raw = String(text || "").trim();
-  if (!raw) return "";
-  const full = raw.replace(LIVE_SUMMARY_PUNCT_RE, "").trim();
-  if (!full) return "";
-  if (Array.from(full).length <= LIVE_SUMMARY_MAX_CHARS) return full;
-
-  const firstClause = raw
-    .split(/[，,。！？!?;；、…—]+/)
-    .map((part) => part.replace(LIVE_SUMMARY_PUNCT_RE, "").trim())
-    .find(Boolean);
-  if (
-    firstClause &&
-    Array.from(firstClause).length >= 3 &&
-    Array.from(firstClause).length <= LIVE_SUMMARY_MAX_CHARS
-  ) {
-    return firstClause;
-  }
-
-  return Array.from(full).slice(0, LIVE_SUMMARY_MAX_CHARS).join("");
-}
-
 export function sanitizeLiveThinkingSummary(
   rawText = "",
   fallback?: string,
   locale: ResolvedLocale = "zh-CN"
 ): string {
   const defaultFallback = locale === "en" ? "Thinking…" : "正在思考处理中";
-  const resolvedFallback = fallback ?? defaultFallback;
-  const safeFallback = normalizeLiveSummaryPhrase(resolvedFallback) || defaultFallback;
-  const firstLine =
-    String(rawText || "")
-      .replace(/[`*_~#>]/g, "")
-      .replace(/^["'“‘「『]+|["'”’」』]+$/g, "")
-      .replace(/^\d+[.)、]\s*/, "")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)[0] || "";
-  if (!firstLine) return safeFallback;
-  if (LIVE_SUMMARY_LEAK_RE.test(firstLine)) return safeFallback;
-  return normalizeLiveSummaryPhrase(firstLine) || safeFallback;
+  return compactThinkingSummary(rawText) ||
+    compactThinkingSummary(fallback) ||
+    defaultFallback;
 }
 
 export function getLiveWorkingLabel(

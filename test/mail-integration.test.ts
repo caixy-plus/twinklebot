@@ -20,7 +20,8 @@ import {
   BOT_COLLAB_TOOL_DECLARATIONS,
   runBotCollabTool,
 } from "../src/agent/bot-tools.js";
-import { createControl } from "../src/agent/loop.js";
+import { compressContextHistory } from "../src/agent/context.js";
+import { createControl, runTask } from "../src/agent/loop.js";
 import { APPS_CATALOG } from "../public/dist/avatars.js";
 
 function listenRandomPort(server: any) {
@@ -937,4 +938,73 @@ test("APPS_CATALOG and public/index.html only expose QQ Mail and Generic Mail", 
   assert.ok(html.includes('id="mail-accounts-section"'));
   assert.ok(html.includes('id="qqmail-label-input"'));
   assert.ok(html.includes('id="custom-mail-label-input"'));
+});
+
+test("reloaded conversation sees confirmed mail result without repeating the SMTP delivery", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-mail-resume-"));
+  const store = createStore(dir);
+  store.writeSettings({ installedSkills: ["custom-mail"] });
+  const bot = store.ensureAdminBot();
+  const { server, received } = startMockSmtpServer();
+  const port = await listenRandomPort(server);
+  t.after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  store.writeMailAuth({ "custom-mail": {
+    enabled: true, email: "assistant@example.test", password: crypto.randomUUID(),
+    inboundProtocol: "pop3", inboundHost: "127.0.0.1", smtpHost: "127.0.0.1",
+    smtpPort: Number(port), smtpTls: false,
+  } });
+  const executor = { call: async () => ({ ok: true }) };
+  const control = createControl();
+  const args = { to: "lin@example.test", subject: "材料", body: "确认过的草稿。".repeat(100) };
+  const tool = "mail_send_message";
+  let steps = 0;
+  let approvals = 0;
+  const reply = (text: string) => ({
+    text, calls: [], outputSteps: [{ type: "model_output", content: [{ type: "text", text }] }],
+  });
+  const result = await runTask({ sessionId: bot.id, userText: "请发出已确认的邮件", control,
+    deps: {
+      config: { maxSteps: 3, settleMs: 0 }, store, executor, enableBotTools: true,
+      emit: (event: any) => {
+        if (event.type === "draft_request") {
+          approvals += 1;
+          assert.equal(received.length, 0);
+          control.resolveChoice(event.callId, { approved: true });
+        }
+      },
+      model: { nextTurn: async () => {
+        if (++steps > 1) return reply("已发送");
+        return { calls: [{ id: "send-1", name: tool, args }],
+          outputSteps: [{ type: "function_call", id: "send-1", name: tool, arguments: args }] };
+      } },
+    },
+  });
+  assert.equal(result.status, "done", result.text);
+  assert.equal(approvals, 1, JSON.stringify(store.loadHistory(bot.id).filter(s => s.type === "function_result")));
+  assert.equal(received.length, 1);
+  const reads = Array.from({ length: 4 }, (_, i) => [
+    { type: "function_call", name: "read_file", id: `read-${i}`, arguments: { path: `notes-${i}.txt` } },
+    { type: "function_result", name: "read_file", call_id: `read-${i}`, result: "notes" },
+  ]).flat();
+  const compressed = await compressContextHistory([
+    ...store.loadHistory(bot.id), ...reads,
+    { type: "user_input", content: [{ type: "text", text: "这里是新的会话主题。" }] },
+  ], { enabled: true, triggerPercent: 75, customInstruction: "" }, {
+    force: true, summarize: async () => { throw new Error("summary timeout"); },
+  });
+  assert.equal(compressed.mode, "extractive-trim");
+  assert.ok(compressed.changed);
+  store.saveHistory(bot.id, compressed.history);
+  const resumed = await runTask({ sessionId: bot.id, userText: "上一封处理到哪一步了？",
+    deps: { enableBotTools: true, executor, store: createStore(dir), config: { maxSteps: 1 }, emit: () => {},
+      model: { nextTurn: async ({ input }: any) => {
+        assert.ok(!input.some((s: any) => s.type === "function_result" && s.call_id === "send-1"));
+        const checkpoint = input[0].content[0].text;
+        assert.match(checkpoint, /mail_send_message \[send-1\]: [^\n]*"ok":true/);
+        return reply("已发送");
+      } },
+    },
+  });
+  assert.equal(resumed.status, "done", resumed.text);
+  assert.equal(received.length, 1);
 });

@@ -365,6 +365,7 @@ export function createDriverForProvider(
     apiKey: resolvedApiKey,
     baseUrl: provider.baseUrl || DEFAULT_PROVIDER_PRESETS[provider.type]?.baseUrl,
     providerType: provider.type,
+    providerId: provider.id,
     fetchImpl: opts.fetchImpl,
     timeoutMs: opts.timeoutMs,
   });

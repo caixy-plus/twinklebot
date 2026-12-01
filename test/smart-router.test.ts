@@ -344,6 +344,17 @@ test("category bias: few samples → 0; Hydrogen often escalates → +0.5; Argon
   assert.equal(computeCategoryBias(withFeedback, "mail"), 0.5);
 });
 
+test("an unlimited turn still records cost without blocking model escalation", () => {
+  const routing = normalizeRoutingSettings({ maxTurnUsd: 0 });
+  assert.equal(routing.maxTurnUsd, 0);
+  const budget = createTurnBudget(routing);
+  budget.add("gemini-4-argon", { input: 1_000_000, output: 0 });
+  assert.ok(budget.spentUsd > 0);
+  assert.equal(budget.canUseDeep(), true);
+  assert.equal(budget.canEscalate(), true);
+  assert.equal(budget.takeNotice(), 0);
+});
+
 test("normalizeRoutingSettings applies defaults and clamps ranges", () => {
   assert.deepEqual(normalizeRoutingSettings(undefined), { smartRouter: true, mode: "balanced", maxTurnUsd: 0.5 });
   assert.equal(normalizeRoutingSettings({ mode: "bogus" }).mode, "balanced");

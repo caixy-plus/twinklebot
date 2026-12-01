@@ -5,7 +5,6 @@ import {
   formatUserMessageWithAttachments,
   summarizeAttachmentsForSnippet,
 } from "../../markdown-utils.js";
-import { splitIntoMessageChunksWithMarkup } from "../../preview-utils.js";
 import {
   selectSession,
   showToast,
@@ -79,9 +78,6 @@ export function MessageGroup({
   const displayText = isUser
     ? formatUserMessageWithAttachments(item.text, item.attachments)
     : String(item.text || "");
-  const chunks = isUser
-    ? [displayText]
-    : splitIntoMessageChunksWithMarkup(item.text);
   const exactClock = formatClockTime(item.at, locale);
 
   const isActionsOpen =
@@ -144,7 +140,7 @@ export function MessageGroup({
     }
   };
 
-  const handleLastBubbleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+  const handleBubbleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (!isMobileViewport() || item.seq === undefined) return;
     const targetEl = e.target as HTMLElement | null;
     if (
@@ -229,6 +225,65 @@ export function MessageGroup({
       ? { shape: "blob", color: "black" }
       : item.botAvatar || { shape: "blob", color: "blue" };
 
+  const quotes = Array.isArray(item.quotes) && !displayText.trim().startsWith(">")
+    ? item.quotes
+    : [];
+  const bubbleClass = `msg-bubble ${isUser ? "user-bubble" : "bot-bubble"}${item.interim ? " is-interim-bubble" : ""}`;
+  const bubble = (
+    <div className={bubbleClass} title={exactClock || undefined} onClick={handleBubbleClick}>
+      {editing ? (
+        <div className="msg-inline-edit">
+          <textarea
+            ref={editTaRef}
+            className="msg-inline-edit-textarea"
+            rows={Math.min(8, Math.max(2, editText.split("\n").length))}
+            value={editText}
+            disabled={editSubmitting}
+            onChange={(e) => setEditText(e.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === "Escape") {
+                ev.preventDefault();
+                setEditing(false);
+              } else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+                ev.preventDefault();
+                commitInlineEdit();
+              }
+            }}
+          />
+          <div className="msg-inline-edit-actions">
+            <button
+              type="button"
+              className="msg-inline-edit-btn"
+              disabled={editSubmitting}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setEditing(false);
+              }}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              className="msg-inline-edit-btn is-primary"
+              disabled={editSubmitting}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                commitInlineEdit();
+              }}
+            >
+              {t("chat.saveAndResend")}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {quotes.map((qt, qIdx) => <blockquote key={qIdx}>{qt}</blockquote>)}
+          <MarkdownRenderer text={displayText} />
+        </>
+      )}
+    </div>
+  );
+
   return (
     <div
       className={`msg-group ${isUser ? "is-user" : "is-bot"}${isActionsOpen ? " is-actions-open" : ""}`}
@@ -254,107 +309,13 @@ export function MessageGroup({
         </button>
       )}
 
-      <div className="msg-bubble-stack">
-        {chunks.map((chunk, idx) => {
-          const isLast = idx === chunks.length - 1;
-          const posClass =
-            chunks.length === 1
-              ? "is-single"
-              : idx === 0
-                ? "is-first"
-                : isLast
-                  ? "is-last"
-                  : "is-middle";
-          const bubbleCls = `msg-bubble ${isUser ? "user-bubble" : "bot-bubble"} ${posClass}${
-            item.interim ? " is-interim-bubble" : ""
-          }`;
-
-          const showQuotes =
-            idx === 0 &&
-            Array.isArray(item.quotes) &&
-            item.quotes.length > 0 &&
-            !String(chunk).trim().startsWith(">");
-
-          const bubbleEl = (
-            <div
-              key={idx}
-              className={bubbleCls}
-              title={exactClock || undefined}
-              onClick={isLast ? handleLastBubbleClick : undefined}
-            >
-              {isLast && editing ? (
-                <div className="msg-inline-edit">
-                  <textarea
-                    ref={editTaRef}
-                    className="msg-inline-edit-textarea"
-                    rows={Math.min(8, Math.max(2, editText.split("\n").length))}
-                    value={editText}
-                    disabled={editSubmitting}
-                    onChange={(e) => setEditText(e.target.value)}
-                    onKeyDown={(ev) => {
-                      if (ev.key === "Escape") {
-                        ev.preventDefault();
-                        setEditing(false);
-                      } else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
-                        ev.preventDefault();
-                        commitInlineEdit();
-                      }
-                    }}
-                  />
-                  <div className="msg-inline-edit-actions">
-                    <button
-                      type="button"
-                      className="msg-inline-edit-btn"
-                      disabled={editSubmitting}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        setEditing(false);
-                      }}
-                    >
-                      {t("common.cancel")}
-                    </button>
-                    <button
-                      type="button"
-                      className="msg-inline-edit-btn is-primary"
-                      disabled={editSubmitting}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        commitInlineEdit();
-                      }}
-                    >
-                      {t("chat.saveAndResend")}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {showQuotes &&
-                    item.quotes!.map((qt, qIdx) => <blockquote key={qIdx}>{qt}</blockquote>)}
-                  <MarkdownRenderer text={chunk} />
-                </>
-              )}
-            </div>
-          );
-
-          if (!isLast) return bubbleEl;
-
-          return (
-            <div key={idx} className="msg-bubble-row">
-              {isUser ? (
-                <>
-                  {hoverBar}
-                  {bubbleEl}
-                </>
-              ) : (
-                <>
-                  {bubbleEl}
-                  {hoverBar}
-                </>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      {(isUser || displayText.trim()) && (
+        <div className="msg-bubble-row">
+          {isUser && hoverBar}
+          {bubble}
+          {!isUser && hoverBar}
+        </div>
+      )}
     </div>
   );
 }

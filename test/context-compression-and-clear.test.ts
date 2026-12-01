@@ -38,6 +38,7 @@ import {
   trimHistoryToTokenBudget,
 } from "../src/agent/context.js";
 import { createControl, runTask } from "../src/agent/loop.js";
+import { createModel, userStep } from "../src/agent/model.js";
 
 test("normalizeContextCompressionSettings applies defaults, clamps percent, and migrates legacy maxContextChars", () => {
   const defaults = normalizeContextCompressionSettings(undefined);
@@ -691,6 +692,10 @@ test("runTask invokes model.summarizeTurn (not non-existent runStep) with tier f
       String(c.systemInstruction || "").includes("context compression assistant")
     );
     assert.equal(ctxSummarizeCalls.length, 1, "expected loop to invoke model.summarizeTurn for context compression");
+    assert.equal(ctxSummarizeCalls[0].sessionId, session.id);
+    assert.equal(nextTurnCalls[0].sessionId, session.id);
+    assert.match(ctxSummarizeCalls[0].systemInstruction, /one-time/i);
+    assert.deepEqual(ctxSummarizeCalls[0].tools, []);
     assert.equal(ctxSummarizeCalls[0].model, "custom::deepseek-chat");
     const compEvt = events.find((e) => e.type === "context_compressed");
     assert.ok(compEvt);
@@ -1047,4 +1052,316 @@ test("runTask freezes in-turn systemInstruction across memory_manage calls to pr
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("successive assistant checkpoints retain a late correction on LLM and extractive paths", async () => {
+  const user = (text: string) => ({ type: "user_input", content: [{ type: "text", text }] });
+  const correction = "改到 2026-12-07（Asia/Shanghai），收件人小林，只准备草稿，仅这封用英文。";
+  const rules = normalizeContextCompressionSettings({});
+  const opts = { force: true, contextWindow: 1200 };
+  const first = await compressContextHistory([
+    user("周五给小陈发材料"), { type: "text", text: "旧材料".repeat(1600) }, user("继续整理"),
+  ], rules, { ...opts, summarize: async () => "原计划周五给小陈发材料。" });
+  for (const success of [true, false]) {
+    const seen: string[] = [];
+    const second = await compressContextHistory([
+      ...first.history, user("材料附件信息。".repeat(500) + correction),
+      { type: "text", text: "材料记录".repeat(1000) }, user("接着办"),
+    ], rules, { ...opts, summarize: async (transcript) => {
+      seen.push(transcript);
+      if (!success) throw new Error("summary timeout");
+      return transcript.includes(correction) ? correction : "材料待办。";
+    } });
+    assert.match(seen[0], /原计划周五给小陈/);
+    assert.ok(seen[0].includes(correction), "summary request must include the trailing correction");
+    assert.ok(second.history[0].content[0].text.includes(correction));
+    assert.deepEqual(second.history.at(-1), user("接着办"));
+  }
+});
+
+test("model summaries that expand the archived region use the bounded extractive fallback", async () => {
+  const steps = ["材料寄给小林", "已备好草稿", "等我确认"].map(text => ({
+    type: "user_input", content: [{ type: "text", text }],
+  }));
+  steps.splice(1, 0, {type: "user_input", content: [{type: "text", text: "材料细节".repeat(1000)}]});
+  const result = await compressContextHistory(steps, DEFAULT_CONTEXT_COMPRESSION, {
+    force: true, contextWindow: 1200, summarize: async () => "冗长摘要".repeat(5000),
+  });
+  assert.ok(result.afterTokens < result.beforeTokens);
+  assert.equal(result.mode, "extractive-trim");
+});
+
+test("fallback dispatch admits a smaller destination before sending the wire request", async () => {
+  const bodies: any[] = [];
+  const routes: string[] = [];
+  const model = createModel({
+    providers: ["large", "small"].map((id) => ({
+      id, name: id, type: "openai-compatible", models: [id], imageModels: [],
+      enabled: true, apiKey: "", billingCurrency: "USD", baseUrl: `https://${id}.invalid/v1`,
+    })),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      if (body.model === "large") {
+        return Response.json({error:{message:"Model not found"}}, {status:404});
+      }
+      return Response.json({model:"small",choices:[{message:{role:"assistant",content:"好"},finish_reason:"stop"}]});
+    },
+  });
+  await model.nextTurn({
+    model: "large::large", fallbackModel: "small::small", input: [userStep("旧输入")],
+    prepareFallbackInput: async (modelRef: string) => {
+      routes.push(modelRef);
+      return [userStep("压缩后的输入")];
+    },
+  });
+  assert.deepEqual(routes, ["small::small"]);
+  assert.deepEqual(bodies.map(body => body.messages.at(-1).content), ["旧输入", "压缩后的输入"]);
+});
+
+test("window budget reserves the requested output allowance independently of the compression ceiling", () => {
+  const opts = { contextWindow: 8000, overheadTokens: 1000, outputReserveTokens: 2500 };
+  assert.equal(resolveCompressionTokenBudgets({triggerPercent:95}, opts).historyTokenBudget, 4500);
+  assert.equal(resolveCompressionTokenBudgets({triggerPercent:50}, opts).historyTokenBudget, 3000);
+});
+
+test("persisted turns keep the system and tools across midnight and replace old screenshot at its original position", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wire-prefix-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = createStore(tmpDir);
+  const session = store.createSession({ title: "跨日续办" });
+  const bodies: any[] = [];
+  const model = createModel({
+    providers: [{
+      id: "test", name: "mock", type: "openai-compatible", enabled: true,
+      baseUrl: "https://example.invalid/v1", apiKey: "", models: ["assistant"], imageModels: [], billingCurrency: "USD",
+    }],
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({model:"assistant",choices:[{message:{role:"assistant",content:"草稿待确认。"},finish_reason:"stop"}]});
+    },
+  });
+  for (const [sentAt, clientTimeZone] of [
+    ["2026-12-01T15:59:00Z", "Asia/Shanghai"],
+    ["2026-12-01T16:01:00Z", "Asia/Shanghai"],
+    ["2026-12-01T16:01:00Z", "America/Los_Angeles"],
+  ]) {
+    const res = await runTask({
+      sessionId: session.id,
+      userText: "继续整理草稿",
+      userMeta: { sentAt, clientTimeZone },
+      modelName: "test::assistant",
+      deps: { store, model, executor: { call: async () => ({png_base64: Buffer.from("screen").toString("base64")}) },
+        config: { defaultModel:"test::assistant", maxSteps:1, keepScreenshots:3, settleMs:0 } },
+    });
+    assert.equal(res.status, "done");
+  }
+  assert.equal(bodies.length, 3);
+  assert.deepEqual(bodies[1].tools, bodies[0].tools);
+  assert.deepEqual(bodies[1].messages[0], bodies[0].messages[0]);
+  assert.match(bodies[1].messages[1].content, /screenshot from an earlier turn omitted/);
+  assert.match(JSON.stringify(bodies[1].messages.at(-1)), /image_url/);
+  assert.match(JSON.stringify(bodies[0].messages.at(-1)), /image_url/);
+  assert.match(JSON.stringify(bodies[0].messages.at(-1)), /23:59/);
+  assert.match(JSON.stringify(bodies[1].messages.at(-1)), /2026-12-02 00:01/);
+  assert.match(JSON.stringify(bodies[2].messages.at(-1)), /2026-12-01 08:01/);
+  assert.deepEqual(bodies[2].messages[0], bodies[1].messages[0]);
+  assert.deepEqual(bodies[2].tools, bodies[1].tools);
+});
+
+test("smaller routed model overflow retries once with reduced history and the newest instruction", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "route-overflow-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = createStore(tmpDir);
+  const session = store.createSession({ title: "续办" });
+  store.saveHistory(session.id, [
+    userStep("写给小林"), {type:"text",text:"旧事项。".repeat(600)}, userStep("周一发"),
+    {type:"text",text:"先看草稿。".repeat(120)},
+  ]);
+  const calls: any[] = [];
+  let summaries = 0;
+  const res = await runTask({
+    sessionId: session.id, userText:"改为等我确认", modelName:"custom::small-32k",
+    deps: {store, executor:{call:async()=>({})}, config:{maxSteps:1,settleMs:0},
+      model:{
+        summarizeTurn:async(opts:any)=>{
+          if (opts.systemInstruction.includes("context compression assistant")) summaries++;
+          throw new Error("summary timed out");
+        },
+        nextTurn:async(opts:any)=>{
+          calls.push(opts.input);
+          if (calls.length === 1) throw new Error("context length exceeded");
+          return {text:"已准备草稿", calls:[], outputSteps:[{type:"text",text:"已准备草稿"}]};
+        },
+      },
+    },
+  });
+  assert.equal(res.status,"done");
+  assert.equal(summaries,1);
+  assert.equal(calls.length,2);
+  assert.ok(estimateEffectiveHistoryTokens(calls[1]) < estimateEffectiveHistoryTokens(calls[0]));
+  assert.match(JSON.stringify(calls[1]),/改为等我确认/);
+});
+
+test("fallback admission preserves an indivisible user request and avoids sending it to a smaller route", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "destination-admission-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = createStore(tmpDir);
+  const session = store.createSession({ title:"容量测试" });
+  store.writeSettings({ contextCompression:{enabled:false, triggerPercent:75} });
+  let fallbackAttempts = 0;
+  const marker = "结尾的最新指令";
+  const res = await runTask({sessionId:session.id, userText:"合成材料。".repeat(5000) + marker, deps:{
+    store, autoRoute:true, config:{fastModel:"large-1m", defaultModel:"small-8k",maxSteps:1},
+    model:{async nextTurn(opts:any){
+      await opts.prepareFallbackInput("small-8k");
+      fallbackAttempts++;
+      return {text:"完成",calls:[]};
+    }}, executor:{call:async()=>({})},
+  }});
+  assert.equal(res.status,"error");
+  assert.equal(fallbackAttempts,0);
+  assert.match(JSON.stringify(store.loadHistory(session.id)), new RegExp(marker));
+});
+
+test("extractive compression declines replacements that increase token occupancy", async () => {
+  const tiny = [userStep("一"), {type:"text",text:"好"}, userStep("二")];
+  const out = await compressContextHistory(tiny, DEFAULT_CONTEXT_COMPRESSION, {
+    force:true, contextWindow:100, summarize:async()=>""
+  });
+  assert.ok(out.afterTokens <= out.beforeTokens);
+});
+
+test("extractive checkpoints retain delivery status after subsequent reads and a store reload", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "receipt-checkpoint-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive:true, force:true }));
+  for (const status of ["sent", "failed", "pending-confirmation"]) {
+    const store = createStore(tmpDir);
+    const session = store.createSession({ title:status });
+    const steps = [
+      userStep("给小林发材料"), {type:"function_call",id:"mail-1",name:"mail_send_message",arguments:{to:"xiaolin"}},
+      {type:"function_result",call_id:"mail-1",name:"mail_send_message",result:JSON.stringify({status})},
+      ...Array.from({ length: 4 }, (_, i) => [
+        {type:"function_call", id:`read-${i}`, name:"read_file", arguments:{path:`note-${i}`}},
+        {type:"function_result", call_id:`read-${i}`, name:"read_file", result:"普通读取内容".repeat(100)},
+      ]).flat(),
+      {type:"text",text:"旧材料".repeat(2000)}, userStep("请继续"),
+    ];
+    const reduced = await compressContextHistory(steps,DEFAULT_CONTEXT_COMPRESSION,{
+      force:true, contextWindow:1000, summarize:async()=>""
+    });
+    store.saveHistory(session.id,reduced.history);
+    const checkpoint = createStore(tmpDir).loadHistory(session.id)[0].content[0].text;
+    assert.match(checkpoint,/mail-1/);
+    assert.ok(checkpoint.includes(status));
+    const small = buildExtractiveFallbackSummary(steps, 320);
+    assert.match(small, /mail_send_message \[mail-1\]/);
+    assert.ok(small.includes(status));
+  }
+});
+
+test("a smaller but over-capacity summary falls back before the destination request", async () => {
+  const history = [userStep("旧任务"), {type:"text",text:"记".repeat(26000)}, userStep("保留当前委托")];
+  const res = await compressContextHistory(history, DEFAULT_CONTEXT_COMPRESSION, {
+    force: true, contextWindow: 8000, overheadTokens: 1800, outputReserveTokens: 800,
+    summarize: async () => "记".repeat(12000),
+  });
+  assert.equal(res.mode, "extractive-trim");
+  assert.ok(res.afterTokens + 1800 + 800 <= 8000);
+  assert.ok(JSON.stringify(res.history).includes("保留当前委托"));
+});
+
+test("wire schemas follow host tool grants and revocation while the clock and session stay fixed", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "context-tool-schema-"));
+  t.after(() => fs.rmSync(tmpDir, {recursive:true, force:true}));
+  const store = createStore(tmpDir);
+  const session = store.createSession({title:"工具授权"});
+  const bodies: any[] = [];
+  const model = createModel({
+    providers:[{id:"mock", name:"mock", type:"openai-compatible", models:["assistant"], imageModels:[],
+      billingCurrency:"USD",baseUrl:"https://example.invalid/v1", apiKey:"",enabled:true}],
+    fetchImpl:async (_url, init)=>{
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({choices:[{message:{role:"assistant",content:"已记录。"},finish_reason:"stop"}]});
+    },
+  });
+  for (const mode of ["off", "always", "off"]) {
+    store.writeSettings({hostComputer:{executionMode:mode}});
+    const result = await runTask({
+      sessionId:session.id, modelName:"mock::assistant", userText:"整理任务",
+      userMeta:{sentAt:"2026-12-02T00:00:00Z",clientTimeZone:"Asia/Shanghai"},
+      deps:{store, model, executor:{ call:async()=>({}) }, enableBotTools:true,
+        config:{defaultModel:"mock::assistant",maxSteps:1}},
+    });
+    assert.equal(result.status,"done");
+  }
+  assert.equal(bodies.length,3);
+  const declared = bodies.map(body=>body.tools.map((tool:any)=>tool.function.name));
+  assert.deepEqual(declared.map(names=>names.includes("host_run_shell")), [false,true,false]);
+  assert.deepEqual(bodies[0].tools, bodies[2].tools);
+});
+
+test("overflow on the selected fallback retries the fallback with a smaller history", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fallback-retry-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = createStore(tmpDir);
+  const session = store.createSession({ title: "继续草稿" });
+  store.saveHistory(session.id, [
+    userStep("草拟下周一给小林的邮件"), { type: "text", text: "参考资料 ".repeat(1500) },
+    userStep("不要发送"), { type: "text", text: "等确认" },
+  ]);
+  const attempts: {model: string; tokens: number}[] = [];
+  const primary = "first-256k";
+  const destination = "second-64k";
+  const model = {
+    async nextTurn(opts: any) {
+      if (opts.model === primary) {
+        attempts.push({ model: opts.model, tokens: estimateEffectiveHistoryTokens(opts.input) });
+        const admitted = await opts.prepareFallbackInput(destination);
+        attempts.push({ model: destination, tokens: estimateEffectiveHistoryTokens(admitted) });
+        throw new Error("context length exceeded");
+      }
+      attempts.push({ model: opts.model, tokens: estimateEffectiveHistoryTokens(opts.input) });
+      assert.match(JSON.stringify(opts.input), /继续草拟/);
+      return { text: "草稿已更新", calls: [], outputSteps: [{ type: "text", text: "草稿已更新" }] };
+    },
+    async summarizeTurn() { return {text: "下周一给小林的邮件仍待确认"}; },
+  };
+  const result = await runTask({
+    sessionId: session.id, userText: "继续草拟",
+    deps: {store, model, autoRoute: true, config:{fastModel:primary, defaultModel:destination, maxSteps:1}},
+  });
+  assert.equal(result.status, "done", result.text);
+  assert.deepEqual(attempts.map(row => row.model), [primary, destination, destination]);
+  assert.ok(attempts[2].tokens < attempts[1].tokens);
+});
+
+test("an explicitly selected small route refuses an indivisible prompt before dispatch", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "explicit-admission-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive:true, force:true }));
+  const store = createStore(tmpDir);
+  const session = store.createSession({title:"直接选择小窗口"});
+  let attempts = 0;
+  const result = await runTask({
+    sessionId:session.id, modelName:"custom::small-8k", userText:"合成材料。".repeat(2800),
+    deps:{store, executor:{call:async()=>({})}, config:{maxSteps:1},
+      model:{nextTurn:async()=>{attempts++; return {text:"完成",calls:[]};}}},
+  });
+  assert.equal(attempts,0);
+  assert.equal(result.status,"error");
+});
+
+test("soft compression ceiling does not reject indivisible input that fits the selected model", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soft-context-ceiling-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = createStore(tmpDir);
+  const session = store.createSession({ title: "长材料" });
+  let attempts = 0;
+  const result = await runTask({
+    sessionId: session.id, modelName: "custom::assistant-1m", userText: "任务材料。".repeat(5000),
+    deps: { store, executor: { call: async () => ({}) }, config: { maxSteps: 1, effectiveContextCeiling: 16000 },
+      model: { nextTurn: async () => { attempts++; return {text: "收到", calls: []}; } } },
+  });
+  assert.equal(result.status, "done", result.text);
+  assert.equal(attempts, 1);
 });

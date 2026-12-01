@@ -1135,3 +1135,29 @@ test("Consolidate preview emits per-item diffs & ops for both deterministic and 
   assert.equal(applyFromPlan.count, 3);
   assert.equal(applyFromPlan.appliedOps.untouchedCount, 1);
 });
+
+test("another session inherits the saved preference while a draft-only language request stays local", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-pref-resume-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createStore(dir);
+  const bot = store.ensureAdminBot();
+  const saved = await runBotCollabTool("memory_manage", {
+    action: "save", trigger: "explicit", scope: "global", name: "汇报格式", content: "汇报先写结论",
+  }, { store, senderSessionId: bot.id, senderBot: bot, userText: "记住我喜欢汇报先写结论" });
+  assert.equal(saved.ok, true);
+  let calls = 0;
+  const learned = await runPostTurnMemoryExtraction({
+    store, sessionId: bot.id, botSession: bot, userText: "仅这封用英文，先给我看草稿",
+    assistantText: "草稿已准备好，等你确认。",
+    model: { nextTurn: async () => { throw new Error("unexpected model request"); }, summarizeTurn: async () => { calls += 1; return { text: '{"operations":[]}' }; } },
+  });
+  assert.deepEqual(learned, []);
+  assert.equal(calls, 0);
+  const reopened = createStore(dir);
+  const other = reopened.createSession({ title: "新对话" });
+  const visible = formatBoundedMemoryLines([
+    ...reopened.readSettings().globalMemories, ...(other.memories || []),
+  ]);
+  assert.match(visible, /汇报先写结论/);
+  assert.doesNotMatch(visible, /英文|草稿/);
+});

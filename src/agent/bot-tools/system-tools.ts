@@ -18,7 +18,7 @@ import {
   validateConsolidatedMemoryListWithReport,
 } from "../memory-consolidator.js";
 import { normalizeMemorySettings } from "../../shared/entities.js";
-import { computeInitialNextRun } from "../scheduler.js";
+import { computeInitialNextRun, rescheduledOnceLabel } from "../scheduler.js";
 import { describeCronExpression, resolveScheduleCronConfig } from "../../shared/cron.js";
 import { buildSessionCostSummary } from "../pricing.js";
 import { updateBotComputer } from "../../lib/bot-computer-updater.js";
@@ -937,7 +937,7 @@ export async function handleSystemBotTool(
               : args.time
                 ? nextRepeat === "daily"
                   ? `每天 ${args.time}`
-                  : `${prev.scheduleLabel || ""}`
+                  : prev.scheduleLabel
                 : prev.scheduleLabel;
         const nextRunAt = shouldRecomputeNextRun
           ? computeInitialNextRun({
@@ -955,7 +955,9 @@ export async function handleSystemBotTool(
           ...(args.title ? { title: String(args.title).trim() } : {}),
           ...(args.prompt ? { prompt: String(args.prompt).trim() } : {}),
           repeat: nextRepeat,
-          scheduleLabel: nextLabel,
+          scheduleLabel: nextRepeat === "once" && args.schedule_label === undefined && shouldRecomputeNextRun
+            ? rescheduledOnceLabel(nextLabel, args.time || nextRunAt)
+            : nextLabel,
           nextRunAt,
           ...(args.enabled !== undefined ? { enabled: Boolean(args.enabled) } : {}),
         };

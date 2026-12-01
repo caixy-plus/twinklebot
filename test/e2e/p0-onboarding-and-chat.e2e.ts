@@ -410,7 +410,7 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       priority: "P0",
       featureTier: "F1",
       difficulty: "D2",
-      title: "运行中呼吸工作条浓缩思考摘要(<=9字)及脏工具路径泄漏拦截",
+      title: "运行中单行思考摘要及工具名与路径拦截",
       module: "Thinking Summarizer",
     },
     async () => {

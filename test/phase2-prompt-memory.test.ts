@@ -365,3 +365,24 @@ test("Auto memory extractor: pre-filter skips chatter, fast-tier post-turn extra
   assert.match(wsPrompt, /\/mnt\/c\//);
   assert.match(wsPrompt, /edit_file/);
 });
+
+test("post-turn memory and reflection relay cache-hit zero and leave unknown usage absent", async () => {
+  const { runPostTurnExperienceReflection } = await import("../src/agent/experience-reflector.js");
+  for (const cached of [0, undefined]) {
+    const usageEvents: Record<string, any>[] = [];
+    const result = { text: "{}", usage: { input: 100, output: 10, cached } };
+    const options = {
+      store: {}, sessionId: "usage-" + String(cached), cooldownMs: 0,
+      userText: "记住我以后写周报都要用英文", assistantText: "收到",
+      model: { nextTurn: async () => result, summarizeTurn: async () => result },
+      emit: (event: Record<string, any>) => usageEvents.push(event),
+    };
+    await runPostTurnMemoryExtraction(options);
+    await runPostTurnExperienceReflection({ ...options, hadUserSteer: true });
+    assert.deepEqual(usageEvents.map(event => event.routeTier), ["memory", "reflection"]);
+    for (const event of usageEvents) {
+      assert.equal(Object.hasOwn(event, "cached"), cached !== undefined);
+      assert.equal(event.cached, cached);
+    }
+  }
+});

@@ -14,6 +14,7 @@ import {
   resolvePresetCronExpression,
 } from "../src/shared/cron.js";
 import { computeInitialNextRun, computeNextRun, createScheduler } from "../src/agent/scheduler.js";
+import { compressContextHistory } from "../src/agent/context.js";
 import { runBotCollabTool } from "../src/agent/bot-tools.js";
 import { createStore } from "../src/store/index.js";
 import { createServer } from "../src/server/index.js";
@@ -259,10 +260,10 @@ test("HTTP /api/schedules & schedule_manage tool support cron creation, validati
     await fetch(`${baseUrl}/api/schedules/${goodPost.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cron: "*/15 * * * *", scheduleLabel: "每 15 分钟" }),
+      body: JSON.stringify({ cron: "7 * * * *", scheduleLabel: "每小时第 7 分" }),
     })
   ).json();
-  assert.equal(patchCron.cron, "*/15 * * * *");
+  assert.equal(patchCron.cron, "7 * * * *");
   assert.notEqual(patchCron.nextRunAt, prevNext);
 
   const patchDaily: any = await (
@@ -307,6 +308,15 @@ test("HTTP /api/schedules & schedule_manage tool support cron creation, validati
   ).json();
   assert.equal(patchOnce.repeat, "once");
   assert.equal(patchOnce.cron, undefined);
+
+  const later = "2030-01-07T10:00:00+08:00";
+  const moved = await fetch(`${baseUrl}/api/schedules/${presetHourlyPost.id}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nextRunAt: later }),
+  });
+  const movedItem: any = await moved.json();
+  assert.equal(movedItem.scheduleLabel, `单次 ${later}`);
+  assert.equal(movedItem.nextRunAt, later);
 
   // 5. Bot tool schedule_manage supports create/update/list with cron, preset-to-cron, & blocks bad cron
   const toolBad: any = await runBotCollabTool(
@@ -554,4 +564,51 @@ test("Phase 6 P2-4: fixed N-day interval avoids month-end jitter, admin schedule
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("rescheduled one-shot draft reminder survives reload and fires only on the corrected date", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-reschedule-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const store = createStore(tmp);
+  const bot = store.ensureAdminBot();
+  const ctx = { store, senderSessionId: bot.id, senderBot: bot };
+  const friday = "2026-12-04T09:00:00+08:00";
+  const monday = "2026-12-07T09:00:00+08:00";
+  const created = await runBotCollabTool("schedule_manage", {
+    action: "create", repeat: "once", time: friday, title: "邮件", prompt: "准备材料",
+  }, ctx);
+  assert.equal(created.ok, true);
+  const updated = await runBotCollabTool("schedule_manage", {
+    action: "update", schedule: created.schedule.id, time: monday, prompt: "只起草给小林的邮件，等我确认",
+  }, ctx);
+  assert.equal(updated.ok, true);
+  const archived = await compressContextHistory([
+    { type: "user_input", content: [{ type: "text", text: `Original date ${friday}. ${"Original notes. ".repeat(150)}` }] },
+    { type: "user_input", content: [{ type: "text", text: `改为 ${monday}，只起草给小林的邮件，等我确认。` }] },
+    { type: "function_call", id: "update-1", name: "schedule_manage", arguments: { action: "update" } },
+    { type: "function_result", call_id: "update-1", name: "schedule_manage", result: JSON.stringify(updated) },
+    { type: "text", text: "整理过程中的其他资料。".repeat(600) },
+    { type: "user_input", content: [{ type: "text", text: "查看近况。" }] },
+  ], { enabled: true, triggerPercent: 50, customInstruction: "" }, { force: true, contextWindow: 1200 });
+  assert.ok(archived.changed);
+  store.saveHistory(bot.id, archived.history);
+  const reopened = createStore(tmp);
+  const [reminder] = reopened.readSchedules();
+  assert.equal(reminder.nextRunAt, new Date(monday).toISOString());
+  assert.equal(reminder.scheduleLabel, `单次 ${monday}`);
+  const recovered = reopened.loadHistory(bot.id);
+  const latestRequest = recovered.flatMap(step => step.content ?? [])
+    .map(part => part.text ?? "").join("\n");
+  assert.ok(latestRequest.includes(monday));
+  assert.match(latestRequest, /只起草给小林的邮件/);
+  const calls: string[] = [];
+  const runner = { start: (_sid: string, prompt: string) => calls.push(prompt) };
+  const scheduler = createScheduler({ store: reopened, runner });
+  const clock = t.mock.method(Date, "now", () => Date.parse(friday));
+  assert.deepEqual(scheduler.tick(), []);
+  clock.mock.mockImplementation(() => Date.parse(monday));
+  assert.deepEqual(scheduler.tick(), [reminder.id]);
+  assert.deepEqual(createScheduler({ store: createStore(tmp), runner }).tick(), []);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /只起草给小林的邮件，等我确认/);
 });

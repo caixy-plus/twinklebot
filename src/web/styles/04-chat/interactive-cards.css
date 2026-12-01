@@ -504,6 +504,7 @@
 .live-working-stop-btn {
   margin-left: auto;
   flex-shrink: 0;
+  white-space: nowrap;
   padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid rgba(251, 43, 62, 0.34);
@@ -571,7 +572,7 @@
   align-items: center;
   gap: 8px;
   width: fit-content;
-  max-width: min(88%, 680px);
+  max-width: min(100%, 680px);
   margin: 0 auto 8px 0;
   padding: 6px 8px 6px 12px;
   border-radius: 999px;
@@ -583,7 +584,7 @@
 }
 
 .live-working-text {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   line-height: 1.4;
   white-space: nowrap;

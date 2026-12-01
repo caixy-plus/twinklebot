@@ -309,12 +309,18 @@ export function estimateHistoryChars(input: any[]): number {
 export interface CompressionBudgetOptions {
   contextWindow?: number;
   overheadTokens?: number;
+  outputReserveTokens?: number;
   inTurnStep?: boolean;
   /**
    * Empirical calibration multiplier (>= 1.0) derived from API `usage.input / localEstimatedInput`
    * so dense code/JSON/images never overrun the real tokenizer window.
    */
   tokenScale?: number;
+}
+
+// The drivers use provider-default output caps. Keep modest reply space even at high trigger percentages.
+export function contextReplyReserve(window: number): number {
+  return Math.min(4096, Math.ceil(window * 0.1));
 }
 
 export interface ResolvedCompressionBudgets {
@@ -362,7 +368,7 @@ export function resolveCompressionTokenBudgets(
   );
   const pct = Math.min(95, Math.max(30, Number(rules?.triggerPercent) || 75));
   const triggerTokens = Math.round(contextWindow * (pct / 100));
-  const effectiveTriggerTokens = options?.inTurnStep
+  const costTrigger = options?.inTurnStep
     ? Math.max(
         triggerTokens,
         Math.min(
@@ -371,6 +377,8 @@ export function resolveCompressionTokenBudgets(
         )
       )
     : triggerTokens;
+  const outputReserve = Math.max(0, Math.round(options?.outputReserveTokens || 0));
+  const effectiveTriggerTokens = Math.min(costTrigger, contextWindow - outputReserve);
   const tokenScale = Math.min(2.5, Math.max(1, Number(options?.tokenScale) || 1));
   const scaledEffectiveTrigger = Math.round(effectiveTriggerTokens / tokenScale);
   const overheadTokens = Math.max(0, Math.round(options?.overheadTokens || 0));
@@ -533,6 +541,16 @@ function truncateMiddleText(text: string, maxChars: number): string {
   return `${text.slice(0, head)}\n...[middle omitted]...\n${text.slice(-tail)}`;
 }
 
+export function buildPersonalAssistantSummaryInstruction(summaryWordCap: number, customInstruction = ""): string {
+  return [
+    "You are a context compression assistant. Compress earlier conversation turns and tool calls into a structured 4-section memory summary using these exact section headers: [Core Goals & Constraints], [Completed Decisions], [Key Files & Environment], and [Pending Tasks & Next Steps].",
+    "Write in the primary language of the conversation. Preserve the latest correction, people, dates, time zones, and whether actions are drafted, authorized or completed. Keep one-time instructions scoped to their task.",
+    "Preserve exact file paths, ports, identifiers and relevant tool results. Merge the prior summary with later turns and remove superseded details.",
+    `Keep the summary under approximately ${summaryWordCap} characters or words. Record only facts supported by the conversation.`,
+    ...(customInstruction ? [`Additional retention rule: ${customInstruction}`] : []),
+  ].join("\n");
+}
+
 export function prepareIncrementalSummaryInput(
   olderSteps: any[],
   maxChars = 24000
@@ -560,12 +578,12 @@ export function prepareIncrementalSummaryInput(
           .trim();
         if (cleaned) priorParts.push(cleaned);
       } else {
-        deltaLines.push(`User: ${joined.slice(0, 1200)}`);
+        deltaLines.push(`User: ${truncateMiddleText(joined, 1200)}`);
       }
     } else if (step.type === "model_output" || step.type === "text") {
       const joined = extractStepTexts(step);
       if (joined) {
-        deltaLines.push(`Assistant: ${joined.slice(0, 1200)}`);
+        deltaLines.push(`Assistant: ${truncateMiddleText(joined, 1200)}`);
       }
     } else if (step.type === "function_call" && step.name) {
       let argsPreview = "";
@@ -581,7 +599,7 @@ export function prepareIncrementalSummaryInput(
     }
   }
 
-  const priorSummary = priorParts.join("\n").trim().slice(0, 3200);
+  const priorSummary = truncateMiddleText(priorParts.join("\n").trim(), 3200);
   const rawDelta = deltaLines.join("\n").trim();
   const deltaBudget = priorSummary ? Math.max(4000, maxChars - priorSummary.length - 200) : maxChars;
   const deltaTranscript = truncateMiddleText(rawDelta, deltaBudget);
@@ -714,6 +732,20 @@ export function pruneScreenshotsOlderThanTurns(
   });
 }
 
+// A notification, draft or mutation receipt carries completion/approval state that later reads cannot reconstruct.
+const ASSISTANT_ACTION_TOOLS = new Set([
+  "mail_send_message", "send_bot_message", "send_file", "propose_draft", "create_bot", "create_bot_group",
+  "write_file", "host_write_file", "generate_image",
+]);
+
+function isAssistantAction(call: { name: string; arguments?: { action?: string } }): boolean {
+  if (ASSISTANT_ACTION_TOOLS.has(call.name)) return true;
+  if (call.name === "schedule_manage" || call.name === "memory_manage") {
+    return Boolean(call.arguments?.action && !call.arguments.action.startsWith("list"));
+  }
+  return false;
+}
+
 /**
  * Deterministic zero-LLM extractive summary builder used when strategy === "trim" or LLM summarization fails.
  */
@@ -727,6 +759,9 @@ export function buildExtractiveFallbackSummary(
   const userRequests: string[] = [];
   const assistantNotes: string[] = [];
   const toolNames = new Set<string>();
+  const pendingTools = new Map<string, { name: string; arguments?: { action?: string } }>();
+  const actionReceipts: string[] = [];
+  const receipts: string[] = [];
   const fileRefs = new Set<string>();
   const FILE_REF_RE = /\b(?:src|test|public|dist|executor|scripts|data)\/[\w./-]+\b/g;
 
@@ -741,7 +776,7 @@ export function buildExtractiveFallbackSummary(
         txt !== "Current desktop screen:"
       ) {
         const compact = txt.replace(/\s+/g, " ").trim();
-        userRequests.push(compact.length > 140 ? `${compact.slice(0, 137)}...` : compact);
+        userRequests.push(truncateMiddleText(compact, 140));
         for (const m of compact.match(FILE_REF_RE) || []) fileRefs.add(m);
       }
     } else if (step.type === "model_output" || step.type === "text") {
@@ -757,6 +792,7 @@ export function buildExtractiveFallbackSummary(
       }
     } else if (step.type === "function_call" && step.name) {
       toolNames.add(String(step.name));
+      if (typeof step.id === "string") pendingTools.set(step.id, step);
       try {
         for (const m of JSON.stringify(step.arguments || {}).match(FILE_REF_RE) || []) {
           fileRefs.add(m);
@@ -764,16 +800,35 @@ export function buildExtractiveFallbackSummary(
       } catch {
         // ignore
       }
+    } else if (step.type === "function_result" && typeof step.result === "string") {
+      const call = pendingTools.get(step.call_id);
+      if (!call) continue;
+      const preview = truncateMiddleText(step.result.replace(/\s+/g, " ").trim(), 170);
+      const group = isAssistantAction(call) ? actionReceipts : receipts;
+      group.push(`${call.name} [${step.call_id}]: ${preview}`);
+      pendingTools.delete(step.call_id);
     }
   }
 
+  for (const [id, call] of pendingTools) {
+    const group = isAssistantAction(call) ? actionReceipts : receipts;
+    group.push(`${call.name} [${id}]: no result recorded`);
+  }
+
   const sections: string[] = [];
-  if (priorSummary) {
-    sections.push(`[Carried-Over Prior Summary]\n${priorSummary.slice(0, Math.floor(maxChars * 0.45))}`);
+  if (actionReceipts.length > 0) {
+    // Most recent first so a tight total budget keeps the latest status.
+    sections.push(`[Recorded Action Outcomes, newest first]\n${actionReceipts.slice(-3).reverse().join("\n")}`);
   }
   if (userRequests.length > 0) {
     const keptReqs = userRequests.slice(-6).map((r, i) => `${i + 1}. ${r}`).join("\n");
-    sections.push(`[Earlier User Instructions]\n${keptReqs}`);
+    sections.push(`[Earlier User Instructions, in order; later corrections take precedence]\n${keptReqs}`);
+  }
+  if (receipts.length > 0) {
+    sections.push(`[Other Tool Outcomes]\n${receipts.slice(-3).join("\n")}`);
+  }
+  if (priorSummary) {
+    sections.push(`[Prior Summary, before the instructions above]\n${truncateMiddleText(priorSummary, Math.floor(maxChars * 0.35))}`);
   }
   if (assistantNotes.length > 0) {
     const keptNotes = assistantNotes.slice(-4).map((n) => `- ${n}`).join("\n");
@@ -915,6 +970,7 @@ export async function compressContextHistory(
   const budgetOpts: CompressionBudgetOptions = {
     contextWindow: options?.contextWindow,
     overheadTokens: options?.overheadTokens,
+    outputReserveTokens: options?.outputReserveTokens,
     inTurnStep: options?.inTurnStep,
     tokenScale: options?.tokenScale,
   };
@@ -958,6 +1014,11 @@ export async function compressContextHistory(
 
   const { historyTokenBudget } = resolveCompressionTokenBudgets(rules, budgetOpts);
   const { older, recent } = splitHistoryForSummary(compacted, rules, budgetOpts);
+  // Trigger pressure may be below the available physical input capacity.
+  const fitsWindow = (steps: any[]) =>
+    (estimateEffectiveHistoryTokens(steps) + (budgetOpts.overheadTokens || 0)) *
+      Math.max(1, budgetOpts.tokenScale || 1) + (budgetOpts.outputReserveTokens || 0) <=
+    (budgetOpts.contextWindow || DEFAULT_MODEL_CONTEXT_WINDOW);
   const maxRecentTokens = Math.max(200, Math.floor(historyTokenBudget * 0.85));
   const boundRecent = (steps: any[]) =>
     estimateEffectiveHistoryTokens(steps) > maxRecentTokens
@@ -980,18 +1041,21 @@ export async function compressContextHistory(
         if (summaryText) {
           const enrichedSummary = appendFileOpsToSummary(summaryText, older);
           const merged = applyCompressedSummary(enrichedSummary, boundRecent(recent));
-          return {
-            changed: true,
-            history: merged,
-            strategy: "summary",
-            mode: "summary",
-            beforeSteps,
-            afterSteps: merged.length,
-            beforeChars,
-            afterChars: estimateHistoryChars(merged),
-            beforeTokens,
-            afterTokens: estimateHistoryTokens(merged),
-          };
+          const afterTokens = estimateHistoryTokens(merged);
+          if (afterTokens < beforeTokens && fitsWindow(merged)) {
+            return {
+              changed: true,
+              history: merged,
+              strategy: "summary",
+              mode: "summary",
+              beforeSteps,
+              afterSteps: merged.length,
+              beforeChars,
+              afterChars: estimateHistoryChars(merged),
+              beforeTokens,
+              afterTokens,
+            };
+          }
         }
       } catch {
         // Fall through to zero-LLM extractive archive below
@@ -1006,7 +1070,7 @@ export async function compressContextHistory(
       const enrichedExtractive = appendFileOpsToSummary(extractive, older);
       const merged = applyCompressedSummary(enrichedExtractive, boundRecent(recent));
       const afterTokens = estimateHistoryTokens(merged);
-      const changed = merged.length < beforeSteps || afterTokens < beforeTokens;
+      const changed = afterTokens < beforeTokens && fitsWindow(merged);
       if (changed) {
         return {
           changed: true,

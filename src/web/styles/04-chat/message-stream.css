@@ -302,49 +302,6 @@
 
 /* ==================== GROKBOT CONVERSATIONAL UX, INLINE CARDS & FEEDBACK ==================== */
 
-/* Multi-Bubble Stacked IM Groups */
-.msg-bubble-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-width: 100%;
-  min-width: 0;
-}
-
-.msg-group.is-bot .msg-bubble-stack {
-  align-items: flex-start;
-}
-
-.msg-group.is-user .msg-bubble-stack {
-  align-items: flex-end;
-}
-
-.msg-group.is-bot .msg-bubble.is-first {
-  border-radius: 18px 18px 18px 6px;
-}
-.msg-group.is-bot .msg-bubble.is-middle {
-  border-radius: 6px 18px 18px 6px;
-}
-.msg-group.is-bot .msg-bubble.is-last {
-  border-radius: 6px 18px 18px 18px;
-}
-.msg-group.is-bot .msg-bubble.is-single {
-  border-radius: 18px 18px 18px 6px;
-}
-
-.msg-group.is-user .msg-bubble.is-first {
-  border-radius: 18px 18px 6px 18px;
-}
-.msg-group.is-user .msg-bubble.is-middle {
-  border-radius: 18px 6px 6px 18px;
-}
-.msg-group.is-user .msg-bubble.is-last {
-  border-radius: 18px 6px 18px 18px;
-}
-.msg-group.is-user .msg-bubble.is-single {
-  border-radius: 18px 18px 6px 18px;
-}
-
 .msg-bubble.is-interim-bubble {
   opacity: 0.94;
 }

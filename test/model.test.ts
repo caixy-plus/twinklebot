@@ -269,17 +269,17 @@ test("Phase 5 P1-1: gemini driver sets thinking_summaries=none when thinkingLeve
 
   const model = createModel({ client: fakeClient });
   await model.nextTurn({
-    model: "gemini-4-hydrogen",
+    model: "gemini-3.6-flash",
     thinkingLevel: "minimal",
     input: [{ type: "user_input", content: [{ type: "text", text: "hi" }] }],
   });
   await model.nextTurn({
-    model: "gemini-4-hydrogen",
+    model: "gemini-3.6-flash",
     thinkingLevel: "none",
     input: [{ type: "user_input", content: [{ type: "text", text: "hi" }] }],
   });
   await model.nextTurn({
-    model: "gemini-4-hydrogen",
+    model: "gemini-3.6-flash",
     thinkingLevel: "low",
     input: [{ type: "user_input", content: [{ type: "text", text: "hi" }] }],
   });

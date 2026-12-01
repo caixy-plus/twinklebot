@@ -65,7 +65,7 @@ test("reduceSessionEvent handles user, thought, tool_call/tool_result, thinking_
     args: { command: "ls -la" },
   }).next;
   assert.equal(state.stepCount, 1);
-  assert.equal(state.traceItems[1].status, "pending");
+  assert.equal(state.traceItems.find((item: any) => item.callId === "c-1").status, "pending");
 
   state = ssr.reduceSessionEvent(state, {
     type: "tool_result",
@@ -73,7 +73,7 @@ test("reduceSessionEvent handles user, thought, tool_call/tool_result, thinking_
     name: "run_shell",
     result: { exit_code: 0, stdout: "ok" },
   }).next;
-  assert.equal(state.traceItems[1].status, "ok");
+  assert.equal(state.traceItems.find((item: any) => item.callId === "c-1").status, "ok");
 
   // 4. answer + done append assistant message and reset liveThinkingSummary
   state = ssr.reduceSessionEvent(state, {
@@ -162,6 +162,74 @@ test("reduceSessionEvent manages ChoiceCard and ApprovalCard lifecycle in live v
   }).next;
   const resolvedApproval = state.streamItems.find((it: any) => it.callId === "ap-1");
   assert.equal(resolvedApproval.resolved, true);
+});
+
+test("execution trace keeps the latest 100 entries by time and patches a live result in place", () => {
+  let state = ssr.createInitialState();
+  const at = (second: number) => new Date(Date.UTC(2026, 11, 1, 0, 0, second)).toISOString();
+  for (let step = 1; step <= 105; step++) {
+    state = ssr.reduceSessionEvent(state, {
+      type: "action", callId: String(step), name: "check_" + step, at: at(step),
+    }, { replay: true }).next;
+  }
+  assert.equal(state.traceItems.length, 100);
+  assert.equal(state.traceItems[0].name, "check_105");
+  assert.equal(state.traceItems.at(-1).name, "check_6");
+  assert.equal(state.stepCount, 105);
+
+  state = ssr.reduceSessionEvent(state, { type: "thought", at: at(20), text: "迟到的同秒记录" }).next;
+  assert.equal(state.traceItems[0].name, "check_105");
+  assert.equal(state.traceItems.findIndex((item: any) => item.text === "迟到的同秒记录"), 85);
+
+  state = ssr.reduceSessionEvent(state, { type: "action", callId: "new", name: "new_check", at: at(106) }).next;
+  const pending = state.traceItems[0];
+  assert.equal(pending.status, "pending");
+  state = ssr.reduceSessionEvent(state, {
+    type: "result", callId: "new", name: "new_check", at: at(108), result: { ok: true },
+  }).next;
+  assert.equal(state.traceItems.length, 100);
+  assert.equal(state.traceItems[0].id, pending.id);
+  assert.equal(state.traceItems[0].status, "ok");
+});
+
+test("tool progress updates the working status without adding chat bubbles in live or replayed turns", () => {
+  for (const replay of [false, true]) {
+    let state = { ...ssr.createInitialState(), sessionStatus: "running" };
+    const apply = (event: Record<string, unknown>) => {
+      state = ssr.reduceSessionEvent(state, event, { replay }).next;
+    };
+    apply({ type: "user", seq: 1, text: "查一下缓存" });
+    apply({ type: "assistant_text", seq: 2, text: "正在查文档", interim: true });
+    assert.equal(state.liveThinkingSummary, "正在查文档");
+    apply({ type: "action", seq: 3, callId: "search", name: "web_search" });
+    apply({ type: "assistant_text", seq: 4, text: "正在核对源码", interim: true });
+    assert.equal(state.liveThinkingSummary, "正在核对源码");
+    assert.equal(state.streamItems.filter((item: any) => item.kind === "message").length, 1);
+
+    apply({ type: "answer", seq: 5, text: "结论\n\n测试方法" });
+    assert.equal(state.liveThinkingSummary, "");
+    const replies = state.streamItems.filter((item: any) => item.kind === "message" && !item.isUser);
+    assert.deepEqual(replies.map((item: any) => item.text), ["结论\n\n测试方法"]);
+
+    apply({ type: "assistant_text", seq: 6, text: "插话前已给出的回答", interim: true, interimKind: "partial_answer" });
+    assert.equal(state.streamItems.at(-1).text, "插话前已给出的回答");
+  }
+});
+
+test("MessageGroup keeps Markdown paragraphs and rich content together in one reply bubble", () => {
+  const html = ssr.renderStreamItemToStaticMarkup({
+    kind: "message",
+    id: "answer-1",
+    seq: 1,
+    text: "先看 **结论**。\n\n第二段有[来源](https://example.com)。\n\n| 项目 | 结果 |\n| --- | --- |\n| 缓存 | 命中 |\n\n```txt\nsample\n```\n\n<svg viewBox=\"0 0 10 10\">\n\n<rect width=\"10\" height=\"10\"/>\n</svg>",
+    isUser: false,
+  });
+  assert.equal((html.match(/class="msg-bubble bot-bubble\b/g) || []).length, 1);
+  assert.match(html, /<p>先看 <strong>结论<\/strong>。<\/p>/);
+  assert.match(html, /<p>第二段有<a/);
+  assert.match(html, /<td>命中<\/td>/);
+  assert.match(html, /class="msg-code-block"/);
+  assert.match(html, /data-preview-kind="svg"/);
 });
 
 test("MessageGroup, MarkdownRenderer, MarkupPreviewCard, and InteractiveCards render declarative markup", () => {

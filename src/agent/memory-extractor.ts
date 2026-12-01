@@ -429,7 +429,7 @@ export async function runPostTurnMemoryExtraction({
           routeLabel: "记忆提炼",
           input: info.usage.input ?? 0,
           output: info.usage.output ?? 0,
-          ...(info.usage.cached ? { cached: info.usage.cached } : {}),
+          ...(info.usage.cached !== undefined ? { cached: info.usage.cached } : {}),
           ...(info.usage.thoughts ? { thoughts: info.usage.thoughts } : {}),
         });
       }

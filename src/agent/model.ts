@@ -313,6 +313,7 @@ export function createModel({
       fallbackModel,
       thinkingLevel = "high",
       timeoutMs: planTimeoutMs = 12000,
+      sessionId,
       systemInstruction,
       input,
       signal,
@@ -322,6 +323,7 @@ export function createModel({
         fallbackModel,
         thinkingLevel,
         timeoutMs: planTimeoutMs,
+        sessionId,
         systemInstruction,
         tools: undefined,
         input,
@@ -334,6 +336,7 @@ export function createModel({
       fallbackModel = "gemini-4-argon",
       thinkingLevel = "low",
       timeoutMs: summaryTimeoutMs = 8000,
+      sessionId,
       systemInstruction,
       input,
       signal,
@@ -343,6 +346,7 @@ export function createModel({
         fallbackModel,
         thinkingLevel,
         timeoutMs: summaryTimeoutMs,
+        sessionId,
         systemInstruction,
         tools: undefined,
         input,
@@ -353,8 +357,10 @@ export function createModel({
     async nextTurn({
       model,
       fallbackModel,
+      prepareFallbackInput,
       thinkingLevel = "low",
       timeoutMs: callTimeoutMs,
+      sessionId,
       systemInstruction,
       tools,
       input,
@@ -374,8 +380,12 @@ export function createModel({
         const res = await primary.driver.nextTurn({
           model: primary.model,
           fallbackModel: sameProviderFallback,
+          prepareFallbackInput: sameProviderFallback && prepareFallbackInput
+            ? () => prepareFallbackInput(fallbackModel)
+            : undefined,
           thinkingLevel,
           timeoutMs: callTimeoutMs,
+          sessionId,
           systemInstruction,
           tools,
           input,
@@ -401,13 +411,16 @@ export function createModel({
             ...(isBillingQuota ? { cooldownMs: 15 * 60_000 } : {}),
           });
           const fb = resolveTargetDriver(fallbackModel);
+          const fallbackInput = prepareFallbackInput ? await prepareFallbackInput(fallbackModel) : input;
+          signal?.throwIfAborted();
           const fbRes = await fb.driver.nextTurn({
             model: fb.model,
             thinkingLevel,
             timeoutMs: callTimeoutMs,
+            sessionId,
             systemInstruction,
             tools,
-            input,
+            input: fallbackInput,
             signal,
           });
           if (fbRes && !fbRes.usedProviderId && fb.provider?.id) {

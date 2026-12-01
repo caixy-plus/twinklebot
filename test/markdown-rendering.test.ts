@@ -7,10 +7,8 @@ import {
   isSafeMarkdownUrl,
   splitTableRowCells,
 } from "../public/dist/markdown-utils.js";
-import {
-  extractMessageSegments,
-  splitIntoMessageChunksWithMarkup,
-} from "../public/dist/preview-utils.js";
+import { extractMessageSegments } from "../public/dist/preview-utils.js";
+import { ssr } from "./helpers/react-test-helpers.js";
 
 test("parseMarkdownBlocks parses GFM tables including the visitor IP table from user screenshot", () => {
   const md = [
@@ -69,7 +67,7 @@ test("extractMessageSegments supports 4-backtick outer fences containing 3-backt
   assert.equal(fences[1].code, "print('ok')");
 });
 
-test("splitIntoMessageChunksWithMarkup merges short intro or heading with following GFM table", () => {
+test("a reply renders the introduction and GFM table in order", () => {
   const raw = [
     "第一段独立总结。",
     "",
@@ -80,11 +78,9 @@ test("splitIntoMessageChunksWithMarkup merges short intro or heading with follow
     "| 17.166.20.190 | 美国 | 1 |",
   ].join("\n");
 
-  const chunks = splitIntoMessageChunksWithMarkup(raw);
-  assert.equal(chunks.length, 2);
-  assert.equal(chunks[0], "第一段独立总结。");
-  assert.ok(chunks[1].startsWith("访客明细如下："));
-  assert.ok(chunks[1].includes("| IP | 地区 | 访问次数 |"));
+  const html = ssr.renderMarkdownToStaticMarkup(raw);
+  assert.match(html, /<p>第一段独立总结。<\/p><p>访客明细如下：<\/p>[\s\S]*<table/);
+  assert.match(html, /<td>17\.166\.20\.190<\/td><td>美国<\/td><td>1<\/td>/);
 });
 
 test("tokenizeInlineMarkdown handles bold, italic, strikethrough, code, links, snake_case protection, and blocks javascript: URLs", () => {

@@ -349,6 +349,7 @@ export function buildPlannerPrompt({
 }
 
 export interface PlanRouteOptions {
+  sessionId?: string;
   model?: ModelAdapter | null;
   rawUserText?: string;
   recentContext?: string;
@@ -375,6 +376,7 @@ export interface PlanRouteResult {
  * Plans the route for a new turn.
  */
 export async function planRoute({
+  sessionId,
   model,
   rawUserText = "",
   recentContext = "",
@@ -449,6 +451,7 @@ export async function planRoute({
         ? AbortSignal.any([signal, timeoutCtrl.signal])
         : timeoutCtrl.signal;
     const turnPromise = model.planTurn({
+      sessionId,
       model: plannerModel,
       thinkingLevel: "low",
       timeoutMs,

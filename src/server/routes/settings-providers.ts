@@ -860,8 +860,8 @@ export async function handleSettingsProvidersRoutes(
             }
             if (r.maxTurnUsd !== undefined) {
               const v = Number(r.maxTurnUsd);
-              if (!Number.isFinite(v) || v < 0.05 || v > 10) {
-                return sendJson(res, 400, { error: "routing.maxTurnUsd must be between 0.05 and 10" });
+              if (r.maxTurnUsd !== 0 && (!Number.isFinite(v) || v < 0.05 || v > 10)) {
+                return sendJson(res, 400, { error: "routing.maxTurnUsd must be 0 (unlimited) or between 0.05 and 10" });
               }
             }
             const cur = ctx.getMergedSettings().routing;

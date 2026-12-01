@@ -88,6 +88,7 @@ test("store encrypts vault.json & mail-auth.json on disk and policy denies readi
   const sysPrompt = buildSystemInstruction({ enableBotTools: true, vaultItems: pub });
   assert.ok(!sysPrompt.includes("UltraSecretPassword!2026"));
   assert.ok(sysPrompt.includes("vault_manage get_secret"));
+  assert.match(sysPrompt, /For an authorized login.*verified.*vault_manage.*before.*request_credential/);
 
   // Policy guardrails deny vault.json, .vault.key, and .vault.dpapi
   for (const sensitivePath of [

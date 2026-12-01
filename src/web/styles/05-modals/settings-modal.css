@@ -1331,3 +1331,18 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.settings-routing-mode-row > .settings-select-host {
+  flex: 0 0 6rem;
+}
+
+.settings-budget-controls {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-budget-controls > .settings-select-host {
+  flex: 0 0 6rem;
+}

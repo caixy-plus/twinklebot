@@ -184,6 +184,14 @@ test("routing settings persist with validation", async (t) => {
   assert.equal(saved.status, 200);
   assert.deepEqual(saved.json.routing, { smartRouter: true, mode: "economy", maxTurnUsd: 0.2 });
 
+  assert.equal((await call("POST", "/api/settings", { routing: { maxTurnUsd: 0 } })).status, 200);
+  assert.deepEqual((await call("GET", "/api/settings")).json.routing, {
+    smartRouter: true, mode: "economy", maxTurnUsd: 0,
+  });
+  for (const maxTurnUsd of [null, false, "", "0", 0.01]) {
+    assert.equal((await call("POST", "/api/settings", { routing: { maxTurnUsd } })).status, 400);
+  }
+
   assert.equal((await call("POST", "/api/settings", { routing: { mode: "turbo" } })).status, 400);
   assert.equal((await call("POST", "/api/settings", { routing: { maxTurnUsd: 50 } })).status, 400);
 });

@@ -513,61 +513,6 @@ export function extractMessageSegments(rawText = "") {
 }
 
 /**
- * Splits assistant messages into multi-bubble chunks while keeping BOTH fenced code blocks,
- * GFM tables, AND unfenced HTML / HTM / SVG snippets atomic across blank lines.
- */
-export function splitIntoMessageChunksWithMarkup(rawText = "") {
-  const segments = extractMessageSegments(rawText);
-  if (segments.length === 0) return [];
-
-  const rawChunks: string[] = [];
-  for (const seg of segments) {
-    if (seg.type === "fence") {
-      rawChunks.push(seg.raw.trim());
-    } else if (seg.type === "raw_markup") {
-      rawChunks.push(seg.code.trim());
-    } else {
-      const parts = seg.text
-        .split(/\n\s*\n/)
-        .map((s: string) => s.trim())
-        .filter(Boolean);
-      rawChunks.push(...parts);
-    }
-  }
-
-  if (rawChunks.length <= 1) return rawChunks;
-
-  const merged: string[] = [];
-  for (let i = 0; i < rawChunks.length; i += 1) {
-    const cur = rawChunks[i];
-    // Merge standalone headings (`#`..`######`) or short intro label ending with `:`/`:` right before a table/code block
-    const isStandaloneHeading = /^#{1,6}\s+[^\n]+$/.test(cur);
-    const nextChunk = i + 1 < rawChunks.length ? rawChunks[i + 1] : "";
-    const nextIsTableOrFence =
-      nextChunk &&
-      (/^\|.+\|\s*\n\s*\|[\s:-]+\|/m.test(nextChunk) ||
-        /^(?:`{3,}|~{3,})/.test(nextChunk));
-    const isShortIntroBeforeTable =
-      nextIsTableOrFence &&
-      !cur.includes("\n") &&
-      cur.length <= 90 &&
-      /[:：]$/.test(cur);
-
-    if ((isStandaloneHeading || isShortIntroBeforeTable) && i + 1 < rawChunks.length) {
-      merged.push(`${cur}\n\n${rawChunks[i + 1]}`);
-      i += 1;
-    } else {
-      merged.push(cur);
-    }
-  }
-
-  if (merged.length > 5) {
-    return [...merged.slice(0, 4), merged.slice(4).join("\n\n")];
-  }
-  return merged;
-}
-
-/**
  * Builds a complete, isolated HTML5 `srcdoc` string for `<iframe sandbox="allow-scripts allow-forms">`.
  */
 export function buildPreviewSrcdoc(

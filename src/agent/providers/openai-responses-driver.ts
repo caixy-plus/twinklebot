@@ -1,3 +1,4 @@
+import { isCacheKeyRejection, isOfficialOpenAiEndpoint, resolveContextPolicy, sessionCacheKey } from "./context-policy.js";
 import type { ModelTurnResult, ToolCall } from "../../shared/config.js";
 import {
   isModelUnavailableError,
@@ -7,8 +8,17 @@ import {
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
 import { inferImageMimeType, parseToolArguments } from "./gemini-driver.js";
 
-function mapThinkingToReasoningEffort(thinkingLevel = ""): string {
+function mapThinkingToReasoningEffort(thinkingLevel: string, model: string, official: boolean): string {
   const lvl = String(thinkingLevel || "").trim().toLowerCase();
+  const gpt6 = official && /^gpt-6(?:\.1-terra|\.2-(?:sol|astra)|-luna)(?:-\d{4}-\d{2}-\d{2})?$/i.test(model);
+  if (gpt6) {
+    if (lvl === "none" || lvl === "off") {
+      return /^gpt-6(?:\.1-terra|-luna)/i.test(model) ? "none" : "low";
+    }
+    if (lvl === "minimal") return "low";
+    return ["low", "medium", "high", "xhigh", "max"].includes(lvl) ? lvl : "";
+  }
+  if (!/^(?:o\d|gpt-5)/i.test(model)) return "";
   if (lvl === "none" || lvl === "off") return "";
   if (lvl === "minimal" || lvl === "low") return "low";
   if (lvl === "medium") return "medium";
@@ -370,7 +380,7 @@ export function responsesObjectToTurn(
     usage: {
       input: inputTokens,
       output: outputTokens,
-      ...(cachedTokens > 0 ? { cached: cachedTokens } : {}),
+      ...(u.input_tokens_details?.cached_tokens != null ? { cached: cachedTokens } : {}),
       ...(thoughtTokens > 0 ? { thoughts: thoughtTokens } : {}),
       ...(totalTokens > 0 ? { total: totalTokens } : {}),
     },
@@ -469,6 +479,8 @@ export function createOpenAiResponsesDriver({
       `HTTP ${res.status}`;
     const err: any = new Error(msg);
     err.status = res.status;
+    err.httpRequestRejected = true;
+    err.rejectedCacheKey = isCacheKeyRejection(res.status, String(msg), parsed?.error?.param);
     const retryAfterMs = parseRetryAfterHeaderMs(res);
     if (retryAfterMs !== undefined) {
       err.retryAfterMs = retryAfterMs;
@@ -476,14 +488,22 @@ export function createOpenAiResponsesDriver({
     throw err;
   }
 
-  async function readSseResponsesStream(
+  function parseResponseJson(rawText: string): Record<string, any> {
+    try {
+      return JSON.parse(rawText || "{}");
+    } catch {
+      return {};
+    }
+  }
+
+  async function readResponsesStream(
     res: Response,
     fallbackModelName: string,
-    touchIdle: () => void
+    touchIdle: () => void,
+    isSse: boolean
   ): Promise<Record<string, any>> {
     if (!res.body || typeof res.body.getReader !== "function") {
-      const rawText = await res.text();
-      return JSON.parse(rawText || "{}");
+      return parseResponseJson(await res.text());
     }
 
     const reader = res.body.getReader();
@@ -612,6 +632,11 @@ export function createOpenAiResponsesDriver({
         if (done) break;
         touchIdle();
         buffer += decoder.decode(value, { stream: true });
+        // Some Responses endpoints omit Content-Type on streams.
+        if (!isSse) {
+          isSse = /^\s*(?:(?:event|data|id|retry):|:)/.test(buffer);
+          if (!isSse) continue;
+        }
         let nl = buffer.indexOf("\n");
         while (nl !== -1) {
           const line = buffer.slice(0, nl);
@@ -621,6 +646,7 @@ export function createOpenAiResponsesDriver({
         }
       }
       buffer += decoder.decode();
+      if (!isSse) return parseResponseJson(buffer);
       if (buffer.trim()) {
         for (const line of buffer.split("\n")) {
           handleSseLine(line);
@@ -727,25 +753,17 @@ export function createOpenAiResponsesDriver({
       }
 
       const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
-      if (streamEnabled && contentType.includes("text/event-stream")) {
+      if (streamEnabled) {
         resetIdleTimer();
-        return await readSseResponsesStream(res, String(body?.model || ""), resetIdleTimer);
+        return await readResponsesStream(
+          res,
+          String(body?.model || ""),
+          resetIdleTimer,
+          contentType.includes("text/event-stream")
+        );
       }
 
-      const rawText = await res.text();
-      if (streamEnabled && /^\s*(?:event:|data:)/m.test(rawText)) {
-        const fakeRes = new Response(rawText, {
-          status: res.status,
-          headers: { "Content-Type": "text/event-stream" },
-        });
-        return await readSseResponsesStream(fakeRes, String(body?.model || ""), resetIdleTimer);
-      }
-
-      try {
-        return JSON.parse(rawText || "{}");
-      } catch {
-        return {};
-      }
+      return parseResponseJson(await res.text());
     } finally {
       if (idleTimer) clearTimeout(idleTimer);
       if (maxCapTimer) clearTimeout(maxCapTimer);
@@ -757,8 +775,10 @@ export function createOpenAiResponsesDriver({
     async nextTurn({
       model,
       fallbackModel,
+      prepareFallbackInput,
       thinkingLevel = "low",
       timeoutMs: callTimeoutMs,
+      sessionId,
       systemInstruction,
       tools,
       input,
@@ -766,16 +786,16 @@ export function createOpenAiResponsesDriver({
     }: {
       model: string;
       fallbackModel?: string;
+      prepareFallbackInput?: () => Promise<any[]>;
       thinkingLevel?: string;
       timeoutMs?: number;
+      sessionId?: string;
       systemInstruction?: string;
       tools?: any[];
       input: any;
       signal?: AbortSignal;
     }): Promise<ModelTurnResult> {
-      const items = canonicalToResponsesInput(Array.isArray(input) ? input : []);
       const respTools = convertToolsToResponses(tools);
-      const effort = mapThinkingToReasoningEffort(thinkingLevel);
       const cleanInstructions =
         systemInstruction && String(systemInstruction).trim()
           ? sanitizeSurrogates(String(systemInstruction))
@@ -785,24 +805,31 @@ export function createOpenAiResponsesDriver({
         targetModel: string,
         perCallTimeoutMs?: number
       ): Promise<ModelTurnResult> => {
-        const shouldSendReasoning =
-          Boolean(effort) && /^o\d|^gpt-5/i.test(String(targetModel || ""));
+        const policy = resolveContextPolicy({ providerType: "openai", protocol: "responses", baseUrl: cleanBase, model: targetModel });
+        const effort = mapThinkingToReasoningEffort(thinkingLevel, targetModel, isOfficialOpenAiEndpoint(cleanBase));
         const payload: Record<string, any> = {
           model: targetModel,
           ...(cleanInstructions ? { instructions: cleanInstructions } : {}),
-          input: items,
+          input: canonicalToResponsesInput(Array.isArray(input) ? input : []),
           stream: true,
           store: false,
+          prompt_cache_key: sessionCacheKey(policy, sessionId),
           ...(respTools ? { tools: respTools, tool_choice: "auto" } : {}),
-          ...(shouldSendReasoning ? { reasoning: { effort } } : {}),
+          ...(effort ? { reasoning: { effort } } : {}),
         };
 
         try {
           const json = await postResponsesJson(payload, signal, perCallTimeoutMs);
           return responsesObjectToTurn(json, targetModel);
         } catch (err: any) {
+          if (signal?.aborted || !err?.httpRequestRejected) throw err;
+          if (payload.prompt_cache_key && err.rejectedCacheKey) {
+            delete payload.prompt_cache_key;
+            const json = await postResponsesJson(payload, signal, perCallTimeoutMs);
+            return responsesObjectToTurn(json, targetModel);
+          }
           if (
-            shouldSendReasoning &&
+            effort &&
             err?.status === 400 &&
             /reasoning|effort|unsupported/i.test(String(err.message || ""))
           ) {
@@ -844,6 +871,10 @@ export function createOpenAiResponsesDriver({
       } catch (err: any) {
         if (signal?.aborted) throw err;
         if (hasDistinctFallback && fallbackModel && isModelUnavailableError(err)) {
+          if (prepareFallbackInput) {
+            input = await prepareFallbackInput();
+            signal?.throwIfAborted();
+          }
           markModelUnavailable(model, {
             permanent: isPermanentModelError(err),
           });

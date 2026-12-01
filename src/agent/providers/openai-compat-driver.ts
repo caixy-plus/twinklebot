@@ -1,3 +1,4 @@
+import { isCacheKeyRejection, resolveContextPolicy, sessionCacheKey } from "./context-policy.js";
 import type {
   ImageGenerationResult,
   ModelTurnResult,
@@ -36,6 +37,25 @@ function shouldAttachReasoningEffort(
   return providerType === "openai-compatible";
 }
 
+function mapDeepSeekThinkingToReasoningEffort(thinkingLevel: string): string {
+  switch (thinkingLevel.trim().toLowerCase()) {
+    case "off":
+    case "none":
+      return "none";
+    case "minimal":
+    case "low":
+      return "low";
+    case "medium":
+    case "high":
+      return "high";
+    case "xhigh":
+    case "max":
+      return "max";
+    default:
+      return "";
+  }
+}
+
 function convertToolsToOpenAi(tools: any[] | undefined) {
   if (!Array.isArray(tools) || tools.length === 0) return undefined;
   return tools
@@ -52,7 +72,8 @@ function convertToolsToOpenAi(tools: any[] | undefined) {
 
 export function canonicalToOpenAiMessages(
   systemInstruction?: string,
-  inputSteps: any[] = []
+  inputSteps: any[] = [],
+  replayRoute?: string
 ): any[] {
   const messages: any[] = [];
   if (systemInstruction && String(systemInstruction).trim()) {
@@ -305,7 +326,10 @@ export function canonicalToOpenAiMessages(
         typeof rawArgs === "string" && !parseError
           ? sanitizeSurrogates(rawArgs.trim() || "{}")
           : sanitizeSurrogates(JSON.stringify(parsedArgs));
+      const replay = step.geminiToolReplay;
       assistant.tool_calls.push({
+        ...(replayRoute && replay?.route === replayRoute && typeof replay.signature === "string"
+          ? { extra_content: { google: { thought_signature: replay.signature } } } : {}),
         id: String(step.id || `call_${assistant.tool_calls.length + 1}`),
         type: "function",
         function: {
@@ -345,7 +369,8 @@ export function canonicalToOpenAiMessages(
 
 export function openAiResponseToTurn(
   json: any,
-  requestedModel = ""
+  requestedModel = "",
+  replayRoute?: string
 ): ModelTurnResult {
   const choice = json?.choices?.[0];
   const msg = choice?.message || {};
@@ -399,6 +424,8 @@ export function openAiResponseToTurn(
         id,
         name,
         arguments: args,
+        ...(replayRoute && typeof tc.extra_content?.google?.thought_signature === "string"
+          ? { geminiToolReplay: { route: replayRoute, signature: tc.extra_content.google.thought_signature } } : {}),
       });
     }
   }
@@ -437,7 +464,8 @@ export function openAiResponseToTurn(
     usage: {
       input: inputTokens,
       output: outputTokens,
-      ...(cachedTokens > 0 ? { cached: cachedTokens } : {}),
+      ...(cacheMiss !== null || u.prompt_cache_hit_tokens != null || u.prompt_tokens_details?.cached_tokens != null
+        ? { cached: cachedTokens } : {}),
       ...(thoughtTokens > 0 ? { thoughts: thoughtTokens } : {}),
     },
     usedModel: json?.model || requestedModel,
@@ -449,6 +477,7 @@ export interface CreateOpenAiCompatDriverOptions {
   apiKey?: string;
   baseUrl?: string;
   providerType?: string;
+  providerId?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }
@@ -457,6 +486,7 @@ export function createOpenAiCompatDriver({
   apiKey,
   baseUrl = "https://api.openai.com/v1",
   providerType = "openai",
+  providerId,
   fetchImpl = fetch,
   timeoutMs = 45_000,
 }: CreateOpenAiCompatDriverOptions = {}) {
@@ -537,6 +567,8 @@ export function createOpenAiCompatDriver({
       `HTTP ${res.status}`;
     const err: any = new Error(msg);
     err.status = res.status;
+    err.httpRequestRejected = true;
+    err.rejectedCacheKey = isCacheKeyRejection(res.status, String(msg), parsed?.error?.param);
     const retryAfterMs = parseRetryAfterHeaderMs(res);
     if (retryAfterMs !== undefined) {
       err.retryAfterMs = retryAfterMs;
@@ -564,7 +596,7 @@ export function createOpenAiCompatDriver({
     let usage: any = undefined;
     const toolCallMap = new Map<
       number,
-      { id: string; type: string; function: { name: string; arguments: string } }
+      { id: string; type: string; function: { name: string; arguments: string }; extra_content?: { google: { thought_signature: string } } }
     >();
 
     const handleSseLine = (rawLine: string) => {
@@ -630,6 +662,8 @@ export function createOpenAiCompatDriver({
             };
             toolCallMap.set(idx, entry);
           }
+          const signature = tc.extra_content?.google?.thought_signature;
+          if (typeof signature === "string" && signature) entry.extra_content = { google: { thought_signature: signature } };
           if (tc.id) entry.id = String(tc.id);
           if (tc.type) entry.type = String(tc.type);
           if (tc.function?.name) entry.function.name += String(tc.function.name);
@@ -788,8 +822,10 @@ export function createOpenAiCompatDriver({
     async nextTurn({
       model,
       fallbackModel,
+      prepareFallbackInput,
       thinkingLevel = "low",
       timeoutMs: callTimeoutMs,
+      sessionId,
       systemInstruction,
       tools,
       input,
@@ -797,14 +833,15 @@ export function createOpenAiCompatDriver({
     }: {
       model: string;
       fallbackModel?: string;
+      prepareFallbackInput?: () => Promise<any[]>;
       thinkingLevel?: string;
       timeoutMs?: number;
+      sessionId?: string;
       systemInstruction?: string;
       tools?: any[];
       input: any;
       signal?: AbortSignal;
     }): Promise<ModelTurnResult> {
-      const messages = canonicalToOpenAiMessages(systemInstruction, input);
       const openAiTools = convertToolsToOpenAi(tools);
       const mappedEffort = mapThinkingToReasoningEffort(thinkingLevel);
 
@@ -817,18 +854,26 @@ export function createOpenAiCompatDriver({
 
       const isDeepSeekEndpoint =
         providerType === "deepseek" || cleanBase.toLowerCase().includes("deepseek");
+      const isOfficialDeepSeek =
+        providerType === "deepseek" && /^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(cleanBase);
 
       const executeSingleModel = async (
         targetModel: string,
         perCallTimeoutMs?: number
       ): Promise<ModelTurnResult> => {
-        const effort = shouldAttachReasoningEffort(targetModel, providerType, mappedEffort)
+        const policy = resolveContextPolicy({ providerType, protocol: "chat-completions", baseUrl: cleanBase, model: targetModel });
+        const replayRoute = policy.geminiToolSignatures ? JSON.stringify([providerId ?? "", cleanBase, targetModel]) : undefined;
+        const messages = canonicalToOpenAiMessages(systemInstruction, input, replayRoute);
+        const isOfficialV4 = isOfficialDeepSeek && /^deepseek-(?:flash|v4-(?:pro|flash|flash-vision-exp))$/i.test(targetModel);
+        const effort = isOfficialV4
+          ? mapDeepSeekThinkingToReasoningEffort(thinkingLevel)
+          : shouldAttachReasoningEffort(targetModel, providerType, mappedEffort)
           ? mappedEffort
           : "";
         const isDeepSeekReasoning =
           isDeepSeekEndpoint &&
           effort !== "none" &&
-          (/reasoner|deepseek-r1|deepseek-v4/i.test(targetModel) ||
+          (isOfficialV4 || /reasoner|deepseek-r1|deepseek-v4/i.test(targetModel) ||
             messages.some((m) => m?.role === "assistant" && typeof m.reasoning_content === "string"));
         const effectiveMessages = isDeepSeekReasoning
           ? withAssistantReasoningDefaults(messages)
@@ -837,6 +882,7 @@ export function createOpenAiCompatDriver({
         let payload: Record<string, any> = {
           model: targetModel,
           messages: effectiveMessages,
+          prompt_cache_key: sessionCacheKey(policy, sessionId),
           stream: true,
           stream_options: { include_usage: true },
           ...(openAiTools ? { tools: openAiTools, tool_choice: "auto" } : {}),
@@ -845,8 +891,14 @@ export function createOpenAiCompatDriver({
 
         try {
           const json = await postJson("/chat/completions", payload, signal, perCallTimeoutMs);
-          return openAiResponseToTurn(json, targetModel);
+          return openAiResponseToTurn(json, targetModel, replayRoute);
         } catch (err: any) {
+          if (signal?.aborted || !err?.httpRequestRejected) throw err;
+          if (payload.prompt_cache_key && err.rejectedCacheKey) {
+            delete payload.prompt_cache_key;
+            const json = await postJson("/chat/completions", payload, signal, perCallTimeoutMs);
+            return openAiResponseToTurn(json, targetModel, replayRoute);
+          }
           if (err?.status === 400 && payload.stream_options) {
             const msg = String(err.message || "");
             if (/stream_options|stream/i.test(msg)) {
@@ -863,7 +915,7 @@ export function createOpenAiCompatDriver({
                   signal,
                   perCallTimeoutMs
                 );
-                return openAiResponseToTurn(json, targetModel);
+                return openAiResponseToTurn(json, targetModel, replayRoute);
               } catch (retryErr: any) {
                 err = retryErr;
               }
@@ -885,7 +937,7 @@ export function createOpenAiCompatDriver({
                 signal,
                 perCallTimeoutMs
               );
-              return openAiResponseToTurn(json, targetModel);
+              return openAiResponseToTurn(json, targetModel, replayRoute);
             } catch (retryErr: any) {
               err = retryErr;
             }
@@ -903,7 +955,7 @@ export function createOpenAiCompatDriver({
               signal,
               perCallTimeoutMs
             );
-            return openAiResponseToTurn(json, targetModel);
+            return openAiResponseToTurn(json, targetModel, replayRoute);
           }
           throw err;
         }
@@ -940,6 +992,10 @@ export function createOpenAiCompatDriver({
       } catch (err: any) {
         if (signal?.aborted) throw err;
         if (hasDistinctFallback && fallbackModel && isModelUnavailableError(err)) {
+          if (prepareFallbackInput) {
+            input = await prepareFallbackInput();
+            signal?.throwIfAborted();
+          }
           markModelUnavailable(model, {
             permanent: isPermanentModelError(err),
           });

@@ -10,6 +10,14 @@ export function extractHourMinute(text = ""): { hour: number; minute: number } |
   return { hour: Number(m[1]), minute: Number(m[2]) };
 }
 
+/** Refresh the generated time label without overwriting a user-supplied description. */
+export function rescheduledOnceLabel(previous: string, time: string): string {
+  if (!previous || previous === "单次执行" || /^单次 (?:\d{1,2}:\d{2}|\d{4}-\d{2}-\d{2}T[\d:.+Z-]+)$/.test(previous)) {
+    return `单次 ${time}`;
+  }
+  return previous;
+}
+
 export function computeInitialNextRun(
   {
     repeat = "daily",

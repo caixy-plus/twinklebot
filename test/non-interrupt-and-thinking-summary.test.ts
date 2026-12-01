@@ -95,7 +95,7 @@ test("summarizeThinkingProgress uses gemini-4-hydrogen (low thinking) and saniti
     async summarizeTurn(args: any) {
       calls.push(args);
       return {
-        text: "“正在查看服务器日志并排查异常原因…”",
+        text: "“正在查看服务器日志并排查异常”",
         usedModel: "gemini-4-hydrogen",
         usage: { input: 60, output: 18 },
       };
@@ -105,16 +105,14 @@ test("summarizeThinkingProgress uses gemini-4-hydrogen (low thinking) and saniti
   const res = await summarizeThinkingProgress({
     model: model as any,
     userText: "帮我查一下 nginx 为什么报错",
-    thoughts: ["Check /var/log/nginx/error.log with run_shell"],
     calls: [{ name: "run_shell", args: { command: "tail -n 50 /var/log/nginx/error.log" } }],
     stepNo: 1,
   });
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].model, "gemini-4-hydrogen");
-  assert.equal(calls[0].thinkingLevel, "minimal");
-  assert.equal(res.text, "正在查看服务器日志");
-  assert.ok(Array.from(res.text).length < 10);
+  assert.equal(calls[0].thinkingLevel, "none");
+  assert.equal(res.text, "正在查看服务器日志并排查异常");
   assert.equal(/[\p{P}\p{S}\s]/u.test(res.text), false);
   assert.equal(res.usedModel, "gemini-4-hydrogen");
 
@@ -123,11 +121,6 @@ test("summarizeThinkingProgress uses gemini-4-hydrogen (low thinking) and saniti
     fallbackThinkingSummary([{ name: "run_shell" }], 1)
   );
   assert.equal(leaked, "正在核查运行环境");
-
-  const punctClause = sanitizeThinkingSummary("正在核对邮件，准备回复内容…");
-  assert.equal(punctClause, "正在核对邮件");
-  assert.ok(Array.from(punctClause).length < 10);
-  assert.equal(/[\p{P}\p{S}\s]/u.test(punctClause), false);
 
   const sampleToolCalls = [
     [],
@@ -154,6 +147,15 @@ test("summarizeThinkingProgress uses gemini-4-hydrogen (low thinking) and saniti
     assert.ok(Array.from(fb).length > 0 && Array.from(fb).length < 10, `fallback < 10 chars: ${fb}`);
     assert.equal(/[\p{P}\p{S}\s]/u.test(fb), false, `fallback has no punctuation: ${fb}`);
   }
+});
+
+test("thinking summaries preserve complete phrases up to 15 characters and shorten longer output cleanly", () => {
+  assert.equal(sanitizeThinkingSummary("正在比对本地模型的缓存命中结果"), "正在比对本地模型的缓存命中结果");
+  assert.equal(sanitizeThinkingSummary("正在比对本地模型的缓存命中结果并核查账单"), "正在比对本地模型的缓存命中结…");
+  assert.equal(sanitizeThinkingSummary("正在核对邮件，准备整理附件并发送回复"), "正在核对邮件");
+  assert.equal(sanitizeThinkingSummary("Checking cache usage"), "Checking cache…");
+  assert.equal(sanitizeThinkingSummary("Checking cache"), "Checking cache");
+  assert.equal(sanitizeThinkingSummary("`run_shell`"), "正在思考推进任务");
 });
 
 test("summarizeThinkingProgress and detectSemanticStopIntent honor bound routing.tiers instead of falling back to gemini-4-hydrogen", async () => {
@@ -193,10 +195,41 @@ test("summarizeThinkingProgress and detectSemanticStopIntent honor bound routing
   });
 
   assert.equal(seenModels.length, 2);
-  for (const call of seenModels) {
-    assert.equal(call.model, "deepseek-c0a84aa3::deepseek-flash");
-    assert.equal(call.fallbackModel, "deepseek-c0a84aa3::deepseek-v4-pro");
-  }
+  assert.deepEqual(seenModels.map(call => call.model), [
+    "deepseek-c0a84aa3::deepseek-flash", "deepseek-c0a84aa3::deepseek-flash",
+  ]);
+  assert.equal(seenModels[0].fallbackModel, "deepseek-c0a84aa3::deepseek-flash");
+  assert.equal(seenModels[1].fallbackModel, "deepseek-c0a84aa3::deepseek-v4-pro");
+});
+
+test("progress summary sends compact context and reuses the same action within a turn without billing again", async () => {
+  const requests: any[] = [];
+  const options = {
+    userText: "整理邮件 " + "长".repeat(200),
+    thoughts: ["PRIVATE_CHAIN_OF_THOUGHT"],
+    calls: [{ name: "read_file", args: { path: "/tmp/private.txt" } }],
+    cache: new Map<string, string>(),
+    model: {
+      async summarizeTurn(request: any) {
+        requests.push(request);
+        return { text: "正在查阅邮件内容", usage: { input: 21, output: 9 } };
+      },
+    } as any,
+  };
+  assert.ok((await summarizeThinkingProgress(options)).usage);
+  assert.equal((await summarizeThinkingProgress({
+    ...options,
+    calls: [{ name: "read_file", args: { path: "/tmp/other.txt" } }],
+  })).usage, null);
+  assert.equal(requests.length, 1);
+  const sentText = requests[0].input[0].content[0].text;
+  assert.ok(Array.from(sentText).length <= 100);
+  assert.ok(sentText.includes("正在查阅相关文件"));
+  assert.doesNotMatch(sentText, /PRIVATE_CHAIN_OF_THOUGHT|private\.txt/);
+
+  await summarizeThinkingProgress({ ...options, calls: [{ name: "web_search" }] });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].systemInstruction, requests[1].systemInstruction);
 });
 
 test("runTask emits single-sentence thinking_summary via gemini-4-hydrogen (low) without raw commands", async () => {
@@ -228,7 +261,7 @@ test("runTask emits single-sentence thinking_summary via gemini-4-hydrogen (low)
       },
       async summarizeTurn(args: any) {
         assert.equal(args.model, "gemini-4-hydrogen");
-        assert.equal(args.thinkingLevel, "minimal");
+        assert.equal(args.thinkingLevel, "none");
         return {
           text: "正在核查磁盘空间！",
           usedModel: "gemini-4-hydrogen",
@@ -508,7 +541,11 @@ test("frontend unlocks composer during execution and renders compact thinking bu
   assert.match(busyHtml, /id="composer-wrap"[\s\S]*?id="live-working-bubble"[\s\S]*?正在分析当前需求[\s\S]*?id="live-working-stop-btn"/);
   assert.match(busyHtml, /id="composer-queue-banner"[\s\S]*?class="composer-queue-stop-btn"/);
 
-  assert.ok(appJs.includes("sanitizeLiveThinkingSummary("), "frontend must sanitize thinking summary to < 10 chars with zero punctuation");
+  const longerProgress = renderAppHtml({
+    sessionStatus: "running",
+    liveThinkingSummary: "正在比对本地模型的缓存命中结果",
+  });
+  assert.match(longerProgress, /class="live-working-text"[^>]*>正在比对本地模型的缓存命中结果<\/span>/);
   assert.ok(appJs.includes('case "thinking_summary":'), "frontend must handle thinking_summary events");
   assert.ok(appJs.includes("stopCurrentSessionTask"));
   assert.ok(!appJs.includes("updateHeaderStats(liveHint)"), "thinking bubble must not show raw tool step commands");
@@ -792,7 +829,7 @@ test("Phase 5 P1-1: thinking-summarizer throttles consecutive same-domain steps 
     assert.equal(res.status, "done");
     // Step 1 init + step 2 domain change init->shell call summarizeTurn, step 3 (same domain shell, <3 steps & <12s) uses fallback!
     assert.equal(summaryCalls.length, 2);
-    assert.equal(summaryCalls[0].thinkingLevel, "minimal");
+    assert.equal(summaryCalls[0].thinkingLevel, "none");
     assert.ok(emitted.some((e) => e.type === "thinking_summary" && e.source === "fallback"));
   } finally {
     cleanup();

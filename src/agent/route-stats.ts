@@ -55,7 +55,7 @@ export function normalizeRoutingSettings(raw: Record<string, any> = {}): Routing
   const out: RoutingSettings = {
     smartRouter: src.smartRouter !== false,
     mode,
-    maxTurnUsd: Math.round(maxTurnUsd * 100) / 100,
+    maxTurnUsd: src.maxTurnUsd === 0 ? 0 : Math.round(maxTurnUsd * 100) / 100,
   };
   if (src.tiers && typeof src.tiers === "object" && !Array.isArray(src.tiers)) {
     const fast = normalizeTierBinding(src.tiers.fast);
