@@ -8,8 +8,7 @@ description: >-
   standardized diagnostic test reports.
 compatibility: >-
   Requires Node.js >= 22.13, Google Chrome (CDP), and optionally Python 3 + OrbStack Ubuntu
-  (or Linux Xvfb/Xtigervnc) for X11/sandbox suites. Follows the open Agent Skills standard and
-  is compatible with Antigravity, Claude Code, OpenCode, Pi, Codex, Cursor, Windsurf, and Copilot.
+  (or Linux Xvfb/Xtigervnc) for X11/sandbox suites. Follows the open Agent Skills standard.
 metadata:
   author: TwinkleBot
   version: "1.0.0"

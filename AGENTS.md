@@ -36,6 +36,10 @@ Its multi-bot runtime orchestrates Gemini / Vertex AI / OpenAI / DeepSeek / Open
   (never expose engineering jargon like `节点`). Keep fresh installs empty (no pre-seeded memories, schedules, or vault entries) and use Cron as the sole schedule format.
 - **Electron Worker `AbortSignal`**: Normalize polyfilled signals (e.g. `grammy`) to `globalThis.AbortSignal` under `ELECTRON_RUN_AS_NODE=1` (`wrapFetchWithNativeAbortSignal` in `src/lib/channel-integrations.ts`).
 
+## Shared Project Instructions
+
+- Write shared rules in terms of required behavior, inputs, and verification. Keep them usable across coding agents without naming or requiring a specific coding agent or an agent-exclusive feature.
+
 ## Handling User Interruptions
 
 - Treat a message received during active work as steering by default. Determine whether it corrects, extends, or reprioritizes the current task.
@@ -65,8 +69,8 @@ Its multi-bot runtime orchestrates Gemini / Vertex AI / OpenAI / DeepSeek / Open
   - **Monitor CI & Release runs to green**: After pushing or triggering `ci.yml`/`release.yml`, run `gh run watch <id> --exit-status`
     until every required job passes, and verify the published release (`isDraft: false`, expected assets, updated `ota-channel`).
     For `ota-only`, report success as soon as the OTA assets and active channel manifest are verified. Include the installer-refresh run link.
-    Use the agent's native background terminal to watch that run ID, with a completion notification for success, failure, cancellation, or skip.
-    Once the watcher starts, end the turn immediately. Use an OS service only when the watcher must survive the agent app exiting.
+    Watch the installer-refresh run ID in the background and notify the user on success, failure, cancellation, or skip.
+    Once the watcher starts, end the turn immediately. Use an OS service only when monitoring must continue after the current session closes.
   - Keep `scripts/build-ota-packages.mjs` free of top-level third-party imports (lazy-import core bundling)
     so zero-`node_modules` shell-refresh jobs can patch manifest hashes directly (enforced by `test/versioning-and-ota.test.ts`).
 
