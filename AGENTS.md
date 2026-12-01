@@ -36,15 +36,24 @@ Its multi-bot runtime orchestrates Gemini / Vertex AI / OpenAI / DeepSeek / Open
   (never expose engineering jargon like `节点`). Keep fresh installs empty (no pre-seeded memories, schedules, or vault entries) and use Cron as the sole schedule format.
 - **Electron Worker `AbortSignal`**: Normalize polyfilled signals (e.g. `grammy`) to `globalThis.AbortSignal` under `ELECTRON_RUN_AS_NODE=1` (`wrapFetchWithNativeAbortSignal` in `src/lib/channel-integrations.ts`).
 
+## Handling User Interruptions
+
+- Treat a message received during active work as steering by default. Determine whether it corrects, extends, or reprioritizes the current task.
+  If the user leaves continuation implicit, carry forward the prior objective, constraints, and remaining deliverables.
+- Answer a status question briefly and resume. For a compatible new request, record it alongside unfinished work and handle both in a useful order.
+- Honor explicit requests to stop, pause, or replace the task. If the new request materially conflicts with unfinished work and intent is unclear,
+  clarify only the conflicting decision. Continue independent work within the confirmed scope.
+
 ## Versioning, CI & Releases
 
 - **Default Hot-Update Rule (`ota-only`)**: When changes touch only hot-updatable layers (`src/server/**`, `src/agent/**`, `src/store/**`,
   `src/lib/**`, `src/shared/**`, `src/web/**`, `public/**`, `executor/executor.py`, bundled JS deps) without touching native shell layers
   (`src/electron/**`, `electron/*`, `android/**`, `ios/**`, `capacitor.config.*`, native deps), **do NOT run `npm run version:bump`** —
-  release via `ota-*` / `mode=ota-only`, keeping shell `X.Y.Z` & native `buildCode` unchanged. Each `ota-only` release dispatches
-  `refresh-shell-installers.yml` asynchronously to rebuild & overwrite all current-version platform installers (`macos`/`windows`/`linux`/`android`)
-  using the same `WEB_BUILD_ID` (so fresh downloads need no second OTA), `cancel-in-progress: true` on build jobs, and serialized partial manifest hash updates
-  on `ota-channel` without blocking OTA reporting (enforced by `test/versioning-and-ota.test.ts`).
+  release via `ota-*` / `mode=ota-only`, keeping shell `X.Y.Z` & native `buildCode` unchanged.
+  - **Required same-version installer refresh**: After each OTA, dispatch [the refresh workflow](.github/workflows/refresh-shell-installers.yml)
+    to rebuild and replace the published installers for macOS, Windows, Linux, and Android. Use the OTA source commit and `WEB_BUILD_ID`
+    so fresh installs include the update. Supersede older builds and serialize installer checksum updates to `ota-channel`.
+    Workflow invariants are covered by [versioning-and-ota.test.ts](test/versioning-and-ota.test.ts).
 - **Shell Version Rollover** (when native shells change or user requests full installers):
   - `PATCH` ranges **0–9** (`1.0.9 -> 1.1.0`); `MINOR` ranges **0–19** (`1.19.9 -> 2.0.0`); mobile `buildCode` increments `+1`.
   - Sync atomically via `npm run version:bump`; always check `version-policy.json` (`shells.*`, `minVersionFor*`, `apiCapabilities`). When raising shell capabilities, also raise `minVersionForOta` / `minVersionForCoreOta` / `minBuildCodeForOta`.
@@ -55,7 +64,9 @@ Its multi-bot runtime orchestrates Gemini / Vertex AI / OpenAI / DeepSeek / Open
   - `ci.yml` on `main` is build/package-only (no tests, no auto-publish, ignores `README*.md`, `AGENTS.md`, `CLAUDE.md`, `LICENSE`, `docs/**`, `.agents/**`). Bilingual docs: `README.md` (EN) + `README.zh-CN.md` (ZH).
   - **Monitor CI & Release runs to green**: After pushing or triggering `ci.yml`/`release.yml`, run `gh run watch <id> --exit-status`
     until every required job passes, and verify the published release (`isDraft: false`, expected assets, updated `ota-channel`).
-    For `ota-only`, report as soon as `release.yml` + `ota-channel` turn green — do not block waiting on background `refresh-shell-installers.yml`.
+    For `ota-only`, notify the user immediately once the OTA assets are published and `ota-channel` points to them.
+    Installer rebuild and replacement run asynchronously at lower priority. Their completion is independent of the OTA notification.
+    Include the refresh run link when available. Send its terminal result separately, including failures, skips, or the superseding run.
   - Keep `scripts/build-ota-packages.mjs` free of top-level third-party imports (lazy-import core bundling)
     so zero-`node_modules` shell-refresh jobs can patch manifest hashes directly (enforced by `test/versioning-and-ota.test.ts`).
 
