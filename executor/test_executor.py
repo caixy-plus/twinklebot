@@ -20,6 +20,7 @@ try:
         DisplayManager,
         ExecutorHandler,
         ExecutorServer,
+        MAX_TRANSFER_CHUNK_BYTES,
         TabManager,
         _JS_SNAPSHOT_HELPER,
         _default_tcp_open,
@@ -38,6 +39,7 @@ except ImportError:
         DisplayManager,
         ExecutorHandler,
         ExecutorServer,
+        MAX_TRANSFER_CHUNK_BYTES,
         TabManager,
         _JS_SNAPSHOT_HELPER,
         _default_tcp_open,
@@ -263,6 +265,71 @@ class TestActions(unittest.TestCase):
             self.assertEqual(w_res, {"bytes": len("hello world!".encode("utf-8"))})
             r_res = Actions(FakeRun()).read_file(target)
             self.assertEqual(r_res, {"content": "hello world!", "truncated": False})
+
+    def test_read_binary_chunks_round_trip(self):
+        payload = os.urandom(15000 + 17)
+        with tempfile.NamedTemporaryFile("wb", delete=False) as f:
+            f.write(payload)
+        try:
+            actions = Actions(FakeRun())
+            first = actions.read_binary(f.name, offset=0, length=10000)
+            self.assertTrue(first["ok"])
+            self.assertEqual(first["size"], len(payload))
+            self.assertEqual(first["bytes"], 10000)
+            self.assertFalse(first["eof"])
+            self.assertEqual(base64.b64decode(first["data_base64"]), payload[:10000])
+
+            second = actions.read_binary(f.name, offset=10000, length=10000)
+            self.assertTrue(second["ok"])
+            self.assertEqual(second["bytes"], len(payload) - 10000)
+            self.assertTrue(second["eof"])
+            self.assertEqual(base64.b64decode(second["data_base64"]), payload[10000:])
+
+            at_eof = actions.read_binary(f.name, offset=len(payload), length=10000)
+            self.assertEqual(at_eof["bytes"], 0)
+            self.assertTrue(at_eof["eof"])
+        finally:
+            os.unlink(f.name)
+
+    def test_read_binary_expands_home_paths(self):
+        home = os.path.expanduser("~")
+        name = f".twinklebot-read-binary-{os.getpid()}-{time.time_ns()}.bin"
+        target = os.path.join(home, name)
+        with open(target, "wb") as f:
+            f.write(b"home-bytes")
+        try:
+            res = Actions(FakeRun()).read_binary(f"~/{name}", length=100)
+            self.assertEqual(base64.b64decode(res["data_base64"]), b"home-bytes")
+        finally:
+            os.unlink(target)
+
+    def test_read_binary_rejects_invalid_requests(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "a.bin")
+            with open(target, "wb") as f:
+                f.write(b"x" * 10)
+            actions = Actions(FakeRun())
+            for kwargs in (
+                {"offset": -1},
+                {"offset": 1.5},
+                {"length": 0},
+                {"length": MAX_TRANSFER_CHUNK_BYTES + 1},
+            ):
+                with self.assertRaises(ValueError):
+                    actions.read_binary(target, **kwargs)
+            with self.assertRaises(ValueError):
+                actions.read_binary(os.path.join(td, "missing.bin"))
+            with self.assertRaises(ValueError):
+                actions.read_binary(td)
+
+    def test_read_binary_denies_sensitive_paths(self):
+        for p in [
+            "/home/YOUR_USERNAME/.ssh/id",
+            "/tmp/a/.env",
+            "/tmp/codex_oauth_auth.json",
+        ]:
+            with self.assertRaises(PermissionError):
+                Actions(FakeRun()).read_binary(p)
 
     def test_relative_paths_rejected(self):
         with self.assertRaises(ValueError):
@@ -569,6 +636,22 @@ class TestHTTPServer(unittest.TestCase):
             status, data = self.request("/read", method="POST", body={"path": p})
             self.assertEqual(status, 200)
             self.assertEqual(data, {"content": "xyz", "truncated": False})
+
+            status, data = self.request(
+                "/read_binary", method="POST", body={"path": p, "offset": 1, "length": 2}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(data["ok"], True)
+            self.assertEqual(data["size"], 3)
+            self.assertEqual(data["bytes"], 2)
+            self.assertEqual(data["eof"], True)
+            self.assertEqual(base64.b64decode(data["data_base64"]), b"yz")
+
+            status, data = self.request(
+                "/read_binary", method="POST", body={"path": p, "length": MAX_TRANSFER_CHUNK_BYTES + 1}
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("length", data["error"])
 
         # /open_url
         status, data = self.request("/open_url", method="POST", body={"url": "https://example.com"})

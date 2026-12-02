@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -51,6 +53,7 @@ test("send_file stages local .docx deliverables, notifies library, and blocks se
     assert.equal(broadcasts.some((e) => e.type === "library_updated"), true);
 
     // Ubuntu executor fallback when file is not on Mac local disk
+    const remoteBytes = Buffer.from("%PDF-1.7 mock");
     const remoteRes = await runBotCollabTool(
       "send_file",
       { path: "/home/user/report.pdf", title: "Ubuntu报告" },
@@ -59,11 +62,18 @@ test("send_file stages local .docx deliverables, notifies library, and blocks se
         config: { writeRoots: [workspace] },
         senderSessionId: s.id,
         executor: {
-          async call(route: any) {
-            assert.equal(route, "/shell");
+          async call(route: any, body: any) {
+            assert.equal(route, "/read_binary");
+            const offset = Number(body?.offset || 0);
+            const length = Number(body?.length || 0);
+            const chunk = remoteBytes.subarray(offset, offset + length);
             return {
               ok: true,
-              stdout: Buffer.from("%PDF-1.7 mock").toString("base64"),
+              size: remoteBytes.length,
+              offset,
+              bytes: chunk.length,
+              eof: offset + chunk.length >= remoteBytes.length,
+              data_base64: chunk.toString("base64"),
             };
           },
         },
@@ -72,6 +82,7 @@ test("send_file stages local .docx deliverables, notifies library, and blocks se
     assert.equal(remoteRes.ok, true);
     assert.equal(remoteRes.name, "Ubuntu报告.pdf");
     assert.equal(remoteRes.mime_type, "application/pdf");
+    assert.deepEqual(fs.readFileSync(remoteRes.path), remoteBytes);
 
     // Security blocklist: refuse .env and SSH keys
     const envFile = path.join(dir, ".env");
@@ -87,6 +98,205 @@ test("send_file stages local .docx deliverables, notifies library, and blocks se
     );
     assert.equal(denied.ok, false);
     assert.match(denied.error, /access denied/i);
+  } finally {
+    cleanup();
+  }
+});
+
+test("send_file pulls sandbox files larger than the shell stdout cap in binary chunks", async () => {
+  const { workspace, store, cleanup } = makeTempEnv();
+  try {
+    const s = store.createSession({ title: "沙盒文件助手" });
+    const payload = crypto.randomBytes(700 * 1024 + 123);
+    const routes: string[] = [];
+    const res = await runBotCollabTool(
+      "send_file",
+      { path: "/home/user/big-sandbox.bin", title: "大文件" },
+      {
+        store,
+        config: { writeRoots: [workspace] },
+        senderSessionId: s.id,
+        executor: {
+          async call(route: string, body: any) {
+            routes.push(route);
+            assert.equal(route, "/read_binary");
+            const offset = Number(body.offset);
+            const length = Number(body.length);
+            const chunk = payload.subarray(offset, offset + length);
+            return {
+              ok: true,
+              size: payload.length,
+              offset,
+              bytes: chunk.length,
+              eof: offset + chunk.length >= payload.length,
+              data_base64: chunk.toString("base64"),
+            };
+          },
+        },
+      }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.size, payload.length);
+    assert.ok(routes.length >= 2);
+    assert.deepEqual(fs.readFileSync(res.path), payload);
+  } finally {
+    cleanup();
+  }
+});
+
+test("send_file fails explicitly when a sandbox chunk transfer is incomplete", async () => {
+  const { workspace, store, cleanup } = makeTempEnv();
+  try {
+    const s = store.createSession({ title: "沙盒文件助手" });
+    const res = await runBotCollabTool(
+      "send_file",
+      { path: "/home/user/truncated.bin" },
+      {
+        store,
+        config: { writeRoots: [workspace] },
+        senderSessionId: s.id,
+        executor: {
+          async call() {
+            return {
+              ok: true,
+              size: 2048,
+              offset: 0,
+              bytes: 1024,
+              eof: true,
+              data_base64: Buffer.alloc(1024).toString("base64"),
+            };
+          },
+        },
+      }
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.error, /incomplete/i);
+    assert.equal(res.path, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("send_file falls back safely for old executors and rejects files beyond the shell cap", async () => {
+  const { workspace, store, cleanup } = makeTempEnv();
+  try {
+    const s = store.createSession({ title: "旧版沙盒" });
+    const payload = Buffer.from("legacy-pdf-payload");
+    const run = (shellResult: Record<string, unknown>) =>
+      runBotCollabTool(
+        "send_file",
+        { path: "/home/user/legacy.pdf" },
+        {
+          store,
+          config: { writeRoots: [workspace] },
+          senderSessionId: s.id,
+          executor: {
+            async call(route: string) {
+              if (route === "/read_binary") {
+                const err: any = new Error("not found");
+                err.status = 404;
+                throw err;
+              }
+              assert.equal(route, "/shell");
+              return shellResult;
+            },
+          },
+        }
+      );
+
+    const small = await run({
+      exit_code: 0,
+      stderr: String(payload.length),
+      stdout: payload.toString("base64"),
+      truncated: false,
+    });
+    assert.equal(small.ok, true);
+    assert.deepEqual(fs.readFileSync(small.path), payload);
+
+    const tooLarge = await run({
+      exit_code: 3,
+      stderr: "20000",
+      stdout: "",
+      truncated: false,
+    });
+    assert.equal(tooLarge.ok, false);
+    assert.match(tooLarge.error, /outdated|14000/i);
+
+    const truncated = await run({
+      exit_code: 0,
+      stderr: "14000",
+      stdout: Buffer.alloc(100).toString("base64"),
+      truncated: true,
+    });
+    assert.equal(truncated.ok, false);
+    assert.match(truncated.error, /truncated/i);
+  } finally {
+    cleanup();
+  }
+});
+
+test("send_file legacy /shell fallback executes valid Python and safely quotes shell metacharacters", async () => {
+  const { dir, workspace, store, cleanup } = makeTempEnv();
+  try {
+    const s = store.createSession({ title: "旧版沙盒真Shell" });
+    const payload = Buffer.from("%PDF-1.7 real shell fallback test\n\x00\xff");
+    const weirdName = "report $HOME $(echo pwned) 'quoted'.pdf";
+    const remoteTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "twinklebot-legacy-shell-"));
+    const fakeRemotePath = path.join(remoteTempDir, weirdName);
+    fs.writeFileSync(fakeRemotePath, payload);
+
+    try {
+      const res = await runBotCollabTool(
+        "send_file",
+        { path: fakeRemotePath },
+        {
+          store,
+          config: { writeRoots: [workspace] },
+          senderSessionId: s.id,
+          executor: {
+            async call(route: string, body: any) {
+              if (route === "/read_binary") {
+                const err: any = new Error("not found");
+                err.status = 404;
+                throw err;
+              }
+              assert.equal(route, "/shell");
+              const proc = spawnSync("bash", ["-c", String(body?.command || "")], {
+                encoding: "utf8",
+              });
+              return {
+                exit_code: proc.status ?? 1,
+                stdout: proc.stdout || "",
+                stderr: proc.stderr || "",
+                truncated: false,
+              };
+            },
+          },
+        }
+      );
+      assert.equal(res.ok, true, `expected legacy shell command to succeed: ${res.error}`);
+      assert.deepEqual(fs.readFileSync(res.path), payload);
+
+      // Paths ending in '..' or '.' must report executor error cleanly instead of EISDIR on local temp staging
+      const dotRes = await runBotCollabTool(
+        "send_file",
+        { path: path.join(dir, "..") },
+        {
+          store,
+          config: { writeRoots: [workspace] },
+          senderSessionId: s.id,
+          executor: {
+            async call() {
+              return { ok: false, error: "not a regular file" };
+            },
+          },
+        }
+      );
+      assert.equal(dotRes.ok, false);
+      assert.match(dotRes.error, /not a regular file/i);
+    } finally {
+      fs.rmSync(remoteTempDir, { recursive: true, force: true });
+    }
   } finally {
     cleanup();
   }

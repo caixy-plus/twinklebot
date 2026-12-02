@@ -42,6 +42,8 @@ DENIED_DIRS = tuple(
 
 MAX_SHELL_OUTPUT = 20000
 MAX_FILE_CHARS = 200000
+MAX_TRANSFER_FILE_BYTES = 100 * 1024 * 1024
+MAX_TRANSFER_CHUNK_BYTES = 512 * 1024
 DEFAULT_BROWSER = "/usr/local/bin/google-chrome"
 DEFAULT_CDP_PORT = 9222
 
@@ -2946,6 +2948,49 @@ class Actions:
             "truncated": truncated,
         }
 
+    def read_binary(self, path, offset=0, length=MAX_TRANSFER_CHUNK_BYTES):
+        """Read a bounded binary chunk as base64.
+
+        Binary transfers must not go through shell stdout, which is capped at
+        MAX_SHELL_OUTPUT characters. Callers loop over this route until ``eof``.
+        """
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("path must be a non-empty string")
+        path = os.path.expanduser(path)
+        check_read_path_allowed(path)
+        if type(offset) is not int or isinstance(offset, bool) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
+        if type(length) is not int or isinstance(length, bool) or length < 1:
+            raise ValueError("length must be a positive integer")
+        if length > MAX_TRANSFER_CHUNK_BYTES:
+            raise ValueError(f"length must be <= {MAX_TRANSFER_CHUNK_BYTES} bytes")
+        if not os.path.exists(path):
+            raise ValueError(f"file not found: {path}")
+        if not os.path.isfile(path):
+            raise ValueError(f"not a regular file: {path}")
+
+        size = os.path.getsize(path)
+        if size > MAX_TRANSFER_FILE_BYTES:
+            raise ValueError(f"file exceeds {MAX_TRANSFER_FILE_BYTES} bytes")
+        if offset > size:
+            raise ValueError("offset out of range")
+
+        if offset >= size:
+            data = b""
+        else:
+            with open(path, "rb") as f:
+                f.seek(offset)
+                data = f.read(min(length, size - offset))
+
+        return {
+            "ok": True,
+            "size": size,
+            "offset": offset,
+            "bytes": len(data),
+            "eof": offset + len(data) >= size,
+            "data_base64": base64.b64encode(data).decode("ascii"),
+        }
+
     def write_file(self, path, content):
         check_read_path_allowed(path)
         if not isinstance(content, str):
@@ -4343,6 +4388,14 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
                         start_line=body.get("start_line"),
                         end_line=body.get("end_line"),
                     )
+                elif path == "/read_binary":
+                    if "path" not in body:
+                        raise ValueError("missing path")
+                    res = actions.read_binary(
+                        body["path"],
+                        offset=body.get("offset", 0),
+                        length=body.get("length", MAX_TRANSFER_CHUNK_BYTES),
+                    )
                 elif path == "/write":
                     if "path" not in body or "content" not in body:
                         raise ValueError("missing path or content")
@@ -4499,7 +4552,7 @@ class ExecutorServer(http.server.ThreadingHTTPServer):
         "/browser/upload",
     }
     _X11_ROUTES = {"/screenshot", "/click", "/type", "/key", "/scroll", "/drag", "/windows", "/focus"}
-    _FILE_ROUTES = {"/read", "/write", "/edit"}
+    _FILE_ROUTES = {"/read", "/read_binary", "/write", "/edit"}
 
     def __init__(self, server_address, RequestHandlerClass, actions, token, display_manager=None):
         super().__init__(server_address, RequestHandlerClass)

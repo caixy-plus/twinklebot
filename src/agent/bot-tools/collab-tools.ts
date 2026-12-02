@@ -79,6 +79,181 @@ export function resolveBotByRef(sessions: any[], ref: unknown) {
   );
 }
 
+const SEND_FILE_MAX_BYTES = 100 * 1024 * 1024;
+const SEND_FILE_CHUNK_BYTES = 512 * 1024;
+// Legacy executors do not expose /read_binary; their /shell stdout is capped at
+// 20,000 base64 chars (=15,000 raw bytes), so only small files are safe there.
+const LEGACY_SHELL_SAFE_BYTES = 14_000;
+
+type SandboxExecutor = {
+  call: (route: string, body?: Record<string, unknown>) => Promise<any>;
+};
+
+function decodeTransferChunk(raw: unknown, declaredBytes: number): Buffer {
+  const text = String(raw ?? "").trim();
+  if (!Number.isInteger(declaredBytes) || declaredBytes < 0) {
+    throw new Error("Bot's computer returned an invalid chunk byte count");
+  }
+  const buf = Buffer.from(text, "base64");
+  if (buf.length !== declaredBytes) {
+    throw new Error(
+      `file chunk integrity check failed (expected ${declaredBytes} bytes, got ${buf.length})`
+    );
+  }
+  return buf;
+}
+
+async function readSandboxFileInChunks(
+  executor: SandboxExecutor,
+  rawPath: string,
+  tempPath: string
+): Promise<number> {
+  const fd = fs.openSync(tempPath, "w");
+  try {
+    let totalSize = -1;
+    let offset = 0;
+    let eof = false;
+    const maxChunks = Math.ceil(SEND_FILE_MAX_BYTES / SEND_FILE_CHUNK_BYTES) + 1;
+    for (let i = 0; !eof && i < maxChunks; i += 1) {
+      const res = await executor.call("/read_binary", {
+        path: rawPath,
+        offset,
+        length: SEND_FILE_CHUNK_BYTES,
+      });
+      if (!res || res.ok === false) {
+        throw new Error(
+          `Bot's computer could not read the file: ${res?.error || "unknown error"}`
+        );
+      }
+      const declaredSize = Number(res.size);
+      const declaredBytes = Number(res.bytes);
+      if (!Number.isInteger(declaredSize) || declaredSize < 0) {
+        throw new Error("Bot's computer returned an invalid file size");
+      }
+      if (declaredSize > SEND_FILE_MAX_BYTES) {
+        throw new Error(
+          `file exceeds ${Math.round(SEND_FILE_MAX_BYTES / (1024 * 1024))}MB limit`
+        );
+      }
+      if (totalSize < 0) {
+        totalSize = declaredSize;
+      } else if (declaredSize !== totalSize) {
+        throw new Error("Bot's computer reported an inconsistent file size during transfer");
+      }
+      if (offset > totalSize) {
+        throw new Error("Bot's computer returned data beyond the declared file size");
+      }
+      const chunk = decodeTransferChunk(res.data_base64, declaredBytes);
+      if (chunk.length === 0 && !res.eof) {
+        throw new Error("Bot's computer returned an empty chunk before end of file");
+      }
+      if (offset + chunk.length > totalSize) {
+        throw new Error("Bot's computer returned more data than the declared file size");
+      }
+      if (chunk.length > 0) {
+        fs.writeSync(fd, chunk);
+      }
+      offset += chunk.length;
+      eof = Boolean(res.eof) || offset >= totalSize;
+    }
+    if (!eof || offset !== totalSize) {
+      throw new Error(
+        `incomplete file transfer from Bot's computer (${offset} of ${Math.max(totalSize, 0)} bytes)`
+      );
+    }
+    return totalSize;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function quotePosixShellArg(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+async function readSandboxFileViaLegacyShell(
+  executor: SandboxExecutor,
+  rawPath: string
+): Promise<Buffer> {
+  const script = [
+    "import base64, os, sys",
+    "p = os.path.expanduser(sys.argv[1])",
+    "if not os.path.isfile(p):",
+    "    sys.stderr.write('missing')",
+    "    sys.exit(2)",
+    "n = os.path.getsize(p)",
+    "sys.stderr.write(str(n))",
+    `if n > ${LEGACY_SHELL_SAFE_BYTES}:`,
+    "    sys.exit(3)",
+    "sys.stdout.write(base64.b64encode(open(p, 'rb').read()).decode('ascii'))",
+  ].join("\n");
+  const res: any = await executor.call("/shell", {
+    command: `python3 -c ${quotePosixShellArg(script)} ${quotePosixShellArg(rawPath)}`,
+  });
+  if (res?.truncated) {
+    throw new Error(
+      "Bot's computer truncated the file transfer; update the Bot Computer executor and retry"
+    );
+  }
+  const size = Number(String(res?.stderr || "").trim());
+  if (!Number.isInteger(size) || size < 0) {
+    throw new Error(`file not found on local computer or Bot's Ubuntu computer: ${rawPath}`);
+  }
+  if (size > LEGACY_SHELL_SAFE_BYTES) {
+    throw new Error(
+      `file is ${size} bytes, but the outdated Bot Computer executor can only transfer ` +
+        `${LEGACY_SHELL_SAFE_BYTES} bytes safely; update the executor and retry`
+    );
+  }
+  const buf = Buffer.from(String(res?.stdout || "").trim(), "base64");
+  if (buf.length !== size) {
+    throw new Error(
+      "Bot's computer returned a truncated file; update the Bot Computer executor and retry"
+    );
+  }
+  return buf;
+}
+
+async function stageSandboxFile({
+  executor,
+  rawPath,
+  title,
+  workspaceRoot,
+}: {
+  executor: SandboxExecutor;
+  rawPath: string;
+  title?: string;
+  workspaceRoot: string;
+}) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "twinklebot-sandbox-file-"));
+  const rawBase = path.basename(rawPath.replace(/\\/g, "/"));
+  const tmpName = rawBase && rawBase !== "." && rawBase !== ".." ? rawBase : "file";
+  const tmpPath = path.join(tmpDir, tmpName);
+  try {
+    try {
+      await readSandboxFileInChunks(executor, rawPath, tmpPath);
+    } catch (err: any) {
+      if (Number(err?.status) !== 404) throw err;
+      const buf = await readSandboxFileViaLegacyShell(executor, rawPath);
+      fs.writeFileSync(tmpPath, buf);
+    }
+    return {
+      ...stageDeliveredFile({
+        sourcePath: tmpPath,
+        title,
+        workspaceRoot,
+      }),
+      sourcePath: rawPath,
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+
 export async function handleCollabBotTool(
   name: string,
   args: Record<string, any> = {},
@@ -161,29 +336,11 @@ export async function handleCollabBotTool(
           workspaceRoot,
         });
       } else if (executor && typeof executor.call === "function") {
-        // Fallback: pull file bytes safely from Bot's Ubuntu computer if it lives there
-        const b64Script =
-          "python3 -c " +
-          JSON.stringify(
-            "import sys,os,base64; p=os.path.expanduser(sys.argv[1]); " +
-              "assert os.path.isfile(p), 'missing'; " +
-              "assert os.path.getsize(p) <= 25*1024*1024, 'too_large'; " +
-              "sys.stdout.write(base64.b64encode(open(p,'rb').read()).decode('ascii'))"
-          ) +
-          " " +
-          JSON.stringify(rawPath);
-        const shellRes = await executor.call("/shell", { command: b64Script });
-        const b64 = String(shellRes?.stdout || "").trim();
-        if (!shellRes?.ok && !b64) {
-          throw new Error(`file not found on local computer or Bot's Ubuntu computer: ${rawPath}`);
-        }
-        const buf = Buffer.from(b64, "base64");
-        if (!buf.length) {
-          throw new Error(`unable to read file: ${rawPath}`);
-        }
-        staged = stageDeliveredFile({
-          buffer: buf,
-          fileName: path.basename(rawPath),
+        // Pull the file from Bot's Ubuntu computer in bounded binary chunks so
+        // it never passes through the shell stdout cap.
+        staged = await stageSandboxFile({
+          executor,
+          rawPath,
           title: args.title,
           workspaceRoot,
         });

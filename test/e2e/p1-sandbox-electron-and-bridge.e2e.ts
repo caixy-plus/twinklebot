@@ -324,7 +324,7 @@ test("P1 Suite 3: Fullstack Real Sandbox, Electron v45 Shell, Web OTA Watchdog &
             toolCalls: [
               { id: "sb5w", name: "browser_wait", args: { text: "COOKIE_OK", timeout: 5 } },
               { id: "sb5a", name: "browser_tabs", args: { action: "list" } },
-              { id: "sb5", name: "run_shell", args: { command: `printf 'SBOX_REPORT_OK' > ${reportFile}`, risk: "low" } },
+              { id: "sb5", name: "run_shell", args: { command: `python3 -c "open('${reportFile}','w').write('SBOX_REPORT_OK\\n' + 'x' * 65536)"`, risk: "low" } },
             ],
           };
         }
@@ -355,6 +355,16 @@ test("P1 Suite 3: Fullstack Real Sandbox, Electron v45 Shell, Web OTA Watchdog &
       await chrome!.waitFor(`Boolean(document.querySelector('.msg-file-card'))`, 8000);
       const cardText = await chrome!.evalJs<string>(`document.querySelector('.msg-file-card')?.textContent || ''`);
       assert.match(cardText, /sbox-report\.txt|沙盒导出报告/);
+
+      // The real executor must transfer the >15KB report intact (not via shell stdout).
+      const readBack: any = await realExec.call("/read_binary", {
+        path: reportFile,
+        offset: 0,
+        length: 4096,
+      });
+      assert.equal(readBack.ok, true);
+      assert.equal(readBack.size, Buffer.byteLength("SBOX_REPORT_OK\n") + 65536);
+      assert.equal(Buffer.from(readBack.data_base64, "base64").subarray(0, 15).toString(), "SBOX_REPORT_OK\n");
 
       // Exercise upgraded CDP endpoints directly against real Chrome on /whoami:
       // Shadow DOM capture, /browser/wait, /browser/scroll, /browser/select, and hidden file /browser/upload
