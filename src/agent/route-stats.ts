@@ -1,12 +1,94 @@
 /**
  * L3 Turn Budget Guard + L4 Outcome Stats & Category Bias for TwinkleBot Smart Router v2.
  */
-import type { RoutingMode, RoutingSettings, RoutingTierRef, TokenUsage } from "../shared/config.js";
+import type {
+  RoutingMode,
+  RoutingSettings,
+  RoutingThinkingLevels,
+  RoutingTierRef,
+  ThinkingLevelSetting,
+  TokenUsage,
+} from "../shared/config.js";
 import { estimateModelCost } from "./pricing.js";
 import type { RoutePlan } from "./route-planner.js";
 import type { RouteTier } from "./router.js";
 
 export const ROUTING_MODES: RoutingMode[] = ["economy", "balanced", "quality"];
+
+export const THINKING_LEVEL_OPTIONS: readonly ThinkingLevelSetting[] = [
+  "none",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
+
+export const DEFAULT_THINKING_LEVELS: Readonly<RoutingThinkingLevels> = Object.freeze({
+  fast: "medium",
+  medium: "medium",
+  advanced: "medium",
+  summary: "none",
+});
+
+export function normalizeThinkingLevelSetting(
+  raw: unknown,
+  fallback: ThinkingLevelSetting
+): ThinkingLevelSetting {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "off" || s === "minimal") return "none";
+  if (s === "max") return "xhigh";
+  if ((THINKING_LEVEL_OPTIONS as readonly string[]).includes(s)) {
+    return s as ThinkingLevelSetting;
+  }
+  return fallback;
+}
+
+export function isValidThinkingLevelSetting(raw: unknown): boolean {
+  const s = String(raw || "").trim().toLowerCase();
+  return (
+    s === "off" ||
+    s === "minimal" ||
+    s === "max" ||
+    (THINKING_LEVEL_OPTIONS as readonly string[]).includes(s)
+  );
+}
+
+export function normalizeThinkingLevels(
+  raw?: Record<string, any>
+): RoutingThinkingLevels {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return {
+    fast: normalizeThinkingLevelSetting(src.fast, DEFAULT_THINKING_LEVELS.fast),
+    medium: normalizeThinkingLevelSetting(
+      src.medium ?? src.standard,
+      DEFAULT_THINKING_LEVELS.medium
+    ),
+    advanced: normalizeThinkingLevelSetting(
+      src.advanced ?? src.deep,
+      DEFAULT_THINKING_LEVELS.advanced
+    ),
+    summary: normalizeThinkingLevelSetting(
+      src.summary,
+      DEFAULT_THINKING_LEVELS.summary
+    ),
+  };
+}
+
+export function resolveTierMinThinking(
+  tier: RouteTier,
+  routingSettings?: Record<string, any>
+): ThinkingLevelSetting {
+  const levels = normalizeThinkingLevels(routingSettings?.thinkingLevels);
+  if (tier === "deep") return levels.advanced;
+  if (tier === "standard") return levels.medium;
+  return levels.fast;
+}
+
+export function resolveSummaryThinkingLevel(
+  routingSettings?: Record<string, any>
+): ThinkingLevelSetting {
+  return normalizeThinkingLevels(routingSettings?.thinkingLevels).summary;
+}
 
 export const MODE_PRESETS: Record<
   RoutingMode,
@@ -21,6 +103,7 @@ export const DEFAULT_ROUTING_SETTINGS = Object.freeze({
   smartRouter: true,
   mode: "balanced" as RoutingMode,
   maxTurnUsd: 0.5,
+  thinkingLevels: DEFAULT_THINKING_LEVELS,
 });
 
 function normalizeTierBinding(raw: any): RoutingTierRef | null {
@@ -56,6 +139,7 @@ export function normalizeRoutingSettings(raw: Record<string, any> = {}): Routing
     smartRouter: src.smartRouter !== false,
     mode,
     maxTurnUsd: src.maxTurnUsd === 0 ? 0 : Math.round(maxTurnUsd * 100) / 100,
+    thinkingLevels: normalizeThinkingLevels(src.thinkingLevels),
   };
   if (src.tiers && typeof src.tiers === "object" && !Array.isArray(src.tiers)) {
     const fast = normalizeTierBinding(src.tiers.fast);
@@ -129,10 +213,12 @@ export function createTurnBudget({ maxTurnUsd = 0.5 }: { maxTurnUsd?: number } =
 
 const TIER_ORDER: RouteTier[] = ["fast", "standard", "deep"];
 const THINKING_RANKS: Record<string, number> = {
-  low: 1,
-  medium: 2,
-  high: 3,
-  xhigh: 4,
+  none: 1,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
 };
 
 export function thinkingRank(level?: string): number {
@@ -150,8 +236,10 @@ export function maxThinkingLevel(a?: string, b?: string): string {
 
 export function nextThinkingLevel(current?: string): string {
   const r = thinkingRank(current);
-  if (r <= 1) return "medium";
-  if (r === 2) return "high";
+  if (r === 0) return "medium";
+  if (r === 1) return "low";
+  if (r === 2) return "medium";
+  if (r === 3) return "high";
   return "xhigh";
 }
 
@@ -189,7 +277,7 @@ export function clampSameModelThinking({
 
   if (isEscalation) {
     if (targetRank <= prevRank) {
-      return prevRank < 4 ? nextThinkingLevel(prevThinking) : "xhigh";
+      return prevRank < THINKING_RANKS.xhigh ? nextThinkingLevel(prevThinking) : "xhigh";
     }
     return target;
   }
@@ -209,7 +297,14 @@ export function tierFromPlan(
     bias = 0,
     hasAttachments = false,
     sameFastStandard = false,
-  }: { mode?: RoutingMode; bias?: number; hasAttachments?: boolean; sameFastStandard?: boolean } = {}
+    thinkingLevels,
+  }: {
+    mode?: RoutingMode;
+    bias?: number;
+    hasAttachments?: boolean;
+    sameFastStandard?: boolean;
+    thinkingLevels?: Partial<RoutingThinkingLevels>;
+  } = {}
 ): {
   baseTier: RouteTier;
   openWithDeepSteps: number;
@@ -249,11 +344,16 @@ export function tierFromPlan(
   if (plan.risk === "high") baseTier = "standard";
   if (mode === "quality" && (isVisual || plan.complexity !== "trivial")) baseTier = "standard";
 
-  // Pure-text chat uses Medium tier (`medium`); higher complexity scales to `high` / `xhigh`
-  let thinkingLevel = "medium";
+  const floors = normalizeThinkingLevels(thinkingLevels);
+  const fastFloor = floors.fast;
+  const stdFloor = floors.medium;
+
+  // All 3 execution tiers start from their configured floor (default `medium`)
+  let thinkingLevel: string = fastFloor;
   if (baseTier === "fast" || (baseTier === "standard" && sameFastStandard)) {
+    const tierFloor = baseTier === "fast" ? fastFloor : stdFloor;
     if (plan.complexity === "complex" || steps >= 6 || (conf < 0.6 && plan.complexity !== "trivial")) {
-      thinkingLevel = "xhigh";
+      thinkingLevel = maxThinkingLevel("xhigh", tierFloor);
     } else if (
       hasAttachments ||
       steps >= 4 ||
@@ -262,14 +362,14 @@ export function tierFromPlan(
       plan.risk === "high" ||
       conf < 0.75
     ) {
-      thinkingLevel = "high";
+      thinkingLevel = maxThinkingLevel("high", tierFloor);
     } else {
-      thinkingLevel = "medium";
+      thinkingLevel = tierFloor;
     }
   } else if (plan.risk === "high" || plan.complexity === "complex" || conf < 0.6) {
-    thinkingLevel = "medium";
+    thinkingLevel = maxThinkingLevel("medium", stdFloor);
   } else {
-    thinkingLevel = "low";
+    thinkingLevel = stdFloor;
   }
 
   return { baseTier, openWithDeepSteps, thinkingLevel, score: Math.round(score * 100) / 100 };
@@ -290,6 +390,7 @@ export function resolveStepFromPlan(
     hotCacheTier = null,
     sameFastStandard = false,
     sameStandardDeep = false,
+    thinkingLevels,
   }: {
     mode?: RoutingMode;
     hasAttachments?: boolean;
@@ -298,6 +399,7 @@ export function resolveStepFromPlan(
     hotCacheTier?: RouteTier | null;
     sameFastStandard?: boolean;
     sameStandardDeep?: boolean;
+    thinkingLevels?: Partial<RoutingThinkingLevels>;
   } = {}
 ): { tier: RouteTier; thinkingLevel: string; reason: string } | null {
   const stepPlan = Array.isArray(plan?.step_plan) ? plan.step_plan : null;
@@ -308,8 +410,9 @@ export function resolveStepFromPlan(
   );
   if (!matched) return null;
 
+  const floorFor = (t: RouteTier) => resolveTierMinThinking(t, { thinkingLevels });
   let tier: RouteTier = matched.tier || "fast";
-  let thinkingLevel = matched.thinking || "medium";
+  let thinkingLevel = matched.thinking || floorFor(tier);
   let reason = matched.task || plan?.reason || "";
   const phaseSpan = Math.max(1, Number(matched.toStep) - Number(matched.fromStep) + 1);
   const isPureTextChat =
@@ -320,8 +423,8 @@ export function resolveStepFromPlan(
   if (mode === "quality" && plan?.complexity !== "trivial" && tier === "fast") {
     tier = "standard";
     thinkingLevel = sameFastStandard
-      ? maxThinkingLevel(thinkingLevel, "medium")
-      : "medium";
+      ? maxThinkingLevel(thinkingLevel, floorFor("standard"))
+      : floorFor("standard");
   }
   if (mode === "economy" && tier === "deep" && stepNo > 1) {
     tier = "fast";
@@ -351,7 +454,7 @@ export function resolveStepFromPlan(
         ? thinkingLevel
         : thinkingLevel === "xhigh"
           ? "high"
-          : "low";
+          : floorFor("standard");
       reason = reason ? `${reason}（热缓存保护）` : "热缓存保护";
     }
   }
@@ -361,7 +464,7 @@ export function resolveStepFromPlan(
       thinkingLevel = "xhigh";
     } else {
       tier = "standard";
-      thinkingLevel = "medium";
+      thinkingLevel = maxThinkingLevel("medium", floorFor("standard"));
     }
   }
   if (tier === "deep" && sameStandardDeep) {
@@ -370,9 +473,10 @@ export function resolveStepFromPlan(
   if (tier === "fast" && hasAttachments && thinkingLevel === "low") {
     thinkingLevel = "high";
   }
-  if (tier === "fast" && isPureTextChat && thinkingLevel === "low") {
-    thinkingLevel = "medium";
+  if (tier === "fast" && isPureTextChat) {
+    thinkingLevel = maxThinkingLevel(thinkingLevel, floorFor("fast"));
   }
+  thinkingLevel = maxThinkingLevel(thinkingLevel, floorFor(tier));
 
   return {
     tier,
@@ -461,6 +565,13 @@ export function recordRouteOutcome(store: any, entry: Record<string, any>): void
 
 export default {
   ROUTING_MODES,
+  THINKING_LEVEL_OPTIONS,
+  DEFAULT_THINKING_LEVELS,
+  normalizeThinkingLevelSetting,
+  isValidThinkingLevelSetting,
+  normalizeThinkingLevels,
+  resolveTierMinThinking,
+  resolveSummaryThinkingLevel,
   MODE_PRESETS,
   DEFAULT_ROUTING_SETTINGS,
   normalizeRoutingSettings,

@@ -52,12 +52,21 @@ export interface RoutingTierRef {
 }
 
 export type RoutingMode = "economy" | "balanced" | "quality";
+export type ThinkingLevelSetting = "none" | "low" | "medium" | "high" | "xhigh";
+
+export interface RoutingThinkingLevels {
+  fast: ThinkingLevelSetting;
+  medium: ThinkingLevelSetting;
+  advanced: ThinkingLevelSetting;
+  summary: ThinkingLevelSetting;
+}
 
 export interface RoutingSettings {
   smartRouter: boolean;
   mode: RoutingMode;
   /** Zero disables the per-turn budget guard. */
   maxTurnUsd: number;
+  thinkingLevels?: Partial<RoutingThinkingLevels>;
   tiers?: {
     fast?: RoutingTierRef;
     medium?: RoutingTierRef;

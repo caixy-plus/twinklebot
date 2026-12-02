@@ -211,12 +211,20 @@ test("tierFromPlan maps all 4 Hydrogen gears (low/medium/high/xhigh), Argon, and
   assert.equal(tierFromPlan(complex, { mode: "quality" }).openWithDeepSteps, 2);
 });
 
-test("buildSmartRoute resolves all 4 Hydrogen gears, Argon, and Carbon cleanly", () => {
+test("buildSmartRoute resolves all 4 Hydrogen gears, Argon, Carbon, and configurable starting thinking levels", () => {
   resetUnavailableModels();
-  const hLow = buildSmartRoute({ tier: "fast", config: CFG });
-  assert.equal(hLow.model, "gemini-4-hydrogen");
-  assert.equal(hLow.thinkingLevel, "low");
-  assert.equal(hLow.label, "轻量全能 · Hydrogen");
+  const hDefault = buildSmartRoute({ tier: "fast", config: CFG });
+  assert.equal(hDefault.model, "gemini-4-hydrogen");
+  assert.equal(hDefault.thinkingLevel, "medium");
+  assert.equal(hDefault.label, "轻量全能 · Hydrogen");
+  const hClampedToDefaultFloor = buildSmartRoute({ tier: "fast", thinkingLevel: "low", config: CFG });
+  assert.equal(hClampedToDefaultFloor.thinkingLevel, "medium");
+  const hCustomLow = buildSmartRoute({
+    tier: "fast",
+    config: CFG,
+    routingSettings: { thinkingLevels: { fast: "low" } },
+  });
+  assert.equal(hCustomLow.thinkingLevel, "low");
   const hMed = buildSmartRoute({ tier: "fast", thinkingLevel: "medium", config: CFG });
   assert.equal(hMed.model, "gemini-4-hydrogen");
   assert.equal(hMed.thinkingLevel, "medium");
@@ -231,10 +239,12 @@ test("buildSmartRoute resolves all 4 Hydrogen gears, Argon, and Carbon cleanly",
   assert.equal(hXHigh.label, "轻量全能 · Hydrogen");
   const std = buildSmartRoute({ tier: "standard", visual: true, reason: "看屏幕", config: CFG });
   assert.equal(std.model, "gemini-4-argon");
+  assert.equal(std.thinkingLevel, "medium");
   assert.equal(std.label, "性能旗舰 · Argon");
   assert.equal(std.reason, "看屏幕");
   const deep = buildSmartRoute({ tier: "deep", config: CFG });
   assert.equal(deep.model, "gemini-4-carbon");
+  assert.equal(deep.thinkingLevel, "medium");
   assert.equal(deep.label, "深度旗舰 · Carbon");
   assert.equal(deep.fallbackModel, "gemini-4-argon");
 });
@@ -358,7 +368,17 @@ test("an unlimited turn still records cost without blocking model escalation", (
 });
 
 test("normalizeRoutingSettings applies defaults and clamps ranges", () => {
-  assert.deepEqual(normalizeRoutingSettings(undefined), { smartRouter: true, mode: "balanced", maxTurnUsd: 0.5 });
+  assert.deepEqual(normalizeRoutingSettings(undefined), {
+    smartRouter: true,
+    mode: "balanced",
+    maxTurnUsd: 0.5,
+    thinkingLevels: {
+      fast: "medium",
+      medium: "medium",
+      advanced: "medium",
+      summary: "none",
+    },
+  });
   assert.equal(normalizeRoutingSettings({ mode: "bogus" }).mode, "balanced");
   assert.equal(normalizeRoutingSettings({ maxTurnUsd: 999 }).maxTurnUsd, 10);
   assert.equal(normalizeRoutingSettings({ smartRouter: false }).smartRouter, false);
@@ -1159,4 +1179,128 @@ test("monotonic same-model thinking prevents pseudo-upgrade downgrades across fa
     }),
     "low"
   );
+});
+
+test("tierFromPlan, resolveStepFromPlan, and runTask honor default medium floors and custom thinkingLevels", async () => {
+  resetUnavailableModels();
+  resetRoutePlanCache();
+
+  // Default floors start all 3 tiers at medium
+  const stdPlan: any = {
+    complexity: "standard",
+    needs_visual: false,
+    needs_planning: true,
+    expected_steps: 6,
+    risk: "low",
+    category: "coding",
+    confidence: 0.9,
+    reason: "多步开发",
+    step_plan: [
+      { fromStep: 1, toStep: 1, tier: "fast", model: "hydrogen", thinking: "low", task: "初查" },
+      { fromStep: 2, toStep: 2, tier: "standard", model: "argon", thinking: "low", task: "实现" },
+      { fromStep: 3, toStep: 3, tier: "deep", model: "carbon", thinking: "low", task: "复盘" },
+    ],
+  };
+  assert.equal(tierFromPlan(stdPlan).baseTier, "standard");
+  assert.equal(tierFromPlan(stdPlan).thinkingLevel, "medium");
+  assert.equal(resolveStepFromPlan(stdPlan, 1)?.thinkingLevel, "medium");
+  assert.equal(resolveStepFromPlan(stdPlan, 2)?.thinkingLevel, "medium");
+  assert.equal(resolveStepFromPlan(stdPlan, 3)?.thinkingLevel, "medium");
+
+  // Custom thinkingLevels allow lowering fast to low or raising medium to high
+  assert.equal(
+    tierFromPlan(stdPlan, { thinkingLevels: { medium: "high" } }).thinkingLevel,
+    "high"
+  );
+  assert.equal(
+    resolveStepFromPlan(stdPlan, 1, { thinkingLevels: { fast: "low" } })?.thinkingLevel,
+    "low"
+  );
+  assert.equal(
+    resolveStepFromPlan(stdPlan, 2, { thinkingLevels: { medium: "high" } })?.thinkingLevel,
+    "high"
+  );
+  assert.equal(
+    resolveStepFromPlan(stdPlan, 3, { thinkingLevels: { advanced: "xhigh" } })?.thinkingLevel,
+    "xhigh"
+  );
+
+  // runTask enforces configured routing.thinkingLevels from store settings
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "twinklebot-thinking-cfg-"));
+  try {
+    const store = createStore(dir);
+    store.writeSettings({
+      routing: {
+        smartRouter: true,
+        mode: "balanced",
+        maxTurnUsd: 0.5,
+        thinkingLevels: { fast: "low", medium: "high", advanced: "xhigh", summary: "none" },
+      },
+    });
+    const s = store.createSession({ title: "thinking-cfg" });
+    const execCalls: Array<{ model: string; thinkingLevel: string }> = [];
+    let idx = 0;
+    const responses = [
+      {
+        thoughts: [],
+        text: "",
+        calls: [{ id: "t1", name: "run_shell", args: { command: "echo 1" } }],
+        outputSteps: [{ id: "t1", type: "function_call", name: "run_shell", arguments: { command: "echo 1" } }],
+        usage: { input: 200, output: 20 },
+      },
+      {
+        thoughts: [],
+        text: "全部完成",
+        calls: [],
+        outputSteps: [],
+        usage: { input: 200, output: 20 },
+      },
+    ];
+    const m = {
+      async planTurn() {
+        return {
+          text: JSON.stringify({
+            complexity: "standard",
+            needs_visual: false,
+            needs_planning: false,
+            expected_steps: 2,
+            risk: "low",
+            category: "ops",
+            confidence: 0.9,
+            reason: "测试配置档位",
+            step_plan: [
+              { steps: "1", model: "hydrogen", thinking: "low", task: "轻量检查" },
+              { steps: "2", model: "argon", thinking: "medium", task: "主力输出" },
+            ],
+          }),
+          usage: { input: 100, output: 20 },
+          usedModel: "gemini-4-hydrogen",
+        };
+      },
+      async nextTurn(args: any) {
+        execCalls.push({ model: args.model, thinkingLevel: args.thinkingLevel });
+        return responses[idx++];
+      },
+    };
+    const res = await runTask({
+      sessionId: s.id,
+      userText: "帮我检查一下配置文件并汇总结果",
+      deps: {
+        model: m,
+        executor: { async call() { return { stdout: "1", stderr: "", exit_code: 0 }; } },
+        store,
+        enableBotTools: true,
+        autoRoute: true,
+        smartRouter: true,
+        config: { ...CFG, maxSteps: 4, settleMs: 0 },
+      },
+    });
+    assert.equal(res.status, "done");
+    assert.deepEqual(execCalls, [
+      { model: "gemini-4-hydrogen", thinkingLevel: "low" },
+      { model: "gemini-4-argon", thinkingLevel: "high" },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

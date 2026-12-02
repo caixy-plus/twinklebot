@@ -655,6 +655,12 @@ export function createInitialState(): AppState {
         smartRouter: true,
         mode: "balanced",
         maxTurnUsd: 0.5,
+        thinkingLevels: {
+          fast: "medium",
+          medium: "medium",
+          advanced: "medium",
+          summary: "none",
+        },
         tiers: {},
       },
       contextCompression: {

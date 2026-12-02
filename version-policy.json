@@ -44,7 +44,8 @@
       "schedule-optimizer-v1",
       "memory-governance-v1",
       "mobile-mcp-v1",
-      "openai-chatgpt-oauth-v1"
+      "openai-chatgpt-oauth-v1",
+      "routing-thinking-levels-v1"
     ]
   }
 }

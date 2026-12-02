@@ -177,16 +177,35 @@ test("settings persist hostComputer executionMode (without traffic forwarding) a
 test("routing settings persist with validation", async (t) => {
   const { call } = await bootServer(t);
 
+  const defaultThinking = {
+    fast: "medium",
+    medium: "medium",
+    advanced: "medium",
+    summary: "none",
+  };
   const initial = await call("GET", "/api/settings");
-  assert.deepEqual(initial.json.routing, { smartRouter: true, mode: "balanced", maxTurnUsd: 0.5 });
+  assert.deepEqual(initial.json.routing, {
+    smartRouter: true,
+    mode: "balanced",
+    maxTurnUsd: 0.5,
+    thinkingLevels: defaultThinking,
+  });
 
   const saved = await call("POST", "/api/settings", { routing: { mode: "economy", maxTurnUsd: 0.2 } });
   assert.equal(saved.status, 200);
-  assert.deepEqual(saved.json.routing, { smartRouter: true, mode: "economy", maxTurnUsd: 0.2 });
+  assert.deepEqual(saved.json.routing, {
+    smartRouter: true,
+    mode: "economy",
+    maxTurnUsd: 0.2,
+    thinkingLevels: defaultThinking,
+  });
 
   assert.equal((await call("POST", "/api/settings", { routing: { maxTurnUsd: 0 } })).status, 200);
   assert.deepEqual((await call("GET", "/api/settings")).json.routing, {
-    smartRouter: true, mode: "economy", maxTurnUsd: 0,
+    smartRouter: true,
+    mode: "economy",
+    maxTurnUsd: 0,
+    thinkingLevels: defaultThinking,
   });
   for (const maxTurnUsd of [null, false, "", "0", 0.01]) {
     assert.equal((await call("POST", "/api/settings", { routing: { maxTurnUsd } })).status, 400);

@@ -30,17 +30,21 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "多供应商 UI/API CRUD(含 PATCH/测速/启停/4档绑定/删除重平衡/vertex 400/ChatGPT OAuth openai-chatgpt-oauth-v1) + 429(冷却)/404(永久屏蔽)自动无感故障转移",
+      title: "多供应商 UI/API CRUD(含 PATCH/测速/启停/4档绑定/默认思考等级 routing-thinking-levels-v1/删除重平衡/vertex 400/ChatGPT OAuth openai-chatgpt-oauth-v1) + 429(冷却)/404(永久屏蔽)自动无感故障转移",
       module: "Providers & Failover Router",
     },
     async () => {
       // 1. Direct API validation: unsupported provider type "vertex" must return 400,
-      // and openai-chatgpt-oauth-v1 capability & OAuth contract endpoints respond cleanly
+      // and openai-chatgpt-oauth-v1 & routing-thinking-levels-v1 capabilities respond cleanly
       const diagRes: any = await (await fetch(`${ws.baseUrl}/api/system/diagnostics`)).json();
       assert.ok(
         Array.isArray(diagRes?.apiCapabilities) &&
           diagRes.apiCapabilities.includes("openai-chatgpt-oauth-v1"),
         "Diagnostics must advertise openai-chatgpt-oauth-v1 capability"
+      );
+      assert.ok(
+        diagRes.apiCapabilities.includes("routing-thinking-levels-v1"),
+        "Diagnostics must advertise routing-thinking-levels-v1 capability"
       );
       const oauthStartRes = await fetch(`${ws.baseUrl}/api/providers/openai-oauth/start`, {
         method: "POST",
@@ -133,6 +137,20 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       // Verify all 4 routing tier dropdowns exist in Models tab
       for (const sel of ["#tier-fast-select", "#tier-medium-select", "#tier-advanced-select", "#tier-image-select"]) {
         assert.equal(await chrome!.evalJs<boolean>(`Boolean(document.querySelector('${sel}'))`), true, `${sel} must exist`);
+      }
+
+      // Verify configurable default thinking levels (fast/medium/advanced default medium, summary defaults none)
+      for (const [sel, expected] of [
+        ["#thinking-level-fast-select", "medium"],
+        ["#thinking-level-medium-select", "medium"],
+        ["#thinking-level-advanced-select", "medium"],
+        ["#thinking-level-summary-select", "none"],
+      ] as const) {
+        assert.equal(
+          await chrome!.evalJs<string>(`document.querySelector('${sel}')?.value || ''`),
+          expected,
+          `${sel} must default to ${expected}`
+        );
       }
 
       // Exercise PATCH /api/providers/:id to update name & toggle enabled

@@ -22,6 +22,7 @@ export const CURRENT_API_CAPABILITIES = [
   "memory-governance-v1",
   "mobile-mcp-v1",
   "openai-chatgpt-oauth-v1",
+  "routing-thinking-levels-v1",
 ] as const;
 
 export const DEFAULT_GITHUB_OWNER = "caixy-plus";

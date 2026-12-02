@@ -1,5 +1,6 @@
 import type { ModelAdapter } from "../shared/config.js";
 import { resolveUtilityModels } from "./router.js";
+import { resolveTierMinThinking } from "./route-stats.js";
 import { TOOL_DECLARATIONS, runTool } from "./tools.js";
 import { HOST_TOOL_DECLARATIONS, runHostTool } from "./host-tools.js";
 import { BOT_COLLAB_TOOL_DECLARATIONS } from "./bot-tools/declarations.js";
@@ -186,7 +187,7 @@ export async function runSubtask(
       const turn = await model.nextTurn({
         model: targetModel,
         fallbackModel,
-        thinkingLevel: "low",
+        thinkingLevel: resolveTierMinThinking("fast", config?.routing),
         timeoutMs: Math.min(45_000, DEFAULT_SUBTASK_TIMEOUT_MS),
         systemInstruction: subSystemInstruction,
         tools: subTools,

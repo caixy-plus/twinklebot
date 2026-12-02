@@ -5,9 +5,15 @@
  * and decides when to escalate (Hydrogen → Argon → Carbon) or step back down.
  */
 import crypto from "node:crypto";
+import type { RoutingThinkingLevels } from "../shared/config.js";
 import { getModelPricing, normalizeModelId } from "./pricing.js";
 import type { RouteTier } from "./router.js";
-import { maxThinkingLevel, nextThinkingLevel, thinkingRank } from "./route-stats.js";
+import {
+  maxThinkingLevel,
+  nextThinkingLevel,
+  resolveTierMinThinking,
+  thinkingRank,
+} from "./route-stats.js";
 
 export const MAX_ESCALATION_REQUESTS = 2;
 
@@ -285,6 +291,7 @@ export function decideEscalation(
     sameStandardDeep = false,
     hotCacheContext = false,
     currentThinkingLevel = "",
+    thinkingLevels,
   }: {
     baseTier?: RouteTier;
     budget?: TurnBudgetLike;
@@ -293,6 +300,7 @@ export function decideEscalation(
     sameStandardDeep?: boolean;
     hotCacheContext?: boolean;
     currentThinkingLevel?: string;
+    thinkingLevels?: Partial<RoutingThinkingLevels>;
   } = {}
 ): EscalationDecision | null {
   const deepAllowed = (!budget || budget.canUseDeep()) && rt.deepStepsUsed < deepCap;
@@ -372,7 +380,7 @@ export function decideEscalation(
     return {
       tier: baseTier,
       reason: "检测到重复 sleep 轮询 · 立即止停",
-      thinkingLevel: baseTier === "fast" ? "medium" : "low",
+      thinkingLevel: resolveTierMinThinking(baseTier, { thinkingLevels }),
       nudge:
         "Warning: Repeated shell sleep polling detected. STOP running sleep loops to wait on async tasks or collaborators. End this turn or check status once cleanly.",
     };
@@ -485,7 +493,12 @@ export function decideEscalation(
         thinkingLevel: maxThinkingLevel("high", currentThinkingLevel),
       };
     }
-    return { tier: "standard", reason: "模型申请视觉 · 切换 Argon", thinkingLevel: "low", promoteBase: true };
+    return {
+      tier: "standard",
+      reason: "模型申请视觉 · 切换 Argon",
+      thinkingLevel: resolveTierMinThinking("standard", { thinkingLevels }),
+      promoteBase: true,
+    };
   }
 
   // 8. Single recoverable failure on Argon → medium thinking (or keep/bump if already higher), same tier

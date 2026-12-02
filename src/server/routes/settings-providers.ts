@@ -32,6 +32,7 @@ import {
 import { OPENAI_API_BASE } from "../../lib/openai-oauth.js";
 import {
   ROUTING_MODES,
+  isValidThinkingLevelSetting,
   normalizeRoutingSettings,
   resetCategoryBiasCache,
 } from "../../agent/route-stats.js";
@@ -864,8 +865,26 @@ export async function handleSettingsProvidersRoutes(
                 return sendJson(res, 400, { error: "routing.maxTurnUsd must be 0 (unlimited) or between 0.05 and 10" });
               }
             }
+            if (r.thinkingLevels !== undefined) {
+              const tl = r.thinkingLevels;
+              if (!tl || typeof tl !== "object" || Array.isArray(tl)) {
+                return sendJson(res, 400, { error: "invalid routing.thinkingLevels payload" });
+              }
+              for (const slot of ["fast", "medium", "advanced", "summary"] as const) {
+                if (tl[slot] !== undefined && !isValidThinkingLevelSetting(tl[slot])) {
+                  return sendJson(res, 400, { error: `invalid routing.thinkingLevels.${slot}` });
+                }
+              }
+            }
             const cur = ctx.getMergedSettings().routing;
-            patch.routing = normalizeRoutingSettings({ ...cur, ...r });
+            const mergedThinkingLevels = r.thinkingLevels
+              ? { ...(cur?.thinkingLevels || {}), ...r.thinkingLevels }
+              : cur?.thinkingLevels;
+            patch.routing = normalizeRoutingSettings({
+              ...cur,
+              ...r,
+              ...(mergedThinkingLevels ? { thinkingLevels: mergedThinkingLevels } : {}),
+            });
           }
           if ("contextCompression" in body) {
             const c = body.contextCompression;

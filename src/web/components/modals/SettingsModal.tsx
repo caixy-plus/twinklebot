@@ -39,6 +39,7 @@ import {
   normalizeMemorySettings,
 } from "/shared/entities.js";
 import { resolveBotComputerStatusDisplay } from "/shared/computer-status.js";
+import type { RoutingThinkingLevels, ThinkingLevelSetting } from "/shared/config.js";
 import { classifyUnsafeShellAllowRule } from "/shared/policy-utils.js";
 import { isMobileAppTarget } from "../../mobile-bridge.js";
 import { isMobileViewport } from "../../mobile-ui.js";
@@ -1222,6 +1223,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
   const supportsOpenAiChatGptOAuth = hasConnectedNodeCapability("openai-chatgpt-oauth-v1", {
     diagnostics,
   });
+  const supportsThinkingLevels =
+    hasConnectedNodeCapability("routing-thinking-levels-v1", { diagnostics }) ||
+    Boolean(routing?.thinkingLevels);
   const memorySettingsCfg = normalizeMemorySettings(settings?.memorySettings);
   const browserAutomationCfg = normalizeBrowserAutomationSettings(settings?.browserAutomation);
   const [browserPortDraft, setBrowserPortDraft] = useState<string>(
@@ -1668,6 +1672,48 @@ const SettingsModalBody = memo(function SettingsModalBody({
       showToast(t("settings.modelRoutingSavedToast"));
     } catch (err: any) {
       showToast(t("actions.saveFailed", { error: err.message }));
+    }
+  };
+
+  const rawThinkingLevels = (routing?.thinkingLevels || {}) as Partial<RoutingThinkingLevels>;
+  const normalizeThinkingOpt = (
+    raw: unknown,
+    fallback: ThinkingLevelSetting
+  ): ThinkingLevelSetting => {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "off" || s === "minimal") return "none";
+    if (s === "max") return "xhigh";
+    if (s === "none" || s === "low" || s === "medium" || s === "high" || s === "xhigh") {
+      return s;
+    }
+    return fallback;
+  };
+  const resolvedThinkingLevels: RoutingThinkingLevels = {
+    fast: normalizeThinkingOpt(rawThinkingLevels.fast, "medium"),
+    medium: normalizeThinkingOpt(rawThinkingLevels.medium, "medium"),
+    advanced: normalizeThinkingOpt(rawThinkingLevels.advanced, "medium"),
+    summary: normalizeThinkingOpt(rawThinkingLevels.summary, "none"),
+  };
+  const thinkingLevelOptions: Array<{ value: ThinkingLevelSetting; label: string }> = [
+    { value: "none", label: t("settings.thinkingLevelNone") },
+    { value: "low", label: t("settings.thinkingLevelLow") },
+    { value: "medium", label: t("settings.thinkingLevelMedium") },
+    { value: "high", label: t("settings.thinkingLevelHigh") },
+    { value: "xhigh", label: t("settings.thinkingLevelXHigh") },
+  ];
+  const handleThinkingLevelChange = async (
+    slot: keyof RoutingThinkingLevels,
+    nextVal: ThinkingLevelSetting
+  ) => {
+    const nextLevels: RoutingThinkingLevels = {
+      ...resolvedThinkingLevels,
+      [slot]: nextVal,
+    };
+    try {
+      await commitSettingsPatch({ routing: { ...routing, thinkingLevels: nextLevels } });
+      showToast(t("settings.thinkingLevelSavedToast"));
+    } catch (err: any) {
+      showToast(t("actions.saveFailed", { error: err?.message || t("actions.requestError") }));
     }
   };
 
@@ -4530,6 +4576,50 @@ const SettingsModalBody = memo(function SettingsModalBody({
                 </AppSelect>
               </div>
             </div>
+
+            {supportsThinkingLevels && (
+              <>
+                <div className="settings-group-label">{t("settings.thinkingLevelsGroupTitle")}</div>
+                <div className="settings-card">
+                  {(
+                    [
+                      ["fast", "thinking-level-fast-select", t("settings.thinkingLevelFastTitle"), t("settings.thinkingLevelFastDesc"), t("settings.thinkingLevelFastAria")],
+                      ["medium", "thinking-level-medium-select", t("settings.thinkingLevelMediumTitle"), t("settings.thinkingLevelMediumDesc"), t("settings.thinkingLevelMediumAria")],
+                      ["advanced", "thinking-level-advanced-select", t("settings.thinkingLevelAdvTitle"), t("settings.thinkingLevelAdvDesc"), t("settings.thinkingLevelAdvAria")],
+                      ["summary", "thinking-level-summary-select", t("settings.thinkingLevelSummaryTitle"), t("settings.thinkingLevelSummaryDesc"), t("settings.thinkingLevelSummaryAria")],
+                    ] as const
+                  ).map(([slot, selId, title, sub, aria], idx) => (
+                    <Fragment key={slot}>
+                      {idx > 0 && <div className="settings-divider" />}
+                      <div className="settings-item-row settings-routing-mode-row">
+                        <div>
+                          <div className="settings-row-title">{title}</div>
+                          <div className="settings-row-sub">{sub}</div>
+                        </div>
+                        <AppSelect
+                          id={selId}
+                          className="settings-select"
+                          aria-label={aria}
+                          value={resolvedThinkingLevels[slot]}
+                          onChange={(e) =>
+                            void handleThinkingLevelChange(
+                              slot,
+                              e.target.value as ThinkingLevelSetting
+                            )
+                          }
+                        >
+                          {thinkingLevelOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </AppSelect>
+                      </div>
+                    </Fragment>
+                  ))}
+                </div>
+              </>
+            )}
 
             <div className="settings-group-label">
               {t("settings.providersGroupTitle")}

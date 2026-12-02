@@ -96,6 +96,9 @@ import {
   createTurnBudget,
   tierFromPlan,
   resolveStepFromPlan,
+  resolveTierMinThinking,
+  maxThinkingLevel,
+  thinkingRank,
   clampSameModelThinking,
   tierRank,
   getCategoryBias,
@@ -1212,6 +1215,7 @@ async function runTaskInner({
           bias,
           hasAttachments: hasUserAttachments,
           sameFastStandard,
+          thinkingLevels: routingSettings.thinkingLevels,
         });
         const runtime = createRouteRuntime();
         const hasExplicitStepPlan =
@@ -1272,6 +1276,7 @@ async function runTaskInner({
           isBotHandoff,
           hasAttachments: hasUserAttachments,
           config,
+          routingSettings,
         })
       : null;
 
@@ -1863,6 +1868,7 @@ async function runTaskInner({
           sameStandardDeep: Boolean(smart.sameStandardDeep),
           hotCacheContext: isHotCache,
           currentThinkingLevel: lastStepThinkingLevel,
+          thinkingLevels: routingSettings.thinkingLevels,
         });
         if (smartEsc?.promoteBase && tierRank(smartEsc.tier) > tierRank(smart.baseTier)) {
           smart.baseTier = smartEsc.tier;
@@ -1900,26 +1906,22 @@ async function runTaskInner({
               hotCacheTier: lastStepCacheTier,
               sameFastStandard: Boolean(smart.sameFastStandard),
               sameStandardDeep: Boolean(smart.sameStandardDeep),
+              thinkingLevels: routingSettings.thinkingLevels,
             })
           : null;
         const tier = smartEsc?.tier || plannedStep?.tier || smart.baseTier;
         const visual =
           hasScreenInHistoryBeforeCompress || smart.plan.needs_visual || hasUserAttachments;
+        const tierFloor = resolveTierMinThinking(tier, routingSettings);
         let thinkingLevel =
           smartEsc?.thinkingLevel || plannedStep?.thinkingLevel || smart.baseThinking;
         // Routine desktop screenshots & image attachments run natively on Hydrogen Med/High
-        if (tier === "fast" && visual && thinkingLevel === "low") {
-          thinkingLevel = hasUserAttachments ? "high" : "medium";
+        if (tier === "fast" && visual && thinkingRank(thinkingLevel) <= thinkingRank("low")) {
+          thinkingLevel = hasUserAttachments
+            ? "high"
+            : maxThinkingLevel(thinkingLevel, tierFloor);
         }
-        // Pure-text chat defaults to Medium tier (`medium`) on Hydrogen
-        if (
-          tier === "fast" &&
-          !visual &&
-          (smart.plan.category === "chat" || smart.plan.complexity === "trivial") &&
-          thinkingLevel === "low"
-        ) {
-          thinkingLevel = "medium";
-        }
+        thinkingLevel = maxThinkingLevel(thinkingLevel, tierFloor);
         stepRoute = buildSmartRoute({
           tier,
           thinkingLevel,
@@ -1965,7 +1967,7 @@ async function runTaskInner({
           label: "默认",
           model: modelName || defaultModel,
           fallbackModel: defaultModel,
-          thinkingLevel: "low",
+          thinkingLevel: resolveTierMinThinking("standard", routingSettings),
         };
       }
 

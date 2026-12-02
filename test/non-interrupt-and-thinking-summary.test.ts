@@ -116,6 +116,16 @@ test("summarizeThinkingProgress uses gemini-4-hydrogen (low thinking) and saniti
   assert.equal(/[\p{P}\p{S}\s]/u.test(res.text), false);
   assert.equal(res.usedModel, "gemini-4-hydrogen");
 
+  await summarizeThinkingProgress({
+    model: model as any,
+    userText: "帮我查一下 nginx 为什么报错",
+    calls: [{ name: "run_shell", args: { command: "tail -n 50 /var/log/nginx/error.log" } }],
+    stepNo: 1,
+    config: { routing: { thinkingLevels: { summary: "low" } } },
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].thinkingLevel, "low");
+
   const leaked = sanitizeThinkingSummary(
     "正在执行 run_shell 查看 /Users/test/.env",
     fallbackThinkingSummary([{ name: "run_shell" }], 1)

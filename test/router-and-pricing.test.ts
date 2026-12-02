@@ -69,6 +69,7 @@ test("3-tier router selects Hydrogen 4-gear (Low/Med/High/XHigh) for chat/deskto
   });
   assert.equal(standardWork.tier, "standard");
   assert.equal(standardWork.model, "gemini-4-argon");
+  assert.equal(standardWork.thinkingLevel, "medium");
   assert.equal(standardWork.captureInitialScreen, false);
   assert.equal(standardWork.timeoutMs, 45_000);
 
@@ -89,7 +90,22 @@ test("3-tier router selects Hydrogen 4-gear (Low/Med/High/XHigh) for chat/deskto
   });
   assert.equal(macGui.tier, "standard");
   assert.equal(macGui.model, "gemini-4-argon");
+  assert.equal(macGui.thinkingLevel, "medium");
   assert.equal(macGui.captureInitialScreen, false);
+
+  const customStandard = selectRoute({
+    rawUserText: "用 kimi-cu 看看我 Mac 上微信和访达窗口现在是什么状态",
+    config: BASE_CONFIG,
+    routingSettings: { thinkingLevels: { medium: "high" } },
+  });
+  assert.equal(customStandard.thinkingLevel, "high");
+
+  const customFastLow = selectRoute({
+    rawUserText: "你好",
+    config: BASE_CONFIG,
+    routingSettings: { thinkingLevels: { fast: "low" } },
+  });
+  assert.equal(customFastLow.thinkingLevel, "low");
 
   const deep = selectRoute({
     rawUserText: "请做一次全面排查和架构重构设计方案，对比分析三种多步计划",

@@ -1,5 +1,6 @@
 import type { ModelAdapter, TokenUsage } from "../shared/config.js";
 import { resolveProgressSummaryModel } from "./router.js";
+import { resolveSummaryThinkingLevel } from "./route-stats.js";
 import { compactThinkingSummary } from "../shared/thinking-summary.js";
 
 export function fallbackThinkingSummary(calls: any[] = [], stepNo = 1): string {
@@ -204,7 +205,8 @@ export async function summarizeThinkingProgress({
       `1. ${candidates[0]}`,
     ] : [excerpt]),
   ].filter(Boolean).join("\n");
-  const cacheKey = JSON.stringify([targetModel, actionPrompt, excerpt, markedMilestone]);
+  const summaryThinkingLevel = resolveSummaryThinkingLevel(config?.routing);
+  const cacheKey = JSON.stringify([targetModel, summaryThinkingLevel, actionPrompt, excerpt, markedMilestone]);
   const cached = cache?.get(cacheKey);
   if (cached) return { text: cached, source: "model", usedModel: null, usage: null };
 
@@ -219,7 +221,7 @@ export async function summarizeThinkingProgress({
     const turnPromise = model.summarizeTurn({
       model: targetModel,
       fallbackModel: targetModel,
-      thinkingLevel: "none",
+      thinkingLevel: summaryThinkingLevel,
       timeoutMs,
       systemInstruction:
         'Distill the current task progress. 输出 JSON {"summary":"正在＋动作和对象","chat":0}。摘要8–12字，省称呼、标点、命令、路径和工具名。仅带编号的是主模型指定的关键进展；适合现在展示填1，否则填0。重复、15秒内或无编号只写摘要。',

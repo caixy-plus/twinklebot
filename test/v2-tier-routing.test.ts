@@ -22,6 +22,27 @@ test("normalizeRoutingSettings preserves 3-tier provider/model bindings", () => 
     medium: { providerId: "oa", model: "gpt-4o" },
     advanced: { providerId: "ds", model: "deepseek-reasoner" },
   });
+  assert.deepEqual(norm.thinkingLevels, {
+    fast: "medium",
+    medium: "medium",
+    advanced: "medium",
+    summary: "none",
+  });
+
+  const customNorm = normalizeRoutingSettings({
+    thinkingLevels: {
+      fast: "none",
+      standard: "high",
+      deep: "xhigh",
+      summary: "low",
+    },
+  });
+  assert.deepEqual(customNorm.thinkingLevels, {
+    fast: "none",
+    medium: "high",
+    advanced: "xhigh",
+    summary: "low",
+  });
 });
 
 test("resolveTierModels & buildSmartRoute bind fast/medium/advanced to configured providers", () => {

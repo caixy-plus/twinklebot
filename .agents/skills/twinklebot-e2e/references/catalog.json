@@ -640,7 +640,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "多供应商 UI/API CRUD(含 PATCH/测速/启停/4档绑定/删除重平衡/vertex 400/ChatGPT OAuth openai-chatgpt-oauth-v1) + 429(冷却)/404(永久屏蔽)自动无感故障转移",
+          "title": "多供应商 UI/API CRUD(含 PATCH/测速/启停/4档绑定/默认思考等级 routing-thinking-levels-v1/删除重平衡/vertex 400/ChatGPT OAuth openai-chatgpt-oauth-v1) + 429(冷却)/404(永久屏蔽)自动无感故障转移",
           "module": "Providers & Failover Router"
         },
         {

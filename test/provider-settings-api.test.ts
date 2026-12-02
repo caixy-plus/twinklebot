@@ -68,6 +68,34 @@ test("unconfigured server requires onboarding and masks provider secrets across 
   const initSettings = await fetch(`${baseUrl}/api/settings`).then((r) => r.json());
   assert.equal(initSettings.onboardingRequired, true);
   assert.deepEqual(initSettings.providers, []);
+  assert.deepEqual(initSettings.routing.thinkingLevels, {
+    fast: "medium",
+    medium: "medium",
+    advanced: "medium",
+    summary: "none",
+  });
+
+  // Partial update to routing.thinkingLevels merges cleanly & rejects invalid levels
+  const badThinking = await fetch(`${baseUrl}/api/settings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ routing: { thinkingLevels: { fast: "ultra" } } }),
+  });
+  assert.equal(badThinking.status, 400);
+
+  const partialThinking = await fetch(`${baseUrl}/api/settings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ routing: { thinkingLevels: { fast: "low", summary: "low" } } }),
+  });
+  assert.equal(partialThinking.status, 200);
+  const partialJson = await partialThinking.json();
+  assert.deepEqual(partialJson.routing.thinkingLevels, {
+    fast: "low",
+    medium: "medium",
+    advanced: "medium",
+    summary: "low",
+  });
 
   // Test connection endpoint without saving
   const testRes = await fetch(`${baseUrl}/api/providers/test`, {
@@ -112,6 +140,12 @@ test("unconfigured server requires onboarding and masks provider secrets across 
   assert.ok(!JSON.stringify(onbJson).includes("sk-live-secret-9876"));
   assert.equal(onbJson.routing.tiers.fast.model, "gpt-4o-mini");
   assert.equal(onbJson.routing.tiers.advanced.model, "o4-mini");
+  assert.deepEqual(onbJson.routing.thinkingLevels, {
+    fast: "low",
+    medium: "medium",
+    advanced: "medium",
+    summary: "low",
+  });
 
   // Updating provider with blank apiKey preserves stored key
   const updRes = await fetch(`${baseUrl}/api/providers`, {

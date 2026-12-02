@@ -5,8 +5,9 @@
  * thinking level each step should use. Any failure falls back to regex heuristics.
  */
 import crypto from "node:crypto";
-import type { ModelAdapter, TokenUsage } from "../shared/config.js";
+import type { ModelAdapter, RoutingThinkingLevels, TokenUsage } from "../shared/config.js";
 import type { RouteTier } from "./router.js";
+import { normalizeThinkingLevels } from "./route-stats.js";
 
 // Give Hydrogen High enough headroom to think through multi-step model allocation
 export const PLANNER_TIMEOUT_MS = 12000;
@@ -139,7 +140,7 @@ export const TRIVIAL_PLAN: RoutePlan = Object.freeze({
   ]),
 });
 
-const THINKING_LEVELS = new Set(["low", "medium", "high", "xhigh"]);
+const THINKING_LEVELS = new Set(["none", "low", "medium", "high", "xhigh"]);
 
 function parseStepModelTier(
   rawModel = "",
@@ -217,7 +218,7 @@ export function normalizeStepPlan(rawSteps: any, expectedSteps = 3): StepPlanIte
       .trim()
       .toLowerCase();
     const defaultThinking =
-      mapped.tier === "deep" ? "high" : mapped.tier === "fast" ? "medium" : "low";
+      mapped.tier === "deep" ? "high" : "medium";
     const thinking = THINKING_LEVELS.has(rawThinking)
       ? mapped.tier !== "fast" && rawThinking === "xhigh"
         ? "high"
@@ -316,23 +317,26 @@ export function buildPlannerPrompt({
   botRole = "",
   hasAttachments = false,
   isScheduledRun = false,
+  thinkingLevels,
 }: {
   rawUserText?: string;
   recentContext?: string;
   botRole?: string;
   hasAttachments?: boolean;
   isScheduledRun?: boolean;
+  thinkingLevels?: Partial<RoutingThinkingLevels>;
 } = {}): string {
+  const floors = normalizeThinkingLevels(thinkingLevels);
   return [
     "You are TwinkleBot's task planner and model router (executed by the fast routing tier). Output ONLY a single JSON object with no explanation or markdown code fences.",
     "TwinkleBot capabilities: running shell commands on the Ubuntu desktop or user's local computer, reading/writing files, browser and GUI automation (which may require screenshots), reading/sending emails, scheduled routines, creating/coordinating multiple Bots, and image generation.",
     "Schema:",
-    '{"complexity":"trivial|standard|complex","needs_visual":bool,"needs_planning":bool,"expected_steps":1-30,"risk":"low|medium|high","category":"chat|qa|ops|coding|gui|data|orchestration|mail|schedule|creative|other","confidence":0-1,"reason":"concise Chinese phrase <=20 chars","step_plan":[{"steps":"1-2","model":"hydrogen|argon|carbon","thinking":"low|medium|high|xhigh","task":"concise Chinese goal <=24 chars"}]}',
+    '{"complexity":"trivial|standard|complex","needs_visual":bool,"needs_planning":bool,"expected_steps":1-30,"risk":"low|medium|high","category":"chat|qa|ops|coding|gui|data|orchestration|mail|schedule|creative|other","confidence":0-1,"reason":"concise Chinese phrase <=20 chars","step_plan":[{"steps":"1-2","model":"hydrogen|argon|carbon","thinking":"none|low|medium|high|xhigh","task":"concise Chinese goal <=24 chars"}]}',
     "Per-step model allocation rules (for Hydrogen [low/medium/high/xhigh], Argon, and Carbon):",
-    "- Pure text chat / general Q&A (category=chat or trivial, requiring no tools, screenshots, or code): always use hydrogen at thinking=medium with a 1-step step_plan (model=hydrogen, thinking=medium).",
-    "- standard (routine scripts/ops, multi-step desktop GUI actions and vision, routine data analysis): use hydrogen (medium/high) for steps 1-5; for step 6+, heavy coding, dense charts/PDF reading, or high-risk actions, switch to argon (low/medium) in step_plan.",
-    "- complex (system architecture/design, deep root-cause debugging, multi-Bot orchestration, hard algorithms/concurrency): explicitly assign each phase in step_plan — e.g., step 1 on carbon (high) or hydrogen (xhigh) for deep design, subsequent implementation on argon (medium) or hydrogen (high), and final verification on argon/hydrogen.",
-    "- Direct frontend/SVG/HTML code drawing & preview (e.g., user asks to draw with code, generate SVG, or write an HTML/Canvas page): the chat UI natively previews ```svg``` / ```html``` blocks directly. NEVER plan opening a desktop browser or taking screenshots (set needs_visual=false, expected_steps=1); for detailed or complex artwork, assign directly to argon (medium) or carbon (high) in 1 step.",
+    `- Pure text chat / general Q&A (category=chat or trivial, requiring no tools, screenshots, or code): always use hydrogen at thinking=${floors.fast} with a 1-step step_plan (model=hydrogen, thinking=${floors.fast}).`,
+    `- standard (routine scripts/ops, multi-step desktop GUI actions and vision, routine data analysis): use hydrogen (${floors.fast}/high) for steps 1-5; for step 6+, heavy coding, dense charts/PDF reading, or high-risk actions, switch to argon (${floors.medium}/high) in step_plan.`,
+    `- complex (system architecture/design, deep root-cause debugging, multi-Bot orchestration, hard algorithms/concurrency): explicitly assign each phase in step_plan — e.g., step 1 on carbon (${floors.advanced === "xhigh" ? "xhigh" : "high"}) or hydrogen (xhigh) for deep design, subsequent implementation on argon (${floors.medium}/high) or hydrogen (high), and final verification on argon/hydrogen.`,
+    `- Direct frontend/SVG/HTML code drawing & preview (e.g., user asks to draw with code, generate SVG, or write an HTML/Canvas page): the chat UI natively previews \`\`\`svg\`\`\` / \`\`\`html\`\`\` blocks directly. NEVER plan opening a desktop browser or taking screenshots (set needs_visual=false, expected_steps=1); for detailed or complex artwork, assign directly to argon (${floors.medium}) or carbon (high) in 1 step.`,
     "- needs_visual: true ONLY when inspecting screen/window pixels or image contents is required. Standard webpage reading, clicking, scrolling, dropdown selection, file upload, or form filling should use screenshot-free browser_snapshot/browser_click/browser_type/browser_scroll/browser_wait/browser_select/browser_upload_file, so set needs_visual=false.",
     "- needs_planning: true when a multi-step plan is needed before acting.",
     "- Scheduled routines (Trigger: scheduled routine): default needs_visual=false unless the prompt explicitly asks to inspect desktop/GUI pixels.",
@@ -396,21 +400,32 @@ export async function planRoute({
     return { plan: null, source: "heuristic", latencyMs: 0, error: "model has no planTurn" };
   }
 
+  const floors = normalizeThinkingLevels(config?.routing?.thinkingLevels);
+  const trivialPlan: RoutePlan = {
+    ...TRIVIAL_PLAN,
+    step_plan: [
+      {
+        ...(TRIVIAL_PLAN.step_plan![0]),
+        thinking: floors.fast,
+      },
+    ],
+  };
+
   if (isSimpleFollowUp(rawUserText, { hasAttachments })) {
     return {
-      plan: { ...TRIVIAL_PLAN, isFollowUp: true, reason: "简短追问（快速直通）" },
+      plan: { ...trivialPlan, isFollowUp: true, reason: "简短追问（快速直通）" },
       source: "trivial",
       latencyMs: 0,
     };
   }
 
   if (isTrivialChat(rawUserText, { hasAttachments })) {
-    return { plan: { ...TRIVIAL_PLAN }, source: "trivial", latencyMs: 0 };
+    return { plan: trivialPlan, source: "trivial", latencyMs: 0 };
   }
 
   const key = cacheKey(
     botId,
-    `${isScheduledRun ? "[sched]" : ""}${hasAttachments ? "[att]" : ""}${rawUserText}`,
+    `${isScheduledRun ? "[sched]" : ""}${hasAttachments ? "[att]" : ""}[${floors.fast}/${floors.medium}/${floors.advanced}]${rawUserText}`,
     isScheduledRun ? "" : recentContext
   );
   const cached = cacheGet(key, now);
@@ -442,6 +457,7 @@ export async function planRoute({
     botRole,
     hasAttachments,
     isScheduledRun,
+    thinkingLevels: floors,
   });
 
   try {

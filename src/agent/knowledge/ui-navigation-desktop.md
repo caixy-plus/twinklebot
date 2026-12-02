@@ -34,7 +34,7 @@ TwinkleBot 桌面应用与桌面网页采用左、中、右三栏布局：
    - 运行模式：`内置托管 frpc（推荐）` 或 `外部自建反代`、公网访问地址、强鉴权中继访问令牌（查看 / 复制 / 轮换令牌，注意本机主端口不放开免密外网访问，专口强制 Bearer 鉴权）。
    - `frpc` 连接参数（服务端域名/IP、端口、WSS TLS / TCP / QUIC 协议、WebSocket 路径、代理名、远程映射端口、frps 握手令牌、本机中继端口、防 Mac 空闲休眠 `caffeinate`）与「保存并应用」「重启隧道」「检测公网连通性」。
    - **手机快捷扫码配对**二维码与配对链接复制（`twinklebot://...`）、旧版 `geminibot-frpc` 一键迁移横幅、可折叠 **VPS 服务端配置生成（`frps.toml` + `Caddyfile`）** 与脱敏运行日志。
-3. **模型接入与路由**：3 档智能路由模型绑定（极速档 Fast / 中等档 Medium / 高级档 Advanced）与生图模型绑定（Image），以及多供应商（Gemini / Vertex AI / OpenAI / DeepSeek / OpenAI 兼容）的增删改、模型拉取与连通性测速。
+3. **模型接入与路由**：3 档智能路由模型绑定（极速档 Fast / 中等档 Medium / 高级档 Advanced）与生图模型绑定（Image）、默认思考等级（极速/中等/高级三档默认中档起步、思考气泡默认最低，均支持配置），以及多供应商（Gemini / Vertex AI / OpenAI / DeepSeek / OpenAI 兼容）的增删改、模型拉取与连通性测速。
 4. **电脑**：
    - **你的电脑**：宿主机执行策略（「始终允许」「每次询问」「从不允许」，设为从不允许会自动停用 Mac `kimi-cu`）。
    - **浏览器引擎**：默认 3 模式切换（Bot 电脑 Chrome / 本机 Chrome Headless / 本机 Chrome Debug CDP + 端口配置）。

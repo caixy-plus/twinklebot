@@ -5,6 +5,7 @@
  * - Standard (`gemini-4-argon`): desktop GUI visual grounding (1440x900), image attachments, screen loops, heavy engineering/scripts, 1st-level error recovery
  * - Deep (`gemini-4-carbon`): complex architecture/debugging/multi-bot orchestration planning, error self-healing, stuck loops
  */
+import { maxThinkingLevel, resolveTierMinThinking } from "./route-stats.js";
 
 const DESKTOP_INTENT_RE =
   /(点击|双击|右击|拖动|拖拽|滚动|截图|截屏|看.*屏幕|看.*桌面|打开.*浏览器|打开.*应用|打开.*软件|打开.*网页|桌面.*窗口|关闭.*窗口|关掉.*窗口|登录.*页|界面|按钮|click|scroll|drag|screenshot|open_url|firefox|chromium|xfce)/i;
@@ -258,7 +259,7 @@ export interface BuildSmartRouteOptions {
  */
 export function buildSmartRoute({
   tier = "standard",
-  thinkingLevel = "low",
+  thinkingLevel = "",
   reason = "",
   visual = false,
   captureInitialScreen = false,
@@ -266,14 +267,22 @@ export function buildSmartRoute({
   routingSettings = {},
   now = Date.now(),
 }: BuildSmartRouteOptions = {}): RouteDecision {
-  const m = resolveTierModels(config, now, routingSettings);
+  const effectiveRouting =
+    routingSettings && Object.keys(routingSettings).length > 0
+      ? routingSettings
+      : config?.routing;
+  const m = resolveTierModels(config, now, effectiveRouting);
+  const tierFloor = resolveTierMinThinking(tier, effectiveRouting);
+  const effectiveLevel = thinkingLevel
+    ? maxThinkingLevel(thinkingLevel, tierFloor)
+    : tierFloor;
   if (tier === "deep") {
     return {
       tier: "deep",
       label: formatModelRouteLabel(m.deep, "高级档"),
       model: m.deep,
       fallbackModel: m.standard !== m.deep ? m.standard : m.fast,
-      thinkingLevel: thinkingLevel || "high",
+      thinkingLevel: effectiveLevel,
       timeoutMs: 90_000,
       captureInitialScreen,
       reason,
@@ -285,13 +294,13 @@ export function buildSmartRoute({
       label: formatModelRouteLabel(m.standard, "中等档"),
       model: m.standard,
       fallbackModel: m.fast,
-      thinkingLevel: thinkingLevel || "low",
+      thinkingLevel: effectiveLevel,
       timeoutMs: 90_000,
       captureInitialScreen,
       reason,
     };
   }
-  const fastLevel = thinkingLevel || "low";
+  const fastLevel = effectiveLevel;
   const smartFastTimeout =
     fastLevel === "xhigh" || fastLevel === "high"
       ? 90_000
@@ -386,6 +395,14 @@ export function selectRoute({
   const deepIntent = hasDeepReasoningIntent(intentText);
   const standardWorkIntent = hasStandardWorkIntent(intentText);
 
+  const effectiveRouting =
+    routingSettings && Object.keys(routingSettings).length > 0
+      ? routingSettings
+      : config?.routing;
+  const fastFloor = resolveTierMinThinking("fast", effectiveRouting);
+  const standardFloor = resolveTierMinThinking("standard", effectiveRouting);
+  const deepFloor = resolveTierMinThinking("deep", effectiveRouting);
+
   const isHardErrorRescue =
     consecutiveErrors >= 2 || (stepNo >= 8 && consecutiveErrors >= 1);
   const isInitialDeepPlan = deepIntent && stepNo <= 2;
@@ -396,11 +413,14 @@ export function selectRoute({
     const fallback =
       standardModel !== deepModel ? standardModel : fastModel;
     const isHydrogenFallback = deepModel.includes("hydrogen");
-    const thinkingLevel = isHydrogenFallback
-      ? "xhigh"
-      : isHardErrorRescue || isInitialDeepPlan
-        ? "high"
-        : "medium";
+    const thinkingLevel = maxThinkingLevel(
+      isHydrogenFallback
+        ? "xhigh"
+        : isHardErrorRescue || isInitialDeepPlan
+          ? "high"
+          : deepFloor,
+      deepFloor
+    );
     return {
       tier: "deep",
       label: formatModelRouteLabel(deepModel, "深度旗舰"),
@@ -421,11 +441,14 @@ export function selectRoute({
 
   if (standardNeeded) {
     const isHydrogenFallback = standardModel.includes("hydrogen");
-    const thinkingLevel = isHydrogenFallback
-      ? "xhigh"
-      : consecutiveErrors >= 1 || deepIntent
-        ? "medium"
-        : "low";
+    const thinkingLevel = maxThinkingLevel(
+      isHydrogenFallback
+        ? "xhigh"
+        : consecutiveErrors >= 1 || deepIntent
+          ? "medium"
+          : standardFloor,
+      standardFloor
+    );
     const label = formatModelRouteLabel(standardModel, "性能旗舰");
     return {
       tier: "standard",
@@ -438,10 +461,10 @@ export function selectRoute({
     };
   }
 
-  // Fast route (`gemini-4-hydrogen` defaults to Medium thinking tier for pure-text chat & standard steps):
-  let thinkingLevel = "medium";
+  // Fast route starts at its configured floor (default `medium`)
+  let thinkingLevel: string = fastFloor;
   if (hasAttachments || (visualActive && stepNo >= 3) || stepNo >= 4) {
-    thinkingLevel = "high";
+    thinkingLevel = maxThinkingLevel("high", fastFloor);
   }
   return {
     tier: "fast",
