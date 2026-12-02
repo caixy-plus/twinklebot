@@ -734,12 +734,16 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       module: "Attachments & File Delivery",
     },
     async () => {
+      await ensureAtWorkspace();
       const sampleFile = path.join(ws.tmpDir, "upload-sample.png");
       fs.writeFileSync(sampleFile, SAMPLE_PNG_BUFFER);
 
       // 1. File input upload
       await chrome!.setFileInputFiles("#attachment-file-input", [sampleFile]);
-      await chrome!.waitFor(`document.querySelectorAll('#composer-attachments-bar .attachment-chip').length >= 1`, 6000);
+      await chrome!.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip:not(.is-uploading)').length >= 1`,
+        6000
+      );
 
       // 2. Clipboard paste image
       await chrome!.pasteFile("#message-input", {
@@ -747,7 +751,10 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
         mimeType: "image/png",
         bytesBase64: SAMPLE_PNG_BASE64,
       });
-      await chrome!.waitFor(`document.querySelectorAll('#composer-attachments-bar .attachment-chip').length >= 2`, 6000);
+      await chrome!.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip:not(.is-uploading)').length >= 2`,
+        6000
+      );
 
       // 3. Drag & drop file onto chat stage
       await chrome!.dropFile(".chat-stage", {
@@ -755,11 +762,16 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
         mimeType: "text/plain",
         bytesBase64: Buffer.from("dropped text").toString("base64"),
       });
-      await chrome!.waitFor(`document.querySelectorAll('#composer-attachments-bar .attachment-chip').length >= 3`, 6000);
+      await chrome!.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip:not(.is-uploading)').length >= 3`,
+        6000
+      );
 
       // Remove one attachment chip
-      await chrome!.click(`#composer-attachments-bar .attachment-chip button`);
-      await chrome!.waitFor(`document.querySelectorAll('#composer-attachments-bar .attachment-chip').length === 2`);
+      await chrome!.click(`#composer-attachments-bar .attachment-chip:not(.is-uploading) button`);
+      await chrome!.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip:not(.is-uploading)').length === 2`
+      );
 
       // Test send_file deliverable card + missing file disabled state
       const delivFile = path.join(ws.workspaceDir, "deliverable-demo.txt");

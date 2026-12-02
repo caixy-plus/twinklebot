@@ -640,6 +640,10 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       }
 
       // Open ProviderCalibrationForm UI on cal-prov card -> set 222 -> save!
+      await chrome!.waitFor(
+        `Boolean(document.querySelector('.usage-provider-card[data-provider-id="cal-prov"] button'))`,
+        6000
+      );
       await chrome!.evalJs(`(() => {
         const card = document.querySelector('.usage-provider-card[data-provider-id="cal-prov"]');
         const btn = Array.from(card?.querySelectorAll('button') || []).find(b => b.textContent?.includes('设置') || b.textContent?.includes('校准'));
