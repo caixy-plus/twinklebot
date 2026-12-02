@@ -1044,3 +1044,121 @@ export async function launchHeadlessChrome(opts: {
     "main"
   );
 }
+
+export interface ConnectCdpEndpointOptions {
+  cdpPort: number;
+  targetMatcher?: (target: any) => boolean;
+  timeoutMs?: number;
+  headed?: boolean;
+  slowMoMs?: number;
+  onClose?: () => Promise<void>;
+  tabLabel?: string;
+}
+
+/**
+ * Attaches to an already-running Chromium / Electron / Android WebView CDP endpoint.
+ */
+export async function connectToCdpEndpoint(
+  opts: ConnectCdpEndpointOptions
+): Promise<HeadlessChromeSession> {
+  const cdpPort = Number(opts.cdpPort);
+  if (!Number.isInteger(cdpPort) || cdpPort <= 0) {
+    throw new Error(`Invalid cdpPort: ${opts.cdpPort}`);
+  }
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  const headed = opts.headed ?? false;
+  const slowMoMs = opts.slowMoMs ?? 0;
+  const tabLabel = opts.tabLabel || "attached";
+
+  const matcher =
+    opts.targetMatcher ||
+    ((t: any) =>
+      t &&
+      t.type === "page" &&
+      Boolean(t.webSocketDebuggerUrl) &&
+      !String(t.url || "").startsWith("devtools://"));
+
+  const listTargets = async (): Promise<any[]> => {
+    for (const endpoint of [`http://127.0.0.1:${cdpPort}/json/list`, `http://127.0.0.1:${cdpPort}/json`]) {
+      try {
+        const resp = await fetch(endpoint, { signal: AbortSignal.timeout(2000) });
+        if (!resp.ok) continue;
+        const parsed = (await resp.json()) as any;
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return [];
+  };
+
+  let pageWsUrl = "";
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const targets = await listTargets();
+    const matched = targets.find((t) => {
+      try {
+        return Boolean(t?.webSocketDebuggerUrl) && matcher(t);
+      } catch {
+        return false;
+      }
+    });
+    if (matched?.webSocketDebuggerUrl) {
+      pageWsUrl = String(matched.webSocketDebuggerUrl);
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+
+  if (!pageWsUrl) {
+    const lastTargets = await listTargets();
+    throw new Error(
+      `Timed out waiting for matching CDP target on port ${cdpPort} (seen=${JSON.stringify(
+        lastTargets.map((t) => ({ type: t?.type, title: t?.title, url: t?.url }))
+      )})`
+    );
+  }
+
+  const sharedErrors = { pageErrors: [] as string[], consoleErrors: [] as string[] };
+  let tabSeq = 0;
+
+  const openNewTab = async (url = "about:blank"): Promise<HeadlessChromeSession> => {
+    const resp = await fetch(
+      `http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(url)}`,
+      { method: "PUT" }
+    );
+    const created: any = await resp.json();
+    const tabWs = created?.webSocketDebuggerUrl;
+    if (!tabWs) {
+      throw new Error(`Failed to open new CDP tab: ${JSON.stringify(created)}`);
+    }
+    const label = `tab#${++tabSeq}`;
+    const session = await attachPageTarget(
+      cdpPort,
+      tabWs,
+      headed,
+      slowMoMs,
+      async () => {
+        try {
+          await fetch(`http://127.0.0.1:${cdpPort}/json/close/${created.id}`);
+        } catch {}
+      },
+      openNewTab,
+      sharedErrors,
+      label
+    );
+    if (url && url !== "about:blank") {
+      await session.waitFor(`document.readyState === "complete"`, 15_000);
+    }
+    return session;
+  };
+
+  return attachPageTarget(
+    cdpPort,
+    pageWsUrl,
+    headed,
+    slowMoMs,
+    opts.onClose || (async () => {}),
+    openNewTab,
+    sharedErrors,
+    tabLabel
+  );
+}

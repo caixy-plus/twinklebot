@@ -65,14 +65,14 @@ test("twinklebot-e2e skill complies with Agent Skills standard and multi-agent d
   assert.ok(fs.existsSync(preCommit), ".githooks/pre-commit must exist");
 });
 
-test("references/catalog.json stays 100% synchronized with all 14 E2E suites, 108 atomic cases & 6-dimension audit", async () => {
+test("references/catalog.json stays 100% synchronized with all 16 E2E suites, 123 atomic cases & 6-dimension audit", async () => {
   const { loadCatalog, validateCatalog, runFullCoverageAudit } = await loadSyncModule();
   const catalog = loadCatalog();
   const check = validateCatalog(catalog, PROJECT_ROOT);
 
   assert.equal(check.ok, true, `Catalog validation failed: ${check.errors.join("; ")}`);
-  assert.equal(check.suiteCount, 14);
-  assert.ok(check.caseCount >= 108, `Expected >= 108 atomic cases, got ${check.caseCount}`);
+  assert.equal(check.suiteCount, 16);
+  assert.ok(check.caseCount >= 123, `Expected >= 123 atomic cases, got ${check.caseCount}`);
 
   // Also ensure test-plan.md mentions every case ID in catalog.json
   const planText = fs.readFileSync(path.join(SKILL_DIR, "references", "test-plan.md"), "utf8");

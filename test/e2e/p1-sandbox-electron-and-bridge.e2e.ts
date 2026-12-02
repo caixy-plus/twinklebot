@@ -843,7 +843,6 @@ test("P1 Suite 3: Fullstack Real Sandbox, Electron v45 Shell, Web OTA Watchdog &
       }
 
       const elecTmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-elec-e2e-"));
-      t.after(() => fs.rmSync(elecTmp, { recursive: true, force: true }));
 
       // Occupy an explicit port so Electron hits EADDRINUSE and falls back to ephemeral port!
       const blocker = net.createServer();
@@ -883,9 +882,13 @@ test("P1 Suite 3: Fullstack Real Sandbox, Electron v45 Shell, Web OTA Watchdog &
       elecProc.stderr?.on("data", (d) => {
         elecStderr += d.toString("utf8");
       });
-      t.after(() => {
+      t.after(async () => {
         try {
           elecProc.kill("SIGKILL");
+        } catch {}
+        await new Promise((r) => setTimeout(r, 150));
+        try {
+          fs.rmSync(elecTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         } catch {}
       });
 
@@ -944,10 +947,14 @@ test("P1 Suite 3: Fullstack Real Sandbox, Electron v45 Shell, Web OTA Watchdog &
           wsSock.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
         });
 
-      // Wait for preload.cjs to expose window.twinklebotDesktop
+      // Wait for preload.cjs to expose window.twinklebotDesktop and finish DOMContentLoaded dataset setup
       let hasBridge = false;
-      for (let i = 0; i < 40; i++) {
-        hasBridge = Boolean(await evalInElectron(`Boolean(window.twinklebotDesktop && window.twinklebotDesktop.getDesktopInfo)`));
+      for (let i = 0; i < 60; i++) {
+        hasBridge = Boolean(
+          await evalInElectron(
+            `Boolean(window.twinklebotDesktop && window.twinklebotDesktop.getDesktopInfo && document.documentElement?.dataset?.electron === 'true')`
+          )
+        );
         if (hasBridge) break;
         await new Promise((r) => setTimeout(r, 100));
       }

@@ -330,7 +330,12 @@ function main() {
     if (selected.length === 0) {
       throw new Error(`No suites matched --suite=${suiteArg}. Use --list to inspect suite IDs.`);
     }
-    runCatalogSuites(selected, caseArg ? { TWINKLEBOT_E2E_CASES: caseArg } : {});
+    const extraEnv = {
+      ...(caseArg ? { TWINKLEBOT_E2E_CASES: caseArg } : {}),
+      ...(selected.some((s) => s.realDeviceLayer === "desktop") ? { TWINKLEBOT_E2E_REAL_DESKTOP: "1" } : {}),
+      ...(selected.some((s) => s.realDeviceLayer === "android") ? { TWINKLEBOT_E2E_REAL_ANDROID: "1" } : {}),
+    };
+    runCatalogSuites(selected, extraEnv);
   } else if (caseArg) {
     const patterns = caseArg
       .split(",")
@@ -343,7 +348,12 @@ function main() {
       throw new Error(`No cases matched --case=${caseArg}. Use --list to inspect case IDs.`);
     }
     console.log(`[e2e] Running case filter '${caseArg}' across ${selected.length} suite(s): ${selected.map((s) => s.id).join(", ")}`);
-    runCatalogSuites(selected, { TWINKLEBOT_E2E_CASES: patterns.join(",") });
+    const extraEnv = {
+      TWINKLEBOT_E2E_CASES: patterns.join(","),
+      ...(selected.some((s) => s.realDeviceLayer === "desktop") ? { TWINKLEBOT_E2E_REAL_DESKTOP: "1" } : {}),
+      ...(selected.some((s) => s.realDeviceLayer === "android") ? { TWINKLEBOT_E2E_REAL_ANDROID: "1" } : {}),
+    };
+    runCatalogSuites(selected, extraEnv);
   } else if (tier === "chrome") {
     exec(() => runPythonE2EFile("test_e2e_chrome.py"));
     exec(() => runSingleNodeE2EFile("web-ui-e2e.test.js", { TWINKLEBOT_REQUIRE_CHROME_E2E: "1" }));
@@ -367,8 +377,20 @@ function main() {
       console.log(`  - [affected ${s.tier}] ${s.file} (matched: ${(s.matchedBy || []).join(", ")})`);
     }
     runCatalogSuites(selected);
+  } else if (tier === "real-desktop") {
+    const selected = (catalog.suites || []).filter((s) => s.realDeviceLayer === "desktop");
+    runCatalogSuites(selected, { TWINKLEBOT_E2E_REAL_DESKTOP: "1" });
+  } else if (tier === "real-android") {
+    const selected = (catalog.suites || []).filter((s) => s.realDeviceLayer === "android");
+    runCatalogSuites(selected, { TWINKLEBOT_E2E_REAL_ANDROID: "1" });
+  } else if (tier === "real-device") {
+    const selected = (catalog.suites || []).filter((s) => Boolean(s.realDeviceLayer));
+    runCatalogSuites(selected, {
+      TWINKLEBOT_E2E_REAL_DESKTOP: "1",
+      TWINKLEBOT_E2E_REAL_ANDROID: "1",
+    });
   } else if (tier === "live") {
-    const liveSuites = (catalog.suites || []).filter((s) => s.liveOnly);
+    const liveSuites = (catalog.suites || []).filter((s) => s.liveOnly && !s.realDeviceLayer);
     runCatalogSuites(liveSuites, { TWINKLEBOT_E2E_LIVE: "1" });
   } else {
     const wantedTiers = new Set();
@@ -378,7 +400,7 @@ function main() {
     if (tier === "p3" || tier === "all") wantedTiers.add("P3");
 
     if (wantedTiers.size === 0) {
-      throw new Error(`Unknown --tier=${tier}. Valid tiers: p0, p1, p2, p3, p0+p1, all, affected, affected+p0, release, live, chrome, skip`);
+      throw new Error(`Unknown --tier=${tier}. Valid tiers: p0, p1, p2, p3, p0+p1, all, affected, affected+p0, release, live, real-desktop, real-android, real-device, chrome, skip`);
     }
     const selected = (catalog.suites || []).filter((s) => wantedTiers.has(s.tier));
     runCatalogSuites(selected);
