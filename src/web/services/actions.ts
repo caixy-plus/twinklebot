@@ -14,6 +14,7 @@ import {
 import { initializeNativeNotificationNavigation } from "./native-notifications.js";
 import {
   getResolvedColorMeta,
+  normalizeHexColor,
   resolveBotAvatar,
 } from "../avatars.js";
 import {
@@ -313,7 +314,9 @@ export function syncDerivedAccent() {
   const active = getActiveSessionFromState(s);
   const av = resolveBotAvatar(active, primaryId);
   const rawColorKey = active?.type === "group" ? "blue" : av.color;
-  const effectiveKey = s.settings?.accentMode === "bot" ? rawColorKey : "black";
+  const rawCustomColor = active?.type === "group" ? null : av.customColor || null;
+  const useBotAccent = s.settings?.accentMode === "bot";
+  const effectiveKey = useBotAccent ? rawCustomColor || rawColorKey : "black";
 
   if (s.accentColor !== effectiveKey || s.primarySessionId !== primaryId) {
     setState({
@@ -323,7 +326,9 @@ export function syncDerivedAccent() {
   }
 
   if (typeof document !== "undefined") {
-    const color = getResolvedColorMeta(effectiveKey);
+    const color = useBotAccent
+      ? getResolvedColorMeta(rawColorKey, rawCustomColor)
+      : getResolvedColorMeta("black");
     document.documentElement.style.setProperty("--bot-bright-bg", color.bright || "");
     document.documentElement.style.setProperty("--bot-bright-fg", color.brightFg || "");
     document.documentElement.style.setProperty("--bot-bubble-bg", color.bubble || "");
@@ -1761,6 +1766,9 @@ export async function saveActiveAvatarPatch(patch: any) {
   const active = getActiveSessionFromState(s);
   const currentAv = resolveBotAvatar(active, s.primarySessionId);
   const nextAvatar = { ...currentAv, ...patch };
+  if ("customColor" in patch) {
+    nextAvatar.customColor = patch.customColor ? normalizeHexColor(patch.customColor) : null;
+  }
   const seq = ++avatarPatchSeq;
   if (active) {
     upsertLocalSession({ ...active, avatar: nextAvatar });

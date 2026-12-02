@@ -272,6 +272,8 @@ export function LeftSidebar({
                   rolePrompt: "",
                   shape: "cloud",
                   color: "red",
+                  customColor: null,
+                  imageDataUrl: null,
                 },
               }))
             }

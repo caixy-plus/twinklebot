@@ -1,10 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LOCAL_ACCOUNT_ID } from "/accounts-store.js";
 import {
   BOT_COLORS,
   BOT_SHAPES,
+  cropImageFileToDataUrl,
+  extractThemeColorFromImageDataUrl,
   getBotColorLabel,
   getBotShapeLabel,
+  getResolvedColorMeta,
+  normalizeHexColor,
   resolveBotAvatar,
 } from "../../avatars.js";
 import { useAnimatedSheet } from "../../hooks/useAnimatedSheet.js";
@@ -268,12 +272,16 @@ export function MobileSheets() {
   );
   const cloudAccounts = accounts.filter((a: any) => a.type === "cloud");
 
+  const mobileAvatarInputRef = useRef<HTMLInputElement | null>(null);
+
   const handleSaveMobileBot = async () => {
     const title = mobileBotEditor.name.trim() || t("actions.newBotFallback");
     const rolePrompt = mobileBotEditor.rolePrompt.trim();
     const avatar = {
       shape: mobileBotEditor.shape,
       color: mobileBotEditor.color,
+      customColor: mobileBotEditor.customColor || null,
+      imageDataUrl: mobileBotEditor.imageDataUrl || null,
     };
     try {
       if (mobileBotEditor.mode === "edit" && mobileBotEditor.sessionId) {
@@ -385,6 +393,8 @@ export function MobileSheets() {
                       rolePrompt: activeSession.rolePrompt || "",
                       shape: av.shape || "blob",
                       color: av.color || "red",
+                      customColor: av.customColor || null,
+                      imageDataUrl: av.imageDataUrl || null,
                     },
                   }));
                 }
@@ -1479,10 +1489,97 @@ export function MobileSheets() {
 
           <div className="mobile-bot-preview-wrap">
             <div id="mobile-bot-preview-slot" className="mobile-bot-preview-slot">
-              <MascotSvg
-                shapeKey={mobileBotEditor.shape}
-                colorKey={mobileBotEditor.color}
+              {mobileBotEditor.imageDataUrl ? (
+                <img
+                  id="mobile-bot-preview-img"
+                  className="custom-avatar-img"
+                  src={mobileBotEditor.imageDataUrl}
+                  alt={mobileBotEditor.name || "Bot"}
+                />
+              ) : (
+                <MascotSvg
+                  shapeKey={mobileBotEditor.shape}
+                  colorKey={mobileBotEditor.color}
+                  customColor={mobileBotEditor.customColor}
+                />
+              )}
+            </div>
+            <div className="mobile-bot-avatar-actions">
+              <input
+                ref={mobileAvatarInputRef}
+                id="mobile-bot-avatar-file-input"
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  try {
+                    const dataUrl = String(await cropImageFileToDataUrl(file, 128, locale));
+                    const extracted = await extractThemeColorFromImageDataUrl(dataUrl);
+                    setState((prev) => ({
+                      mobileBotEditor: {
+                        ...prev.mobileBotEditor,
+                        imageDataUrl: dataUrl,
+                        ...(extracted ? { customColor: extracted } : {}),
+                      },
+                    }));
+                  } catch (err: any) {
+                    showToast(err?.message || t("actions.requestError"));
+                  }
+                }}
               />
+              <button
+                id="mobile-bot-upload-avatar-btn"
+                type="button"
+                className="settings-pill-btn"
+                onClick={() => mobileAvatarInputRef.current?.click()}
+              >
+                {mobileBotEditor.imageDataUrl
+                  ? t("mobile.botReplaceAvatarBtn")
+                  : t("mobile.botUploadAvatarBtn")}
+              </button>
+              {mobileBotEditor.imageDataUrl && (
+                <>
+                  <button
+                    id="mobile-bot-extract-color-btn"
+                    type="button"
+                    className="settings-pill-btn"
+                    onClick={async () => {
+                      const imgUrl = mobileBotEditor.imageDataUrl;
+                      if (!imgUrl) return;
+                      const extracted = await extractThemeColorFromImageDataUrl(imgUrl);
+                      if (!extracted) {
+                        showToast(t("inspector.avatarExtractColorFailedToast"));
+                        return;
+                      }
+                      setState((prev) => ({
+                        mobileBotEditor: { ...prev.mobileBotEditor, customColor: extracted },
+                      }));
+                      showToast(t("inspector.avatarExtractColorToast"));
+                    }}
+                  >
+                    {t("inspector.avatarExtractColorBtn")}
+                  </button>
+                  <button
+                    id="mobile-bot-remove-avatar-btn"
+                    type="button"
+                    className="settings-pill-btn"
+                    onClick={() =>
+                      setState((prev) => ({
+                        mobileBotEditor: {
+                          ...prev.mobileBotEditor,
+                          imageDataUrl: null,
+                          customColor: null,
+                        },
+                      }))
+                    }
+                  >
+                    {t("mobile.botRemoveAvatarBtn")}
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -1525,15 +1622,23 @@ export function MobileSheets() {
               <button
                 key={s.key}
                 type="button"
-                className={`mobile-shape-btn${s.key === mobileBotEditor.shape ? " is-active" : ""}`}
+                className={`mobile-shape-btn${s.key === mobileBotEditor.shape && !mobileBotEditor.imageDataUrl ? " is-active" : ""}`}
                 aria-label={getBotShapeLabel(s.key, locale)}
                 onClick={() =>
                   setState((prev) => ({
-                    mobileBotEditor: { ...prev.mobileBotEditor, shape: s.key },
+                    mobileBotEditor: {
+                      ...prev.mobileBotEditor,
+                      shape: s.key,
+                      imageDataUrl: null,
+                    },
                   }))
                 }
               >
-                <MascotSvg shapeKey={s.key} colorKey={mobileBotEditor.color} />
+                <MascotSvg
+                  shapeKey={s.key}
+                  colorKey={mobileBotEditor.color}
+                  customColor={mobileBotEditor.customColor}
+                />
               </button>
             ))}
           </div>
@@ -1548,16 +1653,52 @@ export function MobileSheets() {
               <button
                 key={c.key}
                 type="button"
-                className={`mobile-color-dot${c.key === mobileBotEditor.color ? " is-active" : ""}`}
+                className={`mobile-color-dot${!mobileBotEditor.customColor && c.key === mobileBotEditor.color ? " is-active" : ""}`}
                 style={{ background: c.swatch }}
                 aria-label={getBotColorLabel(c.key, locale)}
                 onClick={() =>
                   setState((prev) => ({
-                    mobileBotEditor: { ...prev.mobileBotEditor, color: c.key },
+                    mobileBotEditor: {
+                      ...prev.mobileBotEditor,
+                      color: c.key,
+                      customColor: null,
+                    },
                   }))
                 }
               />
             ))}
+            <label
+              className={`mobile-color-custom-wrap${mobileBotEditor.customColor ? " is-active" : ""}`}
+              title={t("inspector.avatarCustomColorTitle")}
+              aria-label={t("inspector.avatarCustomColorAria")}
+            >
+              <span
+                className="mobile-color-custom-swatch"
+                style={
+                  mobileBotEditor.customColor
+                    ? { background: mobileBotEditor.customColor }
+                    : undefined
+                }
+              />
+              <input
+                id="mobile-bot-custom-color-input"
+                type="color"
+                className="avatar-custom-color-native"
+                aria-label={t("inspector.avatarCustomColorAria")}
+                value={
+                  mobileBotEditor.customColor ||
+                  normalizeHexColor(getResolvedColorMeta(mobileBotEditor.color).swatch) ||
+                  "#1e86fc"
+                }
+                onChange={(e) => {
+                  const hex = normalizeHexColor(e.target.value);
+                  if (!hex) return;
+                  setState((prev) => ({
+                    mobileBotEditor: { ...prev.mobileBotEditor, customColor: hex },
+                  }));
+                }}
+              />
+            </label>
           </div>
 
           <button

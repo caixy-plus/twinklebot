@@ -517,6 +517,8 @@ export interface AppState {
     rolePrompt: string;
     shape: string;
     color: string;
+    customColor: string | null;
+    imageDataUrl: string | null;
   };
 }
 
@@ -842,6 +844,8 @@ export function createInitialState(): AppState {
       rolePrompt: "",
       shape: "cloud",
       color: "red",
+      customColor: null,
+      imageDataUrl: null,
     },
   };
 }

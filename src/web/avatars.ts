@@ -346,7 +346,111 @@ export function isCurrentlyDark() {
   return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
 }
 
-export function getResolvedColorMeta(colorKey = "black") {
+export function normalizeHexColor(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  const short = /^#([0-9a-f]{3})$/i.exec(s);
+  if (short) {
+    const [r, g, b] = short[1].toLowerCase().split("");
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  const full = /^#([0-9a-f]{6})$/i.exec(s);
+  return full ? `#${full[1].toLowerCase()}` : null;
+}
+
+function clampUnit(n: number): number {
+  return Math.max(0, Math.min(1, n));
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toByte = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+  return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hn = ((h % 360) + 360) % 360 / 360;
+  const sn = clampUnit(s);
+  const ln = clampUnit(l);
+  if (sn === 0) {
+    const v = Math.round(ln * 255);
+    return [v, v, v];
+  }
+  const q = ln < 0.5 ? ln * (1 + sn) : ln + sn - ln * sn;
+  const p = 2 * ln - q;
+  const hue2rgb = (t: number) => {
+    let x = t;
+    if (x < 0) x += 1;
+    if (x > 1) x -= 1;
+    if (x < 1 / 6) return p + (q - p) * 6 * x;
+    if (x < 1 / 2) return q;
+    if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+    return p;
+  };
+  return [
+    Math.round(hue2rgb(hn + 1 / 3) * 255),
+    Math.round(hue2rgb(hn) * 255),
+    Math.round(hue2rgb(hn - 1 / 3) * 255),
+  ];
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  const lin = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+export function getResolvedColorMeta(colorKey = "black", customColor?: string | null) {
+  const customHex = normalizeHexColor(customColor) || normalizeHexColor(colorKey);
+  if (customHex) {
+    const [r, g, b] = hexToRgb(customHex);
+    const brightLum = relativeLuminance(r, g, b);
+    const brightFg = brightLum > 0.56 ? "#121212" : "#ffffff";
+    const [h, s, l] = rgbToHsl(r, g, b);
+    let bubbleHex = customHex;
+    if (l > 0.25) {
+      const [br, bg, bb] = hslToRgb(h, s, clampUnit(l - Math.min(0.12, l * 0.22)));
+      bubbleHex = rgbToHex(br, bg, bb);
+    } else if (l < 0.1 && isCurrentlyDark()) {
+      const [br, bg, bb] = hslToRgb(h, s, 0.18);
+      bubbleHex = rgbToHex(br, bg, bb);
+    }
+    const [br, bg, bb] = hexToRgb(bubbleHex);
+    const bubbleFg = relativeLuminance(br, bg, bb) > 0.56 ? "#121212" : "#ffffff";
+    return {
+      key: "custom",
+      swatch: customHex,
+      bright: customHex,
+      brightFg,
+      eye: brightFg,
+      bubble: bubbleHex,
+      bubbleFg,
+    };
+  }
+
   const raw = BOT_COLORS.find((c) => c.key === colorKey) || BOT_COLORS[0];
   if (raw.key !== "black") {
     return {
@@ -369,6 +473,128 @@ export function getResolvedColorMeta(colorKey = "black") {
     bubble: dark ? raw.darkBubble : raw.lightBubble,
     bubbleFg: dark ? raw.darkBubbleFg : raw.lightBubbleFg,
   };
+}
+
+/**
+ * Extracts a visually balanced theme hex color from an RGBA pixel buffer (sampling inside a circular avatar mask).
+ */
+export function extractDominantHexFromRgba(
+  pixels: Uint8ClampedArray | number[],
+  width: number,
+  height: number
+): string | null {
+  if (!pixels || width <= 0 || height <= 0 || pixels.length < width * height * 4) return null;
+  const cx = (width - 1) / 2;
+  const cy = (height - 1) / 2;
+  const radiusSq = Math.pow(Math.min(width, height) * 0.48, 2);
+
+  const binCount = 24;
+  const bins = Array.from({ length: binCount }, () => ({
+    weight: 0,
+    rSum: 0,
+    gSum: 0,
+    bSum: 0,
+  }));
+
+  let opaqueCount = 0;
+  let chromaticCount = 0;
+  let neutralRSum = 0;
+  let neutralGSum = 0;
+  let neutralBSum = 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const dy = y - cy;
+    for (let x = 0; x < width; x += 1) {
+      const dx = x - cx;
+      if (dx * dx + dy * dy > radiusSq) continue;
+      const idx = (y * width + x) * 4;
+      const a = pixels[idx + 3];
+      if (a < 128) continue;
+
+      const r = pixels[idx];
+      const g = pixels[idx + 1];
+      const b = pixels[idx + 2];
+      opaqueCount += 1;
+      neutralRSum += r;
+      neutralGSum += g;
+      neutralBSum += b;
+
+      const [h, s, l] = rgbToHsl(r, g, b);
+      if (s >= 0.14 && l >= 0.1 && l <= 0.9) {
+        chromaticCount += 1;
+        const binIdx = Math.floor((((h % 360) + 360) % 360) / 15) % binCount;
+        const weight = (0.4 + Math.pow(s, 1.3)) * (1 - Math.abs(l - 0.5) * 0.85);
+        const bin = bins[binIdx];
+        bin.weight += weight;
+        bin.rSum += r * weight;
+        bin.gSum += g * weight;
+        bin.bSum += b * weight;
+      }
+    }
+  }
+
+  if (opaqueCount === 0) return null;
+
+  if (chromaticCount >= Math.max(1, opaqueCount * 0.03)) {
+    let best = bins[0];
+    for (const bin of bins) {
+      if (bin.weight > best.weight) best = bin;
+    }
+    if (best.weight > 0) {
+      const avgR = best.rSum / best.weight;
+      const avgG = best.gSum / best.weight;
+      const avgB = best.bSum / best.weight;
+      const [h, s, l] = rgbToHsl(avgR, avgG, avgB);
+      const adjL = Math.max(0.3, Math.min(0.58, l));
+      const adjS = Math.max(s, 0.35);
+      const [rr, gg, bb] = hslToRgb(h, adjS, adjL);
+      return rgbToHex(rr, gg, bb);
+    }
+  }
+
+  const avgR = neutralRSum / opaqueCount;
+  const avgG = neutralGSum / opaqueCount;
+  const avgB = neutralBSum / opaqueCount;
+  const [h, s, l] = rgbToHsl(avgR, avgG, avgB);
+  const adjL = Math.max(0.24, Math.min(0.52, l));
+  const [rr, gg, bb] = hslToRgb(h, s, adjL);
+  return rgbToHex(rr, gg, bb);
+}
+
+/**
+ * Loads an image data URL into an offscreen 64x64 canvas and extracts a dominant theme hex color.
+ */
+export function extractThemeColorFromImageDataUrl(dataUrl: string): Promise<string | null> {
+  if (!dataUrl || typeof document === "undefined" || typeof Image === "undefined") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const size = 64;
+          const canvas = document.createElement("canvas");
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, size, size);
+          const data = ctx.getImageData(0, 0, size, size).data;
+          resolve(extractDominantHexFromRgba(data, size, size));
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
 export function getMascotFaceElements(
@@ -516,9 +742,9 @@ export function getMascotFaceElements(
   }
 }
 
-export function createMascotSvg(shapeKey = "blob", colorKey = "black") {
+export function createMascotSvg(shapeKey = "blob", colorKey = "black", customColor?: string | null) {
   const shape = BOT_SHAPES.find((s) => s.key === shapeKey) || BOT_SHAPES[0];
-  const color = getResolvedColorMeta(colorKey);
+  const color = getResolvedColorMeta(colorKey, customColor);
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 64 64");
@@ -548,7 +774,7 @@ export function renderAvatarNode(avatar: any = {}, _sizeVariant = "") {
     img.alt = "";
     return img;
   }
-  return createMascotSvg(avatar?.shape || "blob", avatar?.color || "black");
+  return createMascotSvg(avatar?.shape || "blob", avatar?.color || "black", avatar?.customColor || null);
 }
 
 export function renderSessionAvatar(
@@ -588,22 +814,27 @@ export function renderSessionAvatar(
 }
 
 export function resolveBotAvatar(session: any, primaryId: string | null = null) {
-  if (!session) return { shape: "blob", color: "black" };
-  if (session.avatar && (session.avatar.shape || session.avatar.color || session.avatar.imageDataUrl)) {
+  if (!session) return { shape: "blob", color: "black", customColor: null as string | null, imageDataUrl: null as string | null };
+  if (
+    session.avatar &&
+    (session.avatar.shape || session.avatar.color || session.avatar.customColor || session.avatar.imageDataUrl)
+  ) {
     return {
       shape: session.avatar.shape || "blob",
       color: session.avatar.color || (session.id === primaryId ? "black" : "blue"),
+      customColor: normalizeHexColor(session.avatar.customColor),
       imageDataUrl: session.avatar.imageDataUrl || null,
     };
   }
   if (session.id === primaryId) {
-    return { shape: "blob", color: "black", imageDataUrl: null };
+    return { shape: "blob", color: "black", customColor: null, imageDataUrl: null };
   }
   const h = hashString(session.id || session.title);
   const colorful = BOT_COLORS.slice(1, 10).map((c) => c.key);
   return {
     shape: BOT_SHAPES[h % BOT_SHAPES.length].key,
     color: colorful[h % colorful.length],
+    customColor: null,
     imageDataUrl: null,
   };
 }

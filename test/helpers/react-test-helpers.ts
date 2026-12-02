@@ -32,6 +32,21 @@ export interface SsrTestModule {
     evt: any,
     options?: { replay?: boolean }
   ) => any;
+  normalizeHexColor: (raw: unknown) => string | null;
+  getResolvedColorMeta: (colorKey?: string, customColor?: string | null) => any;
+  extractDominantHexFromRgba: (pixels: Uint8ClampedArray | number[], width: number, height: number) => string | null;
+  resolveBotAvatar: (session: any, primaryId?: string | null) => any;
+  renderAvatarToStaticMarkup: (props: {
+    shape?: string;
+    color?: string;
+    customColor?: string | null;
+    imageDataUrl?: string | null;
+  }) => string;
+  renderMascotToStaticMarkup: (props: {
+    shapeKey?: string;
+    colorKey?: string;
+    customColor?: string | null;
+  }) => string;
   renderAppToStaticMarkup: (overrides?: Record<string, any>) => string;
   renderStreamItemToStaticMarkup: (
     item: any,

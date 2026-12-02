@@ -20,12 +20,14 @@ function toReactSvgProps(attrs: Record<string, string>) {
 export function MascotSvg({
   shapeKey = "blob",
   colorKey = "black",
+  customColor = null,
 }: {
   shapeKey?: string;
   colorKey?: string;
+  customColor?: string | null;
 }) {
   const shape = BOT_SHAPES.find((s) => s.key === shapeKey) || BOT_SHAPES[0];
-  const color = getResolvedColorMeta(colorKey);
+  const color = getResolvedColorMeta(colorKey, customColor);
   const faceNodes = getMascotFaceElements(shape, color.eye || "#ffffff");
 
   return (
@@ -44,12 +46,18 @@ export function MascotSvg({
 export function AvatarNode({
   avatar,
 }: {
-  avatar?: { shape?: string; color?: string; imageDataUrl?: string | null } | null;
+  avatar?: { shape?: string; color?: string; customColor?: string | null; imageDataUrl?: string | null } | null;
 }) {
   if (avatar?.imageDataUrl) {
     return <img className="custom-avatar-img" src={avatar.imageDataUrl} alt="" />;
   }
-  return <MascotSvg shapeKey={avatar?.shape || "blob"} colorKey={avatar?.color || "black"} />;
+  return (
+    <MascotSvg
+      shapeKey={avatar?.shape || "blob"}
+      colorKey={avatar?.color || "black"}
+      customColor={avatar?.customColor || null}
+    />
+  );
 }
 
 export function SessionAvatar({

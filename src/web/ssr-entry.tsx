@@ -12,6 +12,13 @@ import { MarkdownRenderer } from "./components/chat/MarkdownRenderer.js";
 import { MarkupPreviewCard } from "./components/chat/MarkupPreviewCard.js";
 import { MessageGroup } from "./components/chat/MessageGroup.js";
 import { UiIcon } from "./components/common/Icon.js";
+import { AvatarNode, MascotSvg } from "./components/common/AvatarView.js";
+import {
+  extractDominantHexFromRgba,
+  getResolvedColorMeta,
+  normalizeHexColor,
+  resolveBotAvatar,
+} from "./avatars.js";
 import { formatErrorNotice } from "./state/helpers.js";
 import {
   dismissSessionErrorCard,
@@ -78,8 +85,10 @@ export {
   dismissLanOfflineModal,
   dismissSessionErrorCard,
   dismissWeakNetworkBanner,
+  extractDominantHexFromRgba,
   getActiveAccountMeta,
   getNetworkThresholds,
+  getResolvedColorMeta,
   getState,
   handleBrowserOnlineChange,
   handleRealtimePayload,
@@ -87,6 +96,7 @@ export {
   isRemoteAccountOffline,
   markActiveAccountOffline,
   markLanReachable,
+  normalizeHexColor,
   probeActiveTransportOnResume,
   reconnectRealtimeNow,
   reduceSessionEvent,
@@ -101,6 +111,7 @@ export {
   reportTransportDisconnected,
   resetNetworkHealthForAccountSwitch,
   resetStoreForTest,
+  resolveBotAvatar,
   retryActiveLanConnection,
   runtimeRefs,
   setState,
@@ -110,6 +121,23 @@ export {
   triggerLanUnreachableFallback,
   uploadAndStageFiles,
 };
+
+export function renderAvatarToStaticMarkup(props: {
+  shape?: string;
+  color?: string;
+  customColor?: string | null;
+  imageDataUrl?: string | null;
+}): string {
+  return renderToStaticMarkup(<AvatarNode avatar={props} />);
+}
+
+export function renderMascotToStaticMarkup(props: {
+  shapeKey?: string;
+  colorKey?: string;
+  customColor?: string | null;
+}): string {
+  return renderToStaticMarkup(<MascotSvg {...props} />);
+}
 
 export function renderAppToStaticMarkup(overrides?: Partial<AppState>): string {
   resetStoreForTest(overrides);

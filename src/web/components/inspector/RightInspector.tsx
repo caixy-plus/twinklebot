@@ -9,8 +9,11 @@ import {
   BOT_COLORS,
   BOT_SHAPES,
   cropImageFileToDataUrl,
+  extractThemeColorFromImageDataUrl,
   getBotColorLabel,
   getBotShapeLabel,
+  getResolvedColorMeta,
+  normalizeHexColor,
   resolveBotAvatar,
 } from "../../avatars.js";
 import {
@@ -122,12 +125,29 @@ export function RightInspector({
   const [avatarGenerating, setAvatarGenerating] = useState(false);
 
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+  const customColorSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCustomColorRef = useRef<{ hex: string; extra?: Record<string, any> } | null>(null);
 
   useEffect(() => {
     setNameInput(displayName);
   }, [activeSessionId, displayName]);
 
   const currentAvatar = resolveBotAvatar(activeSession, primarySessionId);
+  const isAvatarEditorOpen = openPopover === "avatar-editor";
+
+  useEffect(() => {
+    if (isAvatarEditorOpen) {
+      setAvatarTab(currentAvatar.imageDataUrl ? "upload" : "bot");
+    }
+  }, [isAvatarEditorOpen, activeSessionId]);
+
+  useEffect(() => {
+    return () => {
+      if (customColorSaveTimerRef.current) {
+        clearTimeout(customColorSaveTimerRef.current);
+      }
+    };
+  }, []);
 
   const memories = Array.isArray(activeSession?.memories) ? activeSession.memories : [];
   const activeMemCount = memories.filter((m: any) => m && m.enabled !== false).length;
@@ -314,7 +334,12 @@ export function RightInspector({
             img.onerror = () => resolve(data.dataUrl);
             img.src = data.dataUrl;
           });
-      await saveActiveAvatarPatch({ imageDataUrl: avatarDataUrl });
+      const extractedColor = await extractThemeColorFromImageDataUrl(avatarDataUrl);
+      await saveActiveAvatarPatch({
+        imageDataUrl: avatarDataUrl,
+        ...(extractedColor ? { customColor: extractedColor } : {}),
+      });
+      setAvatarTab("upload");
       refreshLibrary();
       showToast(
         data.degraded
@@ -336,8 +361,13 @@ export function RightInspector({
 
   const handleUploadAvatarFile = async (file: File | undefined) => {
     if (!file) return;
-    const dataUrl = await cropImageFileToDataUrl(file, 128, locale);
-    await saveActiveAvatarPatch({ imageDataUrl: dataUrl });
+    const dataUrl = String(await cropImageFileToDataUrl(file, 128, locale));
+    const extractedColor = await extractThemeColorFromImageDataUrl(dataUrl);
+    await saveActiveAvatarPatch({
+      imageDataUrl: dataUrl,
+      ...(extractedColor ? { customColor: extractedColor } : {}),
+    });
+    setAvatarTab("upload");
     showToast(t("inspector.avatarUploadedToast"));
   };
 
@@ -349,7 +379,46 @@ export function RightInspector({
     }
   };
 
-  const isAvatarEditorOpen = openPopover === "avatar-editor";
+  const handleExtractCustomColor = async () => {
+    if (!currentAvatar.imageDataUrl) return;
+    const extracted = await extractThemeColorFromImageDataUrl(currentAvatar.imageDataUrl);
+    if (!extracted) {
+      showToast(t("inspector.avatarExtractColorFailedToast"));
+      return;
+    }
+    await saveActiveAvatarPatch({ customColor: extracted });
+    showToast(t("inspector.avatarExtractColorToast"));
+  };
+
+  const flushCustomColorSave = () => {
+    if (customColorSaveTimerRef.current) {
+      clearTimeout(customColorSaveTimerRef.current);
+      customColorSaveTimerRef.current = null;
+    }
+    const pending = pendingCustomColorRef.current;
+    pendingCustomColorRef.current = null;
+    if (pending) {
+      void saveActiveAvatarPatch({ customColor: pending.hex, ...(pending.extra || {}) });
+    }
+  };
+
+  const handleCustomColorPick = (rawHex: string, extra?: Record<string, any>) => {
+    const hex = normalizeHexColor(rawHex);
+    if (!hex) return;
+    if (activeSession) {
+      upsertLocalSession({
+        ...activeSession,
+        avatar: { ...currentAvatar, ...(extra || {}), customColor: hex },
+      });
+    }
+    pendingCustomColorRef.current = { hex, extra };
+    if (customColorSaveTimerRef.current) clearTimeout(customColorSaveTimerRef.current);
+    customColorSaveTimerRef.current = setTimeout(flushCustomColorSave, 120);
+  };
+
+  const resolvedActiveColor = getResolvedColorMeta(currentAvatar.color, currentAvatar.customColor);
+  const customPickerHex =
+    currentAvatar.customColor || normalizeHexColor(resolvedActiveColor.swatch) || "#1e86fc";
 
   return (
     <aside
@@ -400,7 +469,10 @@ export function RightInspector({
               e.stopPropagation();
               const nextOpen = !isAvatarEditorOpen;
               closeAllPopovers();
-              if (nextOpen) setState({ openPopover: "avatar-editor" });
+              if (nextOpen) {
+                setAvatarTab(currentAvatar.imageDataUrl ? "upload" : "bot");
+                setState({ openPopover: "avatar-editor" });
+              }
             }}
           >
             <div id="inspector-avatar-slot" className="inspector-avatar-slot">
@@ -458,8 +530,10 @@ export function RightInspector({
                   saveActiveAvatarPatch({
                     shape: "blob",
                     color: isPrimary ? "black" : "blue",
+                    customColor: null,
                     imageDataUrl: null,
                   });
+                  setAvatarTab("bot");
                   showToast(t("inspector.avatarResetToast"));
                 }}
               >
@@ -487,7 +561,11 @@ export function RightInspector({
                         saveActiveAvatarPatch({ shape: s.key, imageDataUrl: null })
                       }
                     >
-                      <MascotSvg shapeKey={s.key} colorKey={currentAvatar.color} />
+                      <MascotSvg
+                        shapeKey={s.key}
+                        colorKey={currentAvatar.color}
+                        customColor={currentAvatar.customColor}
+                      />
                     </button>
                   );
                 })}
@@ -499,7 +577,10 @@ export function RightInspector({
                 aria-label={t("inspector.avatarColorGroupAria")}
               >
                 {BOT_COLORS.map((c) => {
-                  const selected = c.key === currentAvatar.color && !currentAvatar.imageDataUrl;
+                  const selected =
+                    !currentAvatar.customColor &&
+                    c.key === currentAvatar.color &&
+                    !currentAvatar.imageDataUrl;
                   return (
                     <button
                       key={c.key}
@@ -508,7 +589,11 @@ export function RightInspector({
                       data-color-key={c.key}
                       title={getBotColorLabel(c.key, locale)}
                       onClick={() =>
-                        saveActiveAvatarPatch({ color: c.key, imageDataUrl: null })
+                        saveActiveAvatarPatch({
+                          color: c.key,
+                          customColor: null,
+                          imageDataUrl: null,
+                        })
                       }
                     >
                       <span
@@ -518,6 +603,33 @@ export function RightInspector({
                     </button>
                   );
                 })}
+                <label
+                  className={`avatar-custom-color-picker${
+                    Boolean(currentAvatar.customColor) && !currentAvatar.imageDataUrl
+                      ? " is-selected"
+                      : ""
+                  }`}
+                  title={t("inspector.avatarCustomColorTitle")}
+                  aria-label={t("inspector.avatarCustomColorAria")}
+                >
+                  <span
+                    className={`avatar-custom-color-swatch${
+                      currentAvatar.customColor ? " has-custom" : ""
+                    }`}
+                    style={
+                      currentAvatar.customColor ? { background: currentAvatar.customColor } : undefined
+                    }
+                  />
+                  <input
+                    id="avatar-bot-custom-color-input"
+                    type="color"
+                    className="avatar-custom-color-native"
+                    aria-label={t("inspector.avatarCustomColorAria")}
+                    value={customPickerHex}
+                    onChange={(e) => handleCustomColorPick(e.target.value, { imageDataUrl: null })}
+                    onBlur={flushCustomColorSave}
+                  />
+                </label>
               </div>
             </div>
 
@@ -552,34 +664,148 @@ export function RightInspector({
               className="avatar-tab-pane"
               hidden={avatarTab !== "upload"}
             >
-              <div
-                className="avatar-upload-dropzone"
-                id="avatar-upload-dropzone"
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={handleDropAvatar}
-              >
-                <p className="upload-dropzone-title">{t("inspector.uploadDropTitle")}</p>
-                <p className="upload-dropzone-sub">{t("inspector.uploadDropSub")}</p>
-                <input
-                  ref={avatarFileInputRef}
-                  id="avatar-file-input"
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    await handleUploadAvatarFile(file);
-                  }}
-                />
-                <button
-                  id="avatar-upload-trigger"
-                  type="button"
-                  className="settings-pill-btn"
-                  onClick={() => avatarFileInputRef.current?.click()}
+              <input
+                ref={avatarFileInputRef}
+                id="avatar-file-input"
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  await handleUploadAvatarFile(file);
+                }}
+              />
+              {currentAvatar.imageDataUrl ? (
+                <div
+                  id="avatar-upload-preview-card"
+                  className="avatar-upload-preview-card"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={handleDropAvatar}
                 >
-                  {t("inspector.uploadPickBtn")}
-                </button>
+                  <img
+                    id="avatar-upload-preview-img"
+                    className="avatar-upload-preview-img"
+                    src={currentAvatar.imageDataUrl}
+                    alt={t("inspector.avatarCurrentCustomLabel")}
+                  />
+                  <div className="avatar-upload-preview-meta">
+                    <span className="avatar-upload-preview-label">
+                      {t("inspector.avatarCurrentCustomLabel")}
+                    </span>
+                    <div className="avatar-upload-preview-actions">
+                      <button
+                        id="avatar-upload-trigger"
+                        type="button"
+                        className="settings-pill-btn"
+                        onClick={() => avatarFileInputRef.current?.click()}
+                      >
+                        {t("inspector.avatarReplaceBtn")}
+                      </button>
+                      <button
+                        id="avatar-upload-remove-btn"
+                        type="button"
+                        className="avatar-upload-remove-btn"
+                        onClick={() => {
+                          saveActiveAvatarPatch({ imageDataUrl: null, customColor: null });
+                          setAvatarTab("bot");
+                        }}
+                      >
+                        {t("inspector.avatarRemoveCustomBtn")}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="avatar-upload-dropzone"
+                  id="avatar-upload-dropzone"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={handleDropAvatar}
+                >
+                  <p className="upload-dropzone-title">{t("inspector.uploadDropTitle")}</p>
+                  <p className="upload-dropzone-sub">{t("inspector.uploadDropSub")}</p>
+                  <button
+                    id="avatar-upload-trigger"
+                    type="button"
+                    className="settings-pill-btn"
+                    onClick={() => avatarFileInputRef.current?.click()}
+                  >
+                    {t("inspector.uploadPickBtn")}
+                  </button>
+                </div>
+              )}
+
+              <div id="avatar-custom-theme-section" className="avatar-theme-color-section">
+                <div className="avatar-theme-color-header">
+                  <span className="avatar-theme-color-label">
+                    {t("inspector.avatarThemeColorLabel")}
+                  </span>
+                  {currentAvatar.imageDataUrl && (
+                    <button
+                      id="avatar-extract-color-btn"
+                      type="button"
+                      className="avatar-extract-btn"
+                      onClick={handleExtractCustomColor}
+                    >
+                      {t("inspector.avatarExtractColorBtn")}
+                    </button>
+                  )}
+                </div>
+                <div
+                  id="avatar-upload-colors-grid"
+                  className="avatar-colors-grid"
+                  role="group"
+                  aria-label={t("inspector.avatarThemeColorLabel")}
+                >
+                  {BOT_COLORS.map((c) => {
+                    const selected = !currentAvatar.customColor && c.key === currentAvatar.color;
+                    return (
+                      <button
+                        key={c.key}
+                        type="button"
+                        className={`avatar-theme-color-btn${selected ? " is-selected" : ""}`}
+                        data-theme-color-key={c.key}
+                        title={getBotColorLabel(c.key, locale)}
+                        onClick={() =>
+                          saveActiveAvatarPatch({ color: c.key, customColor: null })
+                        }
+                      >
+                        <span
+                          className="avatar-color-swatch"
+                          style={{ background: c.swatch }}
+                        />
+                      </button>
+                    );
+                  })}
+                  <label
+                    className={`avatar-custom-color-picker${
+                      currentAvatar.customColor ? " is-selected" : ""
+                    }`}
+                    title={t("inspector.avatarCustomColorTitle")}
+                    aria-label={t("inspector.avatarCustomColorAria")}
+                  >
+                    <span
+                      className={`avatar-custom-color-swatch${
+                        currentAvatar.customColor ? " has-custom" : ""
+                      }`}
+                      style={
+                        currentAvatar.customColor
+                          ? { background: currentAvatar.customColor }
+                          : undefined
+                      }
+                    />
+                    <input
+                      id="avatar-custom-color-input"
+                      type="color"
+                      className="avatar-custom-color-native"
+                      aria-label={t("inspector.avatarCustomColorAria")}
+                      value={customPickerHex}
+                      onChange={(e) => handleCustomColorPick(e.target.value)}
+                      onBlur={flushCustomColorSave}
+                    />
+                  </label>
+                </div>
               </div>
             </div>
           </div>

@@ -2,7 +2,56 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
+
+function createTestPngBuffer(width: number, height: number, fill: [number, number, number, number]): Buffer {
+  const raw = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (width * 4 + 1);
+    raw[rowStart] = 0; // filter None
+    for (let x = 0; x < width; x += 1) {
+      const p = rowStart + 1 + x * 4;
+      const dx = x - (width - 1) / 2;
+      const dy = y - (height - 1) / 2;
+      const inside = dx * dx + dy * dy <= Math.pow(Math.min(width, height) * 0.45, 2);
+      raw[p] = inside ? fill[0] : 0;
+      raw[p + 1] = inside ? fill[1] : 0;
+      raw[p + 2] = inside ? fill[2] : 0;
+      raw[p + 3] = inside ? fill[3] : 0;
+    }
+  }
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const typeBuf = Buffer.from(type, "ascii");
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([len, typeBuf, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6; // RGBA
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", zlib.deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 import { SAMPLE_PNG_BUFFER } from "../helpers/e2e-protocol-fixtures.js";
 import { createSuiteCollector } from "../helpers/e2e-report-collector.js";
 import { createE2EWorkspace } from "../helpers/e2e-workspace-harness.js";
@@ -117,14 +166,69 @@ test("P2 Suite 8: Avatars, Micro UI States, Markdown/Tables/Preview Micro-Intera
       }, 8000, "AI avatar saved");
 
       const imgFile = path.join(ws.tmpDir, "avatar-upload.png");
-      fs.writeFileSync(imgFile, SAMPLE_PNG_BUFFER);
+      fs.writeFileSync(imgFile, createTestPngBuffer(16, 16, [247, 103, 7, 255]));
       await chrome!.click(`.avatar-source-tab[data-avatar-tab="upload"]`);
       await chrome!.setFileInputFiles("#avatar-file-input", [imgFile]);
       await ws.waitUntil(() => {
         const av = ws.store.getSession(testBot.id)?.avatar;
         const url = av?.imageDataUrl || av?.dataUrl || "";
-        return typeof url === "string" && url.startsWith("data:image/png;base64,");
-      }, 6000, "Uploaded cropped PNG avatar saved");
+        return (
+          typeof url === "string" &&
+          url.startsWith("data:image/png;base64,") &&
+          typeof av?.customColor === "string" &&
+          /^#[0-9a-f]{6}$/i.test(av.customColor)
+        );
+      }, 6000, "Uploaded cropped PNG avatar & auto-extracted customColor saved");
+
+      // Re-opening avatar editor automatically selects Upload tab & prefills the custom avatar preview
+      await chrome!.pressKey("Escape");
+      await chrome!.waitFor(`Boolean(document.querySelector('#avatar-editor-popover')?.hidden)`);
+      await chrome!.click("#edit-avatar-btn");
+      await chrome!.waitFor(`!document.querySelector('#avatar-editor-popover')?.hidden`);
+      const prefill = await chrome!.evalJs<{ activeTab: string; previewSrc: string; bubbleBg: string }>(`({
+        activeTab: document.querySelector('.avatar-source-tab.is-active')?.getAttribute('data-avatar-tab') || '',
+        previewSrc: document.querySelector('#avatar-upload-preview-img')?.getAttribute('src') || '',
+        bubbleBg: getComputedStyle(document.documentElement).getPropertyValue('--bot-bubble-bg').trim(),
+      })`);
+      const savedAv = ws.store.getSession(testBot.id)?.avatar;
+      assert.equal(prefill.activeTab, "upload", "Re-opening custom image avatar must default to upload tab");
+      assert.equal(prefill.previewSrc, savedAv?.imageDataUrl, "Re-opened upload tab must prefill current custom avatar preview");
+      assert.ok(prefill.bubbleBg, "Auto-extracted avatar theme color must drive --bot-bubble-bg");
+
+      // Manually picking a custom color updates customColor & chat bubble CSS without clearing imageDataUrl
+      await chrome!.evalJs(`(() => {
+        const inp = document.querySelector('#avatar-custom-color-input');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, '#20c997');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        inp.dispatchEvent(new Event('blur', { bubbles: true }));
+      })()`);
+      await ws.waitUntil(() => {
+        const av = ws.store.getSession(testBot.id)?.avatar;
+        return av?.customColor === "#20c997" && Boolean(av?.imageDataUrl);
+      }, 5000, "Manual customColor persisted while preserving custom avatar image");
+
+      // Switching to a preset swatch clears customColor while keeping the custom avatar image
+      await chrome!.click(`#avatar-upload-colors-grid [data-theme-color-key="violet"]`);
+      await ws.waitUntil(() => {
+        const av = ws.store.getSession(testBot.id)?.avatar;
+        return av?.color === "violet" && !av?.customColor && Boolean(av?.imageDataUrl);
+      }, 5000, "Preset color selected for custom avatar without clearing imageDataUrl");
+
+      // Re-extract button restores dominant theme color from current uploaded avatar
+      await chrome!.click("#avatar-extract-color-btn");
+      await ws.waitUntil(() => {
+        const av = ws.store.getSession(testBot.id)?.avatar;
+        return typeof av?.customColor === "string" && /^#[0-9a-f]{6}$/i.test(av.customColor) && Boolean(av?.imageDataUrl);
+      }, 5000, "Auto-extract button extracts customColor from uploaded avatar");
+
+      // Removing custom avatar clears imageDataUrl & customColor and falls back to Bot tab
+      await chrome!.click("#avatar-upload-remove-btn");
+      await ws.waitUntil(() => {
+        const av = ws.store.getSession(testBot.id)?.avatar;
+        return !av?.imageDataUrl && !av?.customColor;
+      }, 5000, "Removing custom avatar clears imageDataUrl");
       await chrome!.pressKey("Escape");
     },
     { getChrome: () => chrome }

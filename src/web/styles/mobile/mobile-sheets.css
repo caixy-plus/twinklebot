@@ -429,6 +429,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 10px;
   padding: 12px 0 8px;
   position: relative;
 }
@@ -436,6 +437,22 @@
 .mobile-bot-preview-slot {
   width: 112px;
   height: 112px;
+}
+
+.mobile-bot-preview-slot img.custom-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.mobile-bot-avatar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .mobile-bot-name-pill {
@@ -482,15 +499,30 @@
   padding: 6px 12px;
 }
 
-.mobile-color-dot {
+.mobile-color-dot,
+.mobile-color-custom-wrap {
   width: 30px;
   height: 30px;
   border-radius: 50%;
   border: 2px solid transparent;
   cursor: pointer;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
 }
 
-.mobile-color-dot.is-active {
+.mobile-color-custom-swatch {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: block;
+  background: conic-gradient(from 0deg, #fb2b3e, #f59312, #14c16f, #1e86fc, #8f59f9, #f93498, #fb2b3e);
+}
+
+.mobile-color-dot.is-active,
+.mobile-color-custom-wrap.is-active {
   box-shadow: 0 0 0 3px var(--bg-stage, #141416), 0 0 0 5px rgba(255, 255, 255, 0.7);
 }
 

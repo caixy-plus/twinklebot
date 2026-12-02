@@ -19,6 +19,7 @@ export type SessionStatus =
 export interface BotAvatar {
   shape?: string;
   color?: string;
+  customColor?: string | null;
   imageDataUrl?: string | null;
 }
 
