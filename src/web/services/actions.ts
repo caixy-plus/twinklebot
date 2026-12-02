@@ -11,6 +11,7 @@ import {
   syncLanguageToDomAndStorage,
   tr,
 } from "./i18n.js";
+import { initializeNativeNotificationNavigation } from "./native-notifications.js";
 import {
   getResolvedColorMeta,
   resolveBotAvatar,
@@ -36,6 +37,7 @@ import {
   setScreenOrientation,
   storageGet,
   storageSet,
+  syncMobileStatusBarStyle,
 } from "../mobile-bridge.js";
 import {
   isMobileViewport,
@@ -96,9 +98,58 @@ import {
   checkForAppUpdates,
   confirmBootedWebBundleReady,
   hasConnectedNodeCapability,
+  invalidateLocalUpdateMetadataCache,
   refreshLocalUpdateMetadata,
   syncConnectedNodeStatusWithManifest,
 } from "./ota-updater.js";
+
+/* ==================== SETTINGS METADATA TTL & IN-FLIGHT DEDUP ==================== */
+const SETTINGS_REFRESH_TTL_MS = 8_000;
+const VAULT_REFRESH_TTL_MS = 8_000;
+const DIAGNOSTICS_REFRESH_TTL_MS = 15_000;
+const USAGE_REFRESH_TTL_MS = 6_000;
+const BILLING_REFRESH_TTL_MS = 8_000;
+const DISPLAYS_REFRESH_TTL_MS = 8_000;
+
+let settingsCacheEpoch = -1;
+let lastSettingsFetchedAt = 0;
+let inflightSettingsRefresh: Promise<void> | null = null;
+
+let vaultCacheEpoch = -1;
+let lastVaultFetchedAt = 0;
+let inflightVaultRefresh: Promise<void> | null = null;
+
+let diagnosticsCacheEpoch = -1;
+let lastDiagnosticsFetchedAt = 0;
+let inflightDiagnosticsRefresh: Promise<void> | null = null;
+
+let usageCacheEpoch = -1;
+let lastGlobalUsageFetchedAt = 0;
+let inflightGlobalUsageRefresh: Promise<void> | null = null;
+
+let billingCacheEpoch = -1;
+let lastBillingFetchedAt = 0;
+let inflightBillingRefresh: Promise<any> | null = null;
+
+let displaysCacheEpoch = -1;
+let lastDisplaysFetchedAt = 0;
+let inflightDisplaysRefresh: Promise<void> | null = null;
+
+function resetSettingsDataCaches() {
+  lastSettingsFetchedAt = 0;
+  inflightSettingsRefresh = null;
+  lastVaultFetchedAt = 0;
+  inflightVaultRefresh = null;
+  lastDiagnosticsFetchedAt = 0;
+  inflightDiagnosticsRefresh = null;
+  lastGlobalUsageFetchedAt = 0;
+  inflightGlobalUsageRefresh = null;
+  lastBillingFetchedAt = 0;
+  inflightBillingRefresh = null;
+  lastDisplaysFetchedAt = 0;
+  inflightDisplaysRefresh = null;
+  invalidateLocalUpdateMetadataCache();
+}
 
 /* ==================== SETTINGS SCROLL-IDLE DEFERRED UPDATES (`scrollend`) ==================== */
 const activeSettingsScrollers = new Set<Element>();
@@ -286,6 +337,7 @@ function syncThemeToDomAndStorage(themeValue: string) {
   if (meta) {
     meta.content = themeValue === "light" || themeValue === "dark" ? themeValue : "light dark";
   }
+  void syncMobileStatusBarStyle(themeValue);
   try {
     if (themeValue === "light" || themeValue === "dark") {
       localStorage.setItem("color-scheme", themeValue);
@@ -342,6 +394,10 @@ export async function commitSettingsPatch(
     });
     if (reqEpoch === getState().accountEpoch && mutSeq === runtimeRefs.settingsMutationSeq) {
       applyServerSettingsSnapshot(saved, { isMutation: false });
+      settingsCacheEpoch = reqEpoch;
+      lastSettingsFetchedAt = Date.now();
+    } else {
+      lastSettingsFetchedAt = 0;
     }
     return saved;
   } catch (err) {
@@ -587,13 +643,19 @@ export function renderEmptyState() {
   teardownAllPreviewFrames({ includeModal: false });
   setState({
     streamItems: [],
+    sessionLoading: false,
   });
 }
 
-export function resetActiveSessionViewState(sessionId: string | null, wasSameSession: boolean) {
+export function resetActiveSessionViewState(
+  sessionId: string | null,
+  wasSameSession: boolean,
+  loading = false
+) {
   teardownAllPreviewFrames({ includeModal: true });
   setState({
     activeSessionId: sessionId,
+    sessionLoading: loading,
     liveThinkingSummary: "",
     queuedCount: 0,
     renderedSeqs: new Set<number>(),
@@ -625,12 +687,12 @@ export function renderEventForActiveSession(evt: any, { replay = false } = {}) {
     setState(next);
   }
   if (effects.shouldRefreshUsage) {
-    refreshUsageAndHealth().catch(() => {});
+    refreshUsageAndHealth({ force: true }).catch(() => {});
   }
   if (effects.debouncedRefreshUsage) {
     if (runtimeRefs.usageLiveRefreshTimer) clearTimeout(runtimeRefs.usageLiveRefreshTimer);
     runtimeRefs.usageLiveRefreshTimer = setTimeout(() => {
-      refreshUsageAndHealth().catch(() => {});
+      refreshUsageAndHealth({ force: true }).catch(() => {});
     }, 350);
   }
   if (!replay && evt?.type !== "error_dismissed" && typeof document !== "undefined") {
@@ -821,10 +883,18 @@ export async function selectSession(sessionId: string) {
     Number(sBefore.sessions.find((s) => s.id === sessionId)?.unreadCount) || 0;
 
   if (!isSilentReconnectSync) {
-    resetActiveSessionViewState(sessionId, wasSameSession);
+    resetActiveSessionViewState(sessionId, wasSameSession, true);
   }
 
-  const data = await apiJson(`/api/sessions/${sessionId}`);
+  let data: any;
+  try {
+    data = await apiJson(`/api/sessions/${sessionId}`);
+  } catch (err) {
+    if (selectSeq === runtimeRefs.selectSessionSeq && getState().activeSessionId === sessionId) {
+      setState({ sessionLoading: false });
+    }
+    throw err;
+  }
   if (selectSeq !== runtimeRefs.selectSessionSeq || getState().activeSessionId !== sessionId) {
     return;
   }
@@ -899,6 +969,7 @@ export async function selectSession(sessionId: string) {
     const usagePatch = syncUsageStateFromSessionData(session, data, getState().lastObservedModel);
     setState((prev) => ({
       ...usagePatch,
+      sessionLoading: false,
       ...(isSessionCurrentlyBusy(effectiveSessionStatus)
         ? {}
         : {
@@ -946,6 +1017,7 @@ export async function selectSession(sessionId: string) {
       }
       setState({
         ...working,
+        sessionLoading: false,
         ...syncUsageStateFromSessionData(session, data, working.lastObservedModel),
       });
     } finally {
@@ -1009,6 +1081,7 @@ export async function selectSession(sessionId: string) {
     }
     setState({
       ...working,
+      sessionLoading: false,
       ...syncUsageStateFromSessionData(session, data, working.lastObservedModel),
     });
   } finally {
@@ -1052,6 +1125,7 @@ export function applySessionClearedUI(sessionId: string, updatedSession: any = n
   if (getState().activeSessionId === sessionId) {
     renderEmptyState();
     setState({
+      sessionLoading: false,
       sessionStatus: "idle",
       renderedSeqs: new Set<number>(),
       traceItems: [],
@@ -1604,42 +1678,74 @@ export async function saveActiveAvatarPatch(patch: any) {
   }
 }
 
+let pendingMobileSettingsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPendingMobileSettingsRefresh(): void {
+  if (pendingMobileSettingsRefreshTimer !== null) {
+    clearTimeout(pendingMobileSettingsRefreshTimer);
+    pendingMobileSettingsRefreshTimer = null;
+  }
+}
+
 export function openSettingsModal(
   tab: AppStateTab = "general",
-  opts: { newMemory?: boolean } = {}
+  opts: {
+    newMemory?: boolean;
+    returnToMobileSettingsSheet?: boolean;
+    standaloneSubpage?: boolean;
+  } = {}
 ) {
-  const prev = getState();
-  const wasOpen = prev.settingsModal.open;
-  const wasStandalone = Boolean(prev.settingsModal.standaloneBotSessionId);
   closeAllPopovers();
-  setState({
+  clearPendingMobileSettingsRefresh();
+  setState((prev) => ({
     usageScope: "all",
     usageScopeSessionId: null,
     usageTraceActive: false,
+    ...(opts.returnToMobileSettingsSheet
+      ? {
+          mobileReturnToSettingsSheet: true,
+        }
+      : {}),
     settingsModal: {
       open: true,
       tab,
       standaloneBotSessionId: null,
       openNewMemoryOnMount: Boolean(tab === "general" && opts.newMemory),
+      mobileStandaloneSubpage: Boolean(opts.standaloneSubpage),
     },
-  });
-  if (!wasOpen || wasStandalone) {
-    void refreshSettingsFromServer({ retries: 1 });
-    refreshUsageAndHealth();
-    refreshVault();
-    refreshSystemDiagnostics(false);
-    void refreshLocalUpdateMetadata();
-  } else if (tab === "usage" || tab === "computer") {
-    refreshUsageAndHealth();
-  } else if (tab === "relay") {
-    refreshSystemDiagnostics(false);
-    void refreshRelayStatus().catch(() => {});
-    void fetchRelayInvite().catch(() => {});
-  } else if (tab === "vault") {
-    refreshVault();
-  } else if (tab === "updates") {
-    refreshSystemDiagnostics(false);
-    void refreshLocalUpdateMetadata();
+  }));
+  const runRefreshes = () => {
+    if (tab === "usage") {
+      void refreshUsageAndHealth();
+    } else if (tab === "computer") {
+      void refreshComputerStatus();
+      void refreshSettingsFromServer({ retries: 1 });
+    } else if (tab === "relay") {
+      void refreshSystemDiagnostics(false);
+      void refreshRelayStatus().catch(() => {});
+      void fetchRelayInvite().catch(() => {});
+    } else if (tab === "vault") {
+      void refreshVault();
+    } else if (tab === "updates") {
+      void refreshSystemDiagnostics(false);
+      void refreshLocalUpdateMetadata();
+    } else {
+      void refreshSettingsFromServer({ retries: 1 });
+    }
+    if (!getState().diagnostics && tab !== "relay" && tab !== "updates") {
+      void refreshSystemDiagnostics(false);
+    }
+  };
+  if (isMobileViewport()) {
+    // Let the slide-in spring finish at 120Hz before dispatching network updates that trigger React re-renders.
+    pendingMobileSettingsRefreshTimer = setTimeout(() => {
+      pendingMobileSettingsRefreshTimer = null;
+      if (getState().settingsModal.open) {
+        runRefreshes();
+      }
+    }, 360);
+  } else {
+    runRefreshes();
   }
 }
 
@@ -1658,12 +1764,14 @@ export function openBotUsageModal(sessionId?: string | null) {
       tab: "usage",
       standaloneBotSessionId: scopedSid || null,
       openNewMemoryOnMount: false,
+      mobileStandaloneSubpage: false,
     },
   });
   refreshUsageAndHealth();
 }
 
 export function closeSettingsModal() {
+  clearPendingMobileSettingsRefresh();
   const prev = getState();
   const returnToMobile = isMobileViewport() && prev.mobileReturnToSettingsSheet;
   setState({
@@ -1676,6 +1784,7 @@ export function closeSettingsModal() {
       open: false,
       standaloneBotSessionId: null,
       openNewMemoryOnMount: false,
+      mobileStandaloneSubpage: false,
     },
     ...(returnToMobile
       ? { mobileSheets: { ...prev.mobileSheets, settingsOpen: true } }
@@ -1756,26 +1865,30 @@ export function closeAppsModal() {
 }
 
 export async function refreshSettingsFromServer(
-  opts: { retries?: number } = {}
+  opts: { retries?: number; force?: boolean } = {}
 ) {
   const reqEpoch = getState().accountEpoch;
+  const force = Boolean(opts.force);
+  if (
+    !force &&
+    settingsCacheEpoch === reqEpoch &&
+    Date.now() - lastSettingsFetchedAt < SETTINGS_REFRESH_TTL_MS
+  ) {
+    return;
+  }
+  if (!force && inflightSettingsRefresh && settingsCacheEpoch === reqEpoch) {
+    return inflightSettingsRefresh;
+  }
   const startMutSeq = runtimeRefs.settingsMutationSeq;
   const fetchSeq = ++runtimeRefs.settingsFetchSeq;
   const maxRetries = Math.max(0, Math.min(3, Number(opts.retries ?? 2)));
   const retryDelays = [250, 600, 1200];
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      const s = await apiJson("/api/settings");
-      if (
-        reqEpoch !== getState().accountEpoch ||
-        fetchSeq !== runtimeRefs.settingsFetchSeq ||
-        runtimeRefs.settingsMutationSeq !== startMutSeq ||
-        runtimeRefs.settingsMutationsInFlight > 0
-      ) {
-        return;
-      }
-      runWhenSettingsScrollIdle("settings", () => {
+  settingsCacheEpoch = reqEpoch;
+  const promise = (async () => {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const s = await apiJson("/api/settings");
         if (
           reqEpoch !== getState().accountEpoch ||
           fetchSeq !== runtimeRefs.settingsFetchSeq ||
@@ -1784,71 +1897,143 @@ export async function refreshSettingsFromServer(
         ) {
           return;
         }
-        applyServerSettingsSnapshot(s, { isMutation: false });
-      });
-      return;
-    } catch (err: any) {
-      if (
-        err?.code === "STALE_ACCOUNT_EPOCH" ||
-        reqEpoch !== getState().accountEpoch ||
-        fetchSeq !== runtimeRefs.settingsFetchSeq ||
-        getState().lanNodeOffline ||
-        isRemoteAccountOffline(getState())
-      ) {
+        settingsCacheEpoch = reqEpoch;
+        lastSettingsFetchedAt = Date.now();
+        runWhenSettingsScrollIdle("settings", () => {
+          if (
+            reqEpoch !== getState().accountEpoch ||
+            fetchSeq !== runtimeRefs.settingsFetchSeq ||
+            runtimeRefs.settingsMutationSeq !== startMutSeq ||
+            runtimeRefs.settingsMutationsInFlight > 0
+          ) {
+            return;
+          }
+          applyServerSettingsSnapshot(s, { isMutation: false });
+        });
         return;
-      }
-      if (attempt < maxRetries) {
-        await new Promise((r) => setTimeout(r, retryDelays[attempt] || 500));
+      } catch (err: any) {
         if (
+          err?.code === "STALE_ACCOUNT_EPOCH" ||
           reqEpoch !== getState().accountEpoch ||
-          fetchSeq !== runtimeRefs.settingsFetchSeq
+          fetchSeq !== runtimeRefs.settingsFetchSeq ||
+          getState().lanNodeOffline ||
+          isRemoteAccountOffline(getState())
         ) {
           return;
         }
+        if (attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt] || 500));
+          if (
+            reqEpoch !== getState().accountEpoch ||
+            fetchSeq !== runtimeRefs.settingsFetchSeq
+          ) {
+            return;
+          }
+        }
       }
     }
-  }
+  })().finally(() => {
+    if (inflightSettingsRefresh === promise) {
+      inflightSettingsRefresh = null;
+    }
+  });
+  inflightSettingsRefresh = promise;
+  return promise;
 }
 
-export async function refreshSystemDiagnostics(showFeedback = false) {
+export async function refreshSystemDiagnostics(
+  showFeedback = false,
+  opts: { force?: boolean } = {}
+) {
   const reqEpoch = getState().accountEpoch;
-  try {
-    const d = await apiJson("/api/system/diagnostics");
-    if (reqEpoch !== getState().accountEpoch) return;
-    const apply = () => {
-      setState({ diagnostics: d });
-      syncConnectedNodeStatusWithManifest(d);
-    };
-    if (showFeedback) {
-      apply();
-      showToast(tr("actions.diagnosticsRefreshed"));
-    } else {
-      runWhenSettingsScrollIdle("diagnostics", apply);
-    }
-  } catch {
-    if (showFeedback && reqEpoch === getState().accountEpoch) {
-      showToast(tr("actions.diagnosticsFailed"));
-    }
+  const force = showFeedback || Boolean(opts.force);
+  if (
+    !force &&
+    diagnosticsCacheEpoch === reqEpoch &&
+    Date.now() - lastDiagnosticsFetchedAt < DIAGNOSTICS_REFRESH_TTL_MS &&
+    getState().diagnostics
+  ) {
+    return;
   }
+  if (!force && inflightDiagnosticsRefresh && diagnosticsCacheEpoch === reqEpoch) {
+    return inflightDiagnosticsRefresh;
+  }
+  diagnosticsCacheEpoch = reqEpoch;
+  const promise = (async () => {
+    try {
+      const d = await apiJson("/api/system/diagnostics");
+      if (reqEpoch !== getState().accountEpoch) return;
+      diagnosticsCacheEpoch = reqEpoch;
+      lastDiagnosticsFetchedAt = Date.now();
+      const apply = () => {
+        setState({ diagnostics: d });
+        syncConnectedNodeStatusWithManifest(d);
+      };
+      if (showFeedback) {
+        apply();
+        showToast(tr("actions.diagnosticsRefreshed"));
+      } else {
+        runWhenSettingsScrollIdle("diagnostics", apply);
+      }
+    } catch {
+      if (showFeedback && reqEpoch === getState().accountEpoch) {
+        showToast(tr("actions.diagnosticsFailed"));
+      }
+    }
+  })().finally(() => {
+    if (inflightDiagnosticsRefresh === promise) {
+      inflightDiagnosticsRefresh = null;
+    }
+  });
+  inflightDiagnosticsRefresh = promise;
+  return promise;
 }
 
-export async function loadProviderBillingSummary() {
-  const fetchSeq = ++runtimeRefs.providerBillingFetchSeq;
-  try {
-    const data = await apiJson("/api/billing/summary");
-    if (fetchSeq !== runtimeRefs.providerBillingFetchSeq) return getState().providerBilling;
-    runWhenSettingsScrollIdle("provider-billing", () => {
-      setState({ providerBilling: data });
-    });
-    return data;
-  } catch {
-    return null;
+export async function loadProviderBillingSummary(opts: { force?: boolean } = {}) {
+  const reqEpoch = getState().accountEpoch;
+  const force = Boolean(opts.force);
+  if (
+    !force &&
+    billingCacheEpoch === reqEpoch &&
+    Date.now() - lastBillingFetchedAt < BILLING_REFRESH_TTL_MS &&
+    getState().providerBilling
+  ) {
+    return getState().providerBilling;
   }
+  if (!force && inflightBillingRefresh && billingCacheEpoch === reqEpoch) {
+    return inflightBillingRefresh;
+  }
+  billingCacheEpoch = reqEpoch;
+  const fetchSeq = ++runtimeRefs.providerBillingFetchSeq;
+  const promise = (async () => {
+    try {
+      const data = await apiJson("/api/billing/summary");
+      if (reqEpoch !== getState().accountEpoch || fetchSeq !== runtimeRefs.providerBillingFetchSeq) {
+        return getState().providerBilling;
+      }
+      billingCacheEpoch = reqEpoch;
+      lastBillingFetchedAt = Date.now();
+      runWhenSettingsScrollIdle("provider-billing", () => {
+        setState({ providerBilling: data });
+      });
+      return data;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    if (inflightBillingRefresh === promise) {
+      inflightBillingRefresh = null;
+    }
+  });
+  inflightBillingRefresh = promise;
+  return promise;
 }
 
 export async function refreshAllLiveProviderBalances() {
   try {
     const data = await apiJson("/api/billing/refresh", { method: "POST", body: "{}" });
+    billingCacheEpoch = getState().accountEpoch;
+    lastBillingFetchedAt = Date.now();
     setState({ providerBilling: data });
     const failed = (data.results || []).filter((r: any) => !r.ok);
     if (failed.length > 0) {
@@ -1867,21 +2052,45 @@ export async function refreshAllLiveProviderBalances() {
   }
 }
 
-export async function refreshComputerDisplays() {
+export async function refreshComputerDisplays(opts: { force?: boolean } = {}) {
   const s = getState();
   if (!hasConnectedNodeCapability("multi-display-v1", s)) return;
-  try {
-    const res = await apiJson("/api/computer/displays", { suppressLanOfflineModal: true });
-    if (res && typeof res === "object") {
-      setState({
-        computerDisplays: {
-          bindings: res.bindings && typeof res.bindings === "object" ? res.bindings : {},
-          displays: Array.isArray(res.displays) ? res.displays : [],
-          pool: res.pool && typeof res.pool === "object" ? res.pool : null,
-        },
-      });
+  const reqEpoch = s.accountEpoch;
+  const force = Boolean(opts.force);
+  if (
+    !force &&
+    displaysCacheEpoch === reqEpoch &&
+    Date.now() - lastDisplaysFetchedAt < DISPLAYS_REFRESH_TTL_MS
+  ) {
+    return;
+  }
+  if (!force && inflightDisplaysRefresh && displaysCacheEpoch === reqEpoch) {
+    return inflightDisplaysRefresh;
+  }
+  displaysCacheEpoch = reqEpoch;
+  const promise = (async () => {
+    try {
+      const res = await apiJson("/api/computer/displays", { suppressLanOfflineModal: true });
+      if (reqEpoch !== getState().accountEpoch) return;
+      displaysCacheEpoch = reqEpoch;
+      lastDisplaysFetchedAt = Date.now();
+      if (res && typeof res === "object") {
+        setState({
+          computerDisplays: {
+            bindings: res.bindings && typeof res.bindings === "object" ? res.bindings : {},
+            displays: Array.isArray(res.displays) ? res.displays : [],
+            pool: res.pool && typeof res.pool === "object" ? res.pool : null,
+          },
+        });
+      }
+    } catch {}
+  })().finally(() => {
+    if (inflightDisplaysRefresh === promise) {
+      inflightDisplaysRefresh = null;
     }
-  } catch {}
+  });
+  inflightDisplaysRefresh = promise;
+  return promise;
 }
 
 let inflightComputerStatusPromise: Promise<void> | null = null;
@@ -1973,40 +2182,78 @@ export async function updateBotComputerComponents() {
   return { res, latest };
 }
 
-export async function refreshUsageAndHealth() {
-  const fetchSeq = ++runtimeRefs.usageFetchSeq;
-  try {
-    const s = getState();
-    const isModalOpen = s.settingsModal.open;
-    const requestedSid =
-      isModalOpen && s.usageScope === "session"
-        ? s.usageScopeSessionId || s.activeSessionId || ""
-        : "";
-    const u = await apiJson(
-      requestedSid ? `/api/usage?sessionId=${encodeURIComponent(requestedSid)}` : "/api/usage"
-    );
-    if (fetchSeq !== runtimeRefs.usageFetchSeq) return;
-    const isSessionScope = Boolean(u.scope === "session" && requestedSid);
-    runWhenSettingsScrollIdle("usage-view", () => {
-      setState((prev) => ({
-        ...(isSessionScope
-          ? {
-              lastSessionUsagePayloads: {
-                ...prev.lastSessionUsagePayloads,
-                [requestedSid]: u,
-              },
-            }
-          : {
-              lastGlobalUsagePayload: u,
-            }),
-      }));
-    });
-    if (getState().settingsModal.open) {
-      loadProviderBillingSummary();
-    }
-  } catch {}
+export async function refreshUsageAndHealth(opts: { force?: boolean } = {}) {
+  const s = getState();
+  const reqEpoch = s.accountEpoch;
+  const force = Boolean(opts.force);
+  const isModalOpen = s.settingsModal.open;
+  const requestedSid =
+    isModalOpen && s.usageScope === "session"
+      ? s.usageScopeSessionId || s.activeSessionId || ""
+      : "";
+  const isGlobalScope = !requestedSid;
 
-  await refreshComputerStatus();
+  if (
+    isGlobalScope &&
+    !force &&
+    usageCacheEpoch === reqEpoch &&
+    Date.now() - lastGlobalUsageFetchedAt < USAGE_REFRESH_TTL_MS &&
+    s.lastGlobalUsagePayload
+  ) {
+    if (isModalOpen && !s.providerBilling) {
+      void loadProviderBillingSummary();
+    }
+    return;
+  }
+  if (isGlobalScope && !force && inflightGlobalUsageRefresh && usageCacheEpoch === reqEpoch) {
+    return inflightGlobalUsageRefresh;
+  }
+
+  const run = (async () => {
+    const fetchSeq = ++runtimeRefs.usageFetchSeq;
+    try {
+      const u = await apiJson(
+        requestedSid ? `/api/usage?sessionId=${encodeURIComponent(requestedSid)}` : "/api/usage"
+      );
+      if (reqEpoch !== getState().accountEpoch || fetchSeq !== runtimeRefs.usageFetchSeq) return;
+      const isSessionScope = Boolean(u.scope === "session" && requestedSid);
+      if (!isSessionScope) {
+        usageCacheEpoch = reqEpoch;
+        lastGlobalUsageFetchedAt = Date.now();
+      }
+      runWhenSettingsScrollIdle("usage-view", () => {
+        setState((prev) => ({
+          ...(isSessionScope
+            ? {
+                lastSessionUsagePayloads: {
+                  ...prev.lastSessionUsagePayloads,
+                  [requestedSid]: u,
+                },
+              }
+            : {
+                lastGlobalUsagePayload: u,
+              }),
+        }));
+      });
+      if (getState().settingsModal.open) {
+        void loadProviderBillingSummary({ force });
+      }
+    } catch {}
+
+    await refreshComputerStatus({ force });
+  })();
+
+  if (isGlobalScope && !force) {
+    usageCacheEpoch = reqEpoch;
+    inflightGlobalUsageRefresh = run.finally(() => {
+      if (inflightGlobalUsageRefresh === trackedPromise) {
+        inflightGlobalUsageRefresh = null;
+      }
+    });
+    const trackedPromise = inflightGlobalUsageRefresh;
+    return trackedPromise;
+  }
+  return run;
 }
 
 export async function refreshSchedules() {
@@ -2026,13 +2273,37 @@ export async function refreshLibrary() {
   } catch {}
 }
 
-export async function refreshVault() {
-  try {
-    const data = await apiJson("/api/vault");
-    runWhenSettingsScrollIdle("vault", () => {
-      setState({ vaultItems: Array.isArray(data.items) ? data.items : [] });
-    });
-  } catch {}
+export async function refreshVault(opts: { force?: boolean } = {}) {
+  const reqEpoch = getState().accountEpoch;
+  const force = Boolean(opts.force);
+  if (
+    !force &&
+    vaultCacheEpoch === reqEpoch &&
+    Date.now() - lastVaultFetchedAt < VAULT_REFRESH_TTL_MS
+  ) {
+    return;
+  }
+  if (!force && inflightVaultRefresh && vaultCacheEpoch === reqEpoch) {
+    return inflightVaultRefresh;
+  }
+  vaultCacheEpoch = reqEpoch;
+  const promise = (async () => {
+    try {
+      const data = await apiJson("/api/vault");
+      if (reqEpoch !== getState().accountEpoch) return;
+      vaultCacheEpoch = reqEpoch;
+      lastVaultFetchedAt = Date.now();
+      runWhenSettingsScrollIdle("vault", () => {
+        setState({ vaultItems: Array.isArray(data.items) ? data.items : [] });
+      });
+    } catch {}
+  })().finally(() => {
+    if (inflightVaultRefresh === promise) {
+      inflightVaultRefresh = null;
+    }
+  });
+  inflightVaultRefresh = promise;
+  return promise;
 }
 
 export async function refreshMcpSkillStatus(serverId = "kimi-cu", connect = false) {
@@ -2530,7 +2801,7 @@ export async function reloadWorkspaceForActiveAccount(epoch = getState().account
     showToast(tr("actions.configLoadFailed", { error: err.message }));
   }
 
-  await refreshSettingsFromServer();
+  await refreshSettingsFromServer({ force: true });
   if (epoch !== getState().accountEpoch || getState().lanNodeOffline || isRemoteAccountOffline(getState())) return;
 
   connectRealtimeTransport();
@@ -2576,9 +2847,9 @@ export async function reloadWorkspaceForActiveAccount(epoch = getState().account
 
   if (epoch !== getState().accountEpoch || getState().lanNodeOffline || isRemoteAccountOffline(getState())) return;
   refreshSchedules();
-  refreshUsageAndHealth();
+  refreshUsageAndHealth({ force: true });
   refreshOnlineCloudHosts();
-  void refreshSystemDiagnostics(false);
+  void refreshSystemDiagnostics(false, { force: true });
 }
 
 export async function probeActiveAccountHealth(
@@ -2735,6 +3006,7 @@ export async function switchAccount(accountId: string, opts: any = {}) {
   }
 
   const epoch = s.accountEpoch + 1;
+  resetSettingsDataCaches();
   if (runtimeRefs.accountAbortController) {
     try {
       runtimeRefs.accountAbortController.abort();
@@ -2752,9 +3024,17 @@ export async function switchAccount(accountId: string, opts: any = {}) {
     lanOfflineModalShown: false,
     lanNodeOffline: false,
     lanOfflineDismissed: false,
+    sessions: [],
+    activeMap: {},
+    activeSessionId: null,
+    sessionLoading: false,
+    diagnostics: null,
+    onlineCloudHosts: [],
+    selectedCloudHostId: null,
   });
 
   await saveAccountsDirectory(setActiveAccount(getState().accountsState, target.id, storeOpts));
+  if (epoch !== getState().accountEpoch) return;
 
   const isCloud = target.type === "cloud";
   const isLan = target.type === "lan";
@@ -2804,14 +3084,7 @@ export async function switchAccount(accountId: string, opts: any = {}) {
     }
   }
 
-  setState({
-    sessions: [],
-    activeMap: {},
-    activeSessionId: null,
-    diagnostics: null,
-    onlineCloudHosts: [],
-    selectedCloudHostId: null,
-  });
+  if (epoch !== getState().accountEpoch) return;
   syncConnectedNodeStatusWithManifest(null);
   closeBotScreenOverlay();
 
@@ -3196,9 +3469,11 @@ export async function bootstrapApp() {
     document.documentElement.dataset.appTarget = "mobile";
     setState({ isMobileClient: true });
     setScreenOrientation("portrait");
+    void syncMobileStatusBarStyle();
   }
 
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
+    void syncMobileStatusBarStyle();
     syncDerivedAccent();
   });
 
@@ -3299,6 +3574,34 @@ export async function bootstrapApp() {
   if (!storedScheme && getState().settings?.theme) {
     applyThemePreference(getState().settings.theme, false);
   }
+
+  initializeNativeNotificationNavigation(
+    (sessionId) => {
+      const state = getState();
+      if (state.mobileReturnToSettingsSheet) setState({ mobileReturnToSettingsSheet: false });
+      if (state.settingsModal.open) closeSettingsModal();
+      if (state.appsModalOpen) closeAppsModal();
+      if (state.screenOverlayOpen) closeBotScreenOverlay();
+      if (isMobileViewport()) {
+        setState({
+          mobileSheets: {
+            ...getState().mobileSheets,
+            settingsOpen: false,
+            inspectorOpen: false,
+            nodeOpen: false,
+            botEditorOpen: false,
+          },
+        });
+      }
+      void selectSession(sessionId).catch(() => {});
+    },
+    async (accountId) => {
+      const state = getState();
+      const target = state.accountsState?.accounts.find((account) => account.id === accountId);
+      if (!target || (target.type === "local" && isMobileAccountEnvironment(state))) return;
+      await switchAccount(accountId, { silent: true });
+    },
+  );
 
   // Confirm to native watchdog that this booted web bundle rendered cleanly, then run throttled silent update check
   confirmBootedWebBundleReady().catch(() => {});

@@ -17,7 +17,9 @@ import {
   dismissSessionErrorCard,
   refreshActiveAccountConnection,
   reloadWorkspaceForActiveAccount,
+  renderEmptyState,
   retryActiveLanConnection,
+  switchAccount,
   switchAccountFromGate,
 } from "./services/actions.js";
 import {
@@ -89,6 +91,7 @@ export {
   reduceSessionEvent,
   refreshActiveAccountConnection,
   reloadWorkspaceForActiveAccount,
+  renderEmptyState,
   reportHeartbeatRtt,
   reportHeartbeatTimeout,
   reportHttpOutcome,
@@ -101,6 +104,7 @@ export {
   runtimeRefs,
   setState,
   shouldShowAccountDisconnectedGate,
+  switchAccount,
   switchAccountFromGate,
   triggerLanUnreachableFallback,
 };

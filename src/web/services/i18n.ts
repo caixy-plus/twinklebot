@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import {
   formatLanguageOptionLabel,
   normalizeLanguagePreference,
+  resetSystemLocaleCache,
   resolveEffectiveLocale,
   t as translateKey,
   translateStatusLabel,
@@ -65,22 +66,48 @@ export function trStatus(status: string | null | undefined): string {
   return translateStatusLabel(status, getActiveLocale());
 }
 
+let sysLangTick = 0;
+const langListeners = new Set<() => void>();
+let windowLangListenerAttached = false;
+
+function handleWindowLanguageChange() {
+  resetSystemLocaleCache();
+  const pref = getActiveLanguagePreference();
+  if (pref === "system") {
+    syncLanguageToDomAndStorage("system", false);
+  }
+  sysLangTick += 1;
+  for (const listener of langListeners) {
+    listener();
+  }
+}
+
+function subscribeSystemLanguage(listener: () => void): () => void {
+  langListeners.add(listener);
+  if (!windowLangListenerAttached && typeof window !== "undefined") {
+    window.addEventListener("languagechange", handleWindowLanguageChange);
+    windowLangListenerAttached = true;
+  }
+  return () => {
+    langListeners.delete(listener);
+    if (langListeners.size === 0 && windowLangListenerAttached && typeof window !== "undefined") {
+      window.removeEventListener("languagechange", handleWindowLanguageChange);
+      windowLangListenerAttached = false;
+    }
+  };
+}
+
+function getSystemLanguageTick(): number {
+  return sysLangTick;
+}
+
 export function useI18n() {
   const rawLanguage = useStore((s) => s.settings?.language);
-  const [sysTick, setSysTick] = useState(0);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const onLangChange = () => {
-      const pref = getActiveLanguagePreference();
-      if (pref === "system") {
-        syncLanguageToDomAndStorage("system", false);
-        setSysTick((n) => n + 1);
-      }
-    };
-    window.addEventListener("languagechange", onLangChange);
-    return () => window.removeEventListener("languagechange", onLangChange);
-  }, []);
+  const sysTick = useSyncExternalStore(
+    subscribeSystemLanguage,
+    getSystemLanguageTick,
+    getSystemLanguageTick
+  );
 
   const language: LanguagePreference = normalizeLanguagePreference(
     rawLanguage || readStoredLanguagePreference() || "system"

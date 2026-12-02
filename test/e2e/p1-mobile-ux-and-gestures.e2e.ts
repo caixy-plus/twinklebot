@@ -642,4 +642,97 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
     },
     { getChrome: () => chrome }
   );
+
+  await collector.runCase(
+    t,
+    {
+      id: "P1-MOB-07",
+      priority: "P1",
+      featureTier: "F2",
+      difficulty: "D2",
+      title: "开启原生通知后仅在后台提醒，点击通知进入对应会话",
+      module: "Mobile Native Activity Notifications",
+    },
+    async () => {
+      ws.store.ensureAdminBot();
+      const bot = ws.store.createSession({ title: "NotificationBot" });
+      const tab = await chrome!.openNewTab("about:blank");
+      t.after(() => tab.close());
+      await tab.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, mobile: true, touch: true });
+      await tab.addInitScript(buildMobileCapInitScript(ws.baseUrl, ws.port) + `
+        const activity = window.__e2eActivityNotifications = {
+          alerts: [], permission: 'prompt', click: null, inBackground: false,
+        };
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => activity.inBackground ? 'hidden' : 'visible',
+        });
+        Object.defineProperty(document, 'hidden', {
+          configurable: true,
+          get: () => activity.inBackground,
+        });
+        window.Capacitor.Plugins.LocalNotifications = {
+          async checkPermissions() { return { display: activity.permission }; },
+          async requestPermissions() {
+            activity.permission = 'granted';
+            return { display: activity.permission };
+          },
+          async createChannel() {},
+          async schedule({ notifications }) {
+            activity.alerts.push(...notifications);
+            return { notifications: notifications.map(({ id }) => ({ id })) };
+          },
+          async addListener(event, callback) {
+            if (event === 'localNotificationActionPerformed') activity.click = callback;
+            return { remove: async () => { activity.click = null; } };
+          },
+        };
+      `);
+      await tab.navigate(mobSrv.origin);
+      await tab.waitFor(`document.documentElement.dataset.realtimeConnected === '1'`, 10_000);
+      await tab.waitFor(`typeof window.__e2eActivityNotifications.click === 'function'`, 5000);
+
+      await tab.click("#pinned-primary-bot");
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 5000);
+      assert.notEqual(await tab.evalJs(`document.querySelector('#header-bot-name')?.textContent?.trim()`), "NotificationBot");
+      await tab.click("#mobile-back-btn");
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'list'`, 5000);
+
+      await tab.click("#mobile-settings-btn");
+      await tab.waitFor(`!document.querySelector('#mobile-settings-sheet')?.hidden`, 5000);
+      await tab.click("#mobile-settings-more-row");
+      await tab.waitFor(`Boolean(document.querySelector('#native-activity-notifications-toggle')?.getClientRects().length)`, 5000);
+      await tab.click("#native-activity-notifications-toggle");
+      await tab.waitFor(`window.__e2eActivityNotifications.permission === 'granted'`, 5000);
+      await tab.waitFor(`(() => {
+        const toggle = document.querySelector('#native-activity-notifications-toggle');
+        return toggle?.checked === true || toggle?.getAttribute('aria-checked') === 'true';
+      })()`, 5000);
+
+      const foreground = ws.store.appendEvent(bot.id, { type: "answer", text: "foreground sample" });
+      ws.runner.broadcastGlobal({ sessionId: bot.id, ...foreground });
+      await tab.waitFor(`document.querySelector('#session-list')?.textContent?.includes('foreground sample')`, 5000);
+      assert.equal(await tab.evalJs<number>(`window.__e2eActivityNotifications.alerts.length`), 0);
+
+      await tab.evalJs(`window.__e2eActivityNotifications.inBackground = true`);
+      const background = ws.store.appendEvent(bot.id, { type: "answer", text: "private background sample" });
+      ws.runner.broadcastGlobal({ sessionId: bot.id, ...background });
+      ws.runner.broadcastGlobal({ sessionId: bot.id, ...background });
+      await tab.waitFor(`window.__e2eActivityNotifications.alerts.length === 1`, 5000);
+      assert.equal(
+        await tab.evalJs<boolean>(`JSON.stringify(window.__e2eActivityNotifications.alerts).includes('private background sample')`),
+        false
+      );
+      await tab.evalJs(`(() => {
+        const activity = window.__e2eActivityNotifications;
+        activity.inBackground = false;
+        activity.click({ actionId: 'tap', notification: activity.alerts[0] });
+      })()`);
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 5000);
+      await tab.waitFor(`document.querySelector('#header-bot-name')?.textContent?.trim() === 'NotificationBot'`, 5000);
+      await tab.waitFor(`document.querySelector("#settings-modal-backdrop")?.hidden`, 5000);
+      assert.equal(await tab.evalJs<number>(`window.__e2eActivityNotifications.alerts.length`), 1);
+    },
+    { getChrome: () => chrome }
+  );
 });

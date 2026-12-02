@@ -1,6 +1,6 @@
 # TwinkleBot 全量分级 E2E 测试计划（SSOT）
 
-> 本文件由技能 `/twinklebot-e2e` 与机器映射源 [catalog.json](./catalog.json) 共同维护。当前共登记 **14 个分级套件 / 110 项原子用例**（P0: 21 · P1: 47 · P2: 30 · P3: 12），覆盖全仓库 6 大静态审计维度 100%（源码文件 / HTTP API 路由 / Bot·宿主机·沙盒工具 / Executor 端点 / Web UI 组件 / API 能力声明）。
+> 本文件由技能 `/twinklebot-e2e` 与机器映射源 [catalog.json](./catalog.json) 共同维护。当前共登记 **14 个分级套件 / 111 项原子用例**（P0: 21 · P1: 48 · P2: 30 · P3: 12），覆盖全仓库 6 大静态审计维度 100%（源码文件 / HTTP API 路由 / Bot·宿主机·沙盒工具 / Executor 端点 / Web UI 组件 / API 能力声明）。
 
 ## 一、二维优先级矩阵（功能层级 × 测试难易度）
 
@@ -30,7 +30,7 @@
    - 按单套件 / 单用例精准执行：`node scripts/run-e2e.mjs --suite=<id>` 或 `node scripts/run-e2e.mjs --case=<ID>`
    - 校验目录双向一致性：`node --test dist-server/test/e2e-skill-sync.test.js`
 
-## 四、全量原子用例总表（110 项）
+## 四、全量原子用例总表（111 项）
 
 | 优先级 | 用例 ID | 维度 | 所属套件 | 模块 | 用例标题 |
 | :---: | :--- | :---: | :--- | :--- | :--- |
@@ -102,6 +102,7 @@
 | **P1** | `P1-MOB-04` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Layout, Tap Actions & Composer | 移动端零横向溢出护栏(375/390px 长命令卡片/表格/代码)、点击消息气泡弹出操作栏、Composer Enter 换行与更多菜单 |
 | **P1** | `P1-MOB-05` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Deep Sheets & Drag Gestures | 移动端全抽屉深入交互：检查器活动/资料库 Tab、人设弹窗编辑保存、编辑 Bot 13×11、设置 6 项独立子页返回闭环与拖拽手势 |
 | **P1** | `P1-MOB-06` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile OTA Updater UI | 移动端 OTA 热更新全 UI 链路(WebUpdater 检查/更新徽章 #mobile-update-btn/下载应用进度) |
+| **P1** | `P1-MOB-07` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Native Activity Notifications | 开启原生通知后仅在后台提醒，点击通知进入对应会话 |
 | **P2** | `P2-SET-01` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings General / Profile | 设置·通用：个人昵称保存(按钮+回车保存+空值防误存提示)与 6 色头像圆点切换(侧边栏联动 + 刷新持久化) |
 | **P2** | `P2-SET-02` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings General / Appearance | 设置·通用：浅色/深色/跟随系统三态主题(color-scheme 同步)、Bot 强调色 vs 默认黑灰与拼写检查(#message-input spellcheck)开关 |
 | **P2** | `P2-SET-03` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings General / Compression & Global Memories | 设置·通用：上下文压缩 3 档预设卡(50%/75%/85%)、滑块、高级自定义规则与全局共享记忆 CRUD/启停/编辑/删除 |

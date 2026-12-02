@@ -235,7 +235,7 @@ export function OnboardingOverlay() {
         }),
       });
       stopOAuthPolling();
-      await refreshSettingsFromServer();
+      await refreshSettingsFromServer({ force: true });
       showToast(t("onboarding.completedToast"));
     } catch (err: any) {
       setFeedback({ text: `❌ ${err.message}`, kind: "error" });

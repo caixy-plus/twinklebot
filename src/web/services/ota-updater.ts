@@ -29,6 +29,7 @@ import { getActiveLocale, tr } from "./i18n.js";
 
 const AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const COLD_START_CHECK_COOLDOWN_MS = 60 * 1000;
+const LOCAL_META_TTL_MS = 30 * 1000;
 const LAST_CHECK_STORAGE_KEY = "twinkle_update_last_checked_at";
 const LAST_MANIFEST_STORAGE_KEY = "twinkle_update_last_manifest";
 const DISMISSED_KEY_STORAGE_KEY = "twinkle_update_dismissed_key";
@@ -37,6 +38,15 @@ let unsubDesktopProgress: (() => void) | null = null;
 let unsubMobileProgress: (() => void) | null = null;
 let checkInFlight: Promise<any> | null = null;
 let sessionLastSilentCheckAt = 0;
+let webMetaCache: { value: Record<string, any> | null; ts: number } | null = null;
+let webMetaInFlight: Promise<Record<string, any> | null> | null = null;
+let localMetaInFlight: Promise<any> | null = null;
+let lastLocalMetaSyncAt = 0;
+
+export function invalidateLocalUpdateMetadataCache() {
+  webMetaCache = null;
+  lastLocalMetaSyncAt = 0;
+}
 
 function readStorageStr(key: string): string {
   try {
@@ -70,14 +80,29 @@ function writeCachedManifest(manifest: VersionManifest) {
   } catch {}
 }
 
-async function readLocalWebMeta(): Promise<Record<string, any> | null> {
-  try {
-    const res = await fetch("./web-meta.json", { cache: "no-store" });
-    if (!res.ok) return null;
-    return (await res.json()) as Record<string, any>;
-  } catch {
-    return null;
+async function readLocalWebMeta(force = false): Promise<Record<string, any> | null> {
+  const now = Date.now();
+  if (!force && webMetaCache && now - webMetaCache.ts < LOCAL_META_TTL_MS) {
+    return webMetaCache.value;
   }
+  if (!force && webMetaInFlight) {
+    return await webMetaInFlight;
+  }
+  const run = (async () => {
+    try {
+      const res = await fetch("./web-meta.json", { cache: "no-store" });
+      if (!res.ok) return null;
+      const json = (await res.json()) as Record<string, any>;
+      webMetaCache = { value: json, ts: Date.now() };
+      return json;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    if (webMetaInFlight === run) webMetaInFlight = null;
+  });
+  webMetaInFlight = run;
+  return await run;
 }
 
 function resolveCurrentPlatform(): UpdateTargetPlatform {
@@ -146,118 +171,162 @@ export function syncConnectedNodeStatusWithManifest(diagnosticsOverride?: any) {
   }));
 }
 
-export async function refreshLocalUpdateMetadata() {
-  const platform = resolveCurrentPlatform();
-  const webMeta = await readLocalWebMeta();
-  const diag = getState().diagnostics;
+function areLocalMetaEqual(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.platform === b.platform &&
+    a.desktopArch === b.desktopArch &&
+    a.githubRepo === b.githubRepo &&
+    a.nativeVersion === b.nativeVersion &&
+    a.nativeBuildCode === b.nativeBuildCode &&
+    a.activeWebBuild === b.activeWebBuild &&
+    a.usingBuiltIn === b.usingBuiltIn &&
+    a.lastRollbackReason === b.lastRollbackReason &&
+    a.supportsCoreOta === b.supportsCoreOta &&
+    a.activeCoreBuild === b.activeCoreBuild &&
+    a.activeCoreVersion === b.activeCoreVersion &&
+    (a.deferredSwitch?.buildId || "") === (b.deferredSwitch?.buildId || "") &&
+    Number(a.deferredSwitch?.activeRunCount || 0) === Number(b.deferredSwitch?.activeRunCount || 0)
+  );
+}
 
-  let desktopArch = detectBrowserDesktopArch();
-  let nativeVersion = String(webMeta?.appVersion || diag?.appVersion || "1.0.0");
-  let nativeBuildCode: number | undefined;
-  let activeWebBuild = String(webMeta?.webBuild || diag?.webBuild || "");
-  let usingBuiltIn = true;
-  let lastRollbackReason = "";
-  let supportsCoreOta = false;
-  let activeCoreBuild = "";
-  let activeCoreVersion = "";
-  let deferredSwitch: {
-    buildId: string;
-    queuedAt?: number;
-    activeRunCount: number;
-  } | null = null;
-
-  if (platform === "desktop" && window.twinklebotDesktop?.getOtaStatus) {
-    try {
-      const st = await window.twinklebotDesktop.getOtaStatus();
-      if (st) {
-        if (st.platformArch) desktopArch = String(st.platformArch);
-        nativeVersion = String(st.builtInAppVersion || nativeVersion);
-        usingBuiltIn = st.usingBuiltIn !== false;
-        lastRollbackReason = String(st.lastRollbackReason || "");
-        supportsCoreOta = Boolean(st.supportsCoreOta);
-        if (st.activeCoreBuild) {
-          activeCoreBuild = String(st.activeCoreBuild);
-        }
-        if (st.activeCoreVersion) {
-          activeCoreVersion = String(st.activeCoreVersion);
-        }
-        if (st.deferredSwitch && typeof st.deferredSwitch === "object" && st.deferredSwitch.buildId) {
-          deferredSwitch = {
-            buildId: String(st.deferredSwitch.buildId),
-            queuedAt: Number(st.deferredSwitch.queuedAt || 0) || undefined,
-            activeRunCount: Number(st.deferredSwitch.activeRunCount || 0),
-          };
-        }
-        if (st.activeWebMeta?.webBuild) {
-          activeWebBuild = String(st.activeWebMeta.webBuild);
-        } else if (st.activeBuild) {
-          activeWebBuild = String(st.activeBuild);
-        }
-      }
-    } catch {}
-  } else if ((platform === "ios" || platform === "android") && isNativeMobileContainer()) {
-    const st = await getMobileWebUpdaterState();
-    if (st) {
-      nativeVersion = String(st.nativeVersion || nativeVersion);
-      if (typeof st.nativeBuildCode === "number") {
-        nativeBuildCode = st.nativeBuildCode;
-      }
-      usingBuiltIn = st.usingBuiltIn !== false;
-      lastRollbackReason = String(st.lastRollbackReason || "");
-      if (st.activeWebBuild) {
-        activeWebBuild = String(st.activeWebBuild);
-      }
-    }
+export async function refreshLocalUpdateMetadata(opts: { force?: boolean } = {}) {
+  const force = Boolean(opts.force);
+  const existingLocalMeta = getState().updateState?.localMeta;
+  if (!force && existingLocalMeta && Date.now() - lastLocalMetaSyncAt < LOCAL_META_TTL_MS) {
+    return existingLocalMeta;
+  }
+  if (!force && localMetaInFlight) {
+    return await localMetaInFlight;
   }
 
-  const githubRepo = String(webMeta?.githubRepo || DEFAULT_GITHUB_REPO).trim() || DEFAULT_GITHUB_REPO;
-  const resolvedWebBuild = activeWebBuild || `${nativeVersion}-builtin`;
-  const localMeta = {
-    platform,
-    desktopArch,
-    githubRepo,
-    nativeVersion,
-    nativeBuildCode,
-    activeWebBuild: resolvedWebBuild,
-    usingBuiltIn,
-    lastRollbackReason,
-    supportsCoreOta,
-    activeCoreBuild: activeCoreBuild || (supportsCoreOta ? resolvedWebBuild : ""),
-    activeCoreVersion: activeCoreVersion || nativeVersion,
-    deferredSwitch,
-  };
+  const run = (async () => {
+    const platform = resolveCurrentPlatform();
+    const webMeta = await readLocalWebMeta(force);
+    const diag = getState().diagnostics;
 
-  setState((prev) => {
-    const manifestToEval =
-      (prev.updateState.latestManifest as VersionManifest | null) || readCachedManifest();
-    const decision = manifestToEval
-      ? evaluateUpdateCompatibility(manifestToEval, {
-          platform: localMeta.platform,
-          desktopArch: localMeta.desktopArch,
-          nativeVersion: localMeta.nativeVersion,
-          nativeBuildCode: localMeta.nativeBuildCode,
-          activeWebBuild: localMeta.activeWebBuild,
-          supportsCoreOta: localMeta.supportsCoreOta,
-          activeCoreBuild: localMeta.activeCoreBuild || undefined,
-          locale: getActiveLocale(),
-        })
-      : prev.updateState.decision;
-    return {
-      updateState: {
-        ...prev.updateState,
-        localMeta,
-        latestManifest: manifestToEval,
-        decision,
-        connectedNodeStatus: evaluateConnectedNodeStatus(
-          manifestToEval,
-          prev.diagnostics
-        ),
-        dismissedVersionKey:
-          prev.updateState.dismissedVersionKey || readStorageStr(DISMISSED_KEY_STORAGE_KEY),
-      },
+    let desktopArch = detectBrowserDesktopArch();
+    let nativeVersion = String(webMeta?.appVersion || diag?.appVersion || "1.0.0");
+    let nativeBuildCode: number | undefined;
+    let activeWebBuild = String(webMeta?.webBuild || diag?.webBuild || "");
+    let usingBuiltIn = true;
+    let lastRollbackReason = "";
+    let supportsCoreOta = false;
+    let activeCoreBuild = "";
+    let activeCoreVersion = "";
+    let deferredSwitch: {
+      buildId: string;
+      queuedAt?: number;
+      activeRunCount: number;
+    } | null = null;
+
+    if (platform === "desktop" && window.twinklebotDesktop?.getOtaStatus) {
+      try {
+        const st = await window.twinklebotDesktop.getOtaStatus();
+        if (st) {
+          if (st.platformArch) desktopArch = String(st.platformArch);
+          nativeVersion = String(st.builtInAppVersion || nativeVersion);
+          usingBuiltIn = st.usingBuiltIn !== false;
+          lastRollbackReason = String(st.lastRollbackReason || "");
+          supportsCoreOta = Boolean(st.supportsCoreOta);
+          if (st.activeCoreBuild) {
+            activeCoreBuild = String(st.activeCoreBuild);
+          }
+          if (st.activeCoreVersion) {
+            activeCoreVersion = String(st.activeCoreVersion);
+          }
+          if (st.deferredSwitch && typeof st.deferredSwitch === "object" && st.deferredSwitch.buildId) {
+            deferredSwitch = {
+              buildId: String(st.deferredSwitch.buildId),
+              queuedAt: Number(st.deferredSwitch.queuedAt || 0) || undefined,
+              activeRunCount: Number(st.deferredSwitch.activeRunCount || 0),
+            };
+          }
+          if (st.activeWebMeta?.webBuild) {
+            activeWebBuild = String(st.activeWebMeta.webBuild);
+          } else if (st.activeBuild) {
+            activeWebBuild = String(st.activeBuild);
+          }
+        }
+      } catch {}
+    } else if ((platform === "ios" || platform === "android") && isNativeMobileContainer()) {
+      const st = await getMobileWebUpdaterState();
+      if (st) {
+        nativeVersion = String(st.nativeVersion || nativeVersion);
+        if (typeof st.nativeBuildCode === "number") {
+          nativeBuildCode = st.nativeBuildCode;
+        }
+        usingBuiltIn = st.usingBuiltIn !== false;
+        lastRollbackReason = String(st.lastRollbackReason || "");
+        if (st.activeWebBuild) {
+          activeWebBuild = String(st.activeWebBuild);
+        }
+      }
+    }
+
+    const githubRepo = String(webMeta?.githubRepo || DEFAULT_GITHUB_REPO).trim() || DEFAULT_GITHUB_REPO;
+    const resolvedWebBuild = activeWebBuild || `${nativeVersion}-builtin`;
+    const localMeta = {
+      platform,
+      desktopArch,
+      githubRepo,
+      nativeVersion,
+      nativeBuildCode,
+      activeWebBuild: resolvedWebBuild,
+      usingBuiltIn,
+      lastRollbackReason,
+      supportsCoreOta,
+      activeCoreBuild: activeCoreBuild || (supportsCoreOta ? resolvedWebBuild : ""),
+      activeCoreVersion: activeCoreVersion || nativeVersion,
+      deferredSwitch,
     };
+
+    lastLocalMetaSyncAt = Date.now();
+    setState((prev) => {
+      const manifestToEval =
+        (prev.updateState.latestManifest as VersionManifest | null) || readCachedManifest();
+      const nextDismissedKey =
+        prev.updateState.dismissedVersionKey || readStorageStr(DISMISSED_KEY_STORAGE_KEY);
+      if (
+        areLocalMetaEqual(prev.updateState.localMeta, localMeta) &&
+        prev.updateState.latestManifest === manifestToEval &&
+        prev.updateState.dismissedVersionKey === nextDismissedKey
+      ) {
+        return prev;
+      }
+      const decision = manifestToEval
+        ? evaluateUpdateCompatibility(manifestToEval, {
+            platform: localMeta.platform,
+            desktopArch: localMeta.desktopArch,
+            nativeVersion: localMeta.nativeVersion,
+            nativeBuildCode: localMeta.nativeBuildCode,
+            activeWebBuild: localMeta.activeWebBuild,
+            supportsCoreOta: localMeta.supportsCoreOta,
+            activeCoreBuild: localMeta.activeCoreBuild || undefined,
+            locale: getActiveLocale(),
+          })
+        : prev.updateState.decision;
+      return {
+        updateState: {
+          ...prev.updateState,
+          localMeta,
+          latestManifest: manifestToEval,
+          decision,
+          connectedNodeStatus: evaluateConnectedNodeStatus(
+            manifestToEval,
+            prev.diagnostics
+          ),
+          dismissedVersionKey: nextDismissedKey,
+        },
+      };
+    });
+    return localMeta;
+  })().finally(() => {
+    if (localMetaInFlight === run) localMetaInFlight = null;
   });
-  return localMeta;
+  localMetaInFlight = run;
+  return await run;
 }
 
 /**
@@ -520,7 +589,7 @@ export async function checkForAppUpdates({
     }));
 
     try {
-      const localMeta = await refreshLocalUpdateMetadata();
+      const localMeta = await refreshLocalUpdateMetadata({ force: true });
       const manifest = await fetchGithubManifestAuthoritative(
         localMeta.platform,
         force,
@@ -759,6 +828,7 @@ export async function applyAvailableOtaUpdate(): Promise<{
     }
     unsubMobileProgress?.();
     unsubMobileProgress = null;
+    invalidateLocalUpdateMetadataCache();
   }
 }
 

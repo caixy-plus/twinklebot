@@ -47,6 +47,7 @@ import {
 import { formatCny } from "../../state/helpers.js";
 import {
   getActiveSessionFromState,
+  getState,
   setState,
   useStore,
 } from "../../state/store.js";
@@ -59,6 +60,14 @@ import {
   LibraryItemsPanel,
   SchedulesList,
 } from "../common/SharedPanels.js";
+
+function getWorkspaceUnderlayEl(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  if (getState().mobileView === "chat") {
+    return document.querySelector<HTMLElement>(".chat-stage");
+  }
+  return document.querySelector<HTMLElement>(".sidebar-left");
+}
 
 export function MobileSheets() {
   const mobileSheets = useStore((s) => s.mobileSheets);
@@ -112,9 +121,17 @@ export function MobileSheets() {
     }));
 
   const inspectorAnim = useAnimatedSheet(mobileSheets.inspectorOpen, closeInspector, { axis: "y" });
-  const settingsAnim = useAnimatedSheet(mobileSheets.settingsOpen, closeSettings, { axis: "x" });
+  const settingsAnim = useAnimatedSheet(mobileSheets.settingsOpen, closeSettings, {
+    axis: "x",
+    getUnderlayElement: getWorkspaceUnderlayEl,
+    occludeWorkspace: true,
+  });
   const nodeAnim = useAnimatedSheet(mobileSheets.nodeOpen, closeNode, { axis: "y" });
-  const botEditorAnim = useAnimatedSheet(mobileSheets.botEditorOpen, closeBotEditor, { axis: "x" });
+  const botEditorAnim = useAnimatedSheet(mobileSheets.botEditorOpen, closeBotEditor, {
+    axis: "x",
+    getUnderlayElement: getWorkspaceUnderlayEl,
+    occludeWorkspace: true,
+  });
 
   const [manualIp, setManualIp] = useState("");
   const [lanRetrying, setLanRetrying] = useState(false);
@@ -331,6 +348,7 @@ export function MobileSheets() {
       {/* ==================== MOBILE INSPECTOR SHEET ==================== */}
       <div
         id="mobile-inspector-sheet"
+        ref={inspectorAnim.backdropRef}
         className={`mobile-sheet is-tall${inspectorAnim.stateClass ? ` ${inspectorAnim.stateClass}` : ""}`}
         role="dialog"
         aria-modal="true"
@@ -683,6 +701,7 @@ export function MobileSheets() {
       {/* ==================== MOBILE SETTINGS SHEET ==================== */}
       <div
         id="mobile-settings-sheet"
+        ref={settingsAnim.backdropRef}
         className={`mobile-sheet is-fullscreen${settingsAnim.stateClass ? ` ${settingsAnim.stateClass}` : ""}`}
         role="dialog"
         aria-modal="true"
@@ -765,9 +784,10 @@ export function MobileSheets() {
               type="button"
               className="mobile-card-row"
               onClick={() => {
-                setState({ mobileReturnToSettingsSheet: true });
-                closeSettings();
-                openSettingsModal("usage");
+                openSettingsModal("usage", {
+                  returnToMobileSettingsSheet: true,
+                  standaloneSubpage: true,
+                });
               }}
             >
               <div>
@@ -794,9 +814,10 @@ export function MobileSheets() {
               type="button"
               className="mobile-card-row"
               onClick={() => {
-                setState({ mobileReturnToSettingsSheet: true });
-                closeSettings();
-                openSettingsModal("vault");
+                openSettingsModal("vault", {
+                  returnToMobileSettingsSheet: true,
+                  standaloneSubpage: true,
+                });
               }}
             >
               <div>
@@ -821,9 +842,10 @@ export function MobileSheets() {
               type="button"
               className="mobile-card-row"
               onClick={() => {
-                setState({ mobileReturnToSettingsSheet: true });
-                closeSettings();
-                openSettingsModal("permissions");
+                openSettingsModal("permissions", {
+                  returnToMobileSettingsSheet: true,
+                  standaloneSubpage: true,
+                });
               }}
             >
               <div>
@@ -850,9 +872,10 @@ export function MobileSheets() {
               type="button"
               className="mobile-card-row"
               onClick={() => {
-                setState({ mobileReturnToSettingsSheet: true });
-                closeSettings();
-                openSettingsModal("models");
+                openSettingsModal("models", {
+                  returnToMobileSettingsSheet: true,
+                  standaloneSubpage: true,
+                });
               }}
             >
               <div>
@@ -896,9 +919,7 @@ export function MobileSheets() {
               type="button"
               className="mobile-card-row"
               onClick={() => {
-                setState({ mobileReturnToSettingsSheet: true });
-                closeSettings();
-                openSettingsModal("general");
+                openSettingsModal("general", { returnToMobileSettingsSheet: true });
               }}
             >
               <div>
@@ -939,9 +960,10 @@ export function MobileSheets() {
                   type="button"
                   className="mobile-card-row mobile-about-hero-row"
                   onClick={() => {
-                    setState({ mobileReturnToSettingsSheet: true });
-                    closeSettings();
-                    openSettingsModal("updates");
+                    openSettingsModal("updates", {
+                      returnToMobileSettingsSheet: true,
+                      standaloneSubpage: true,
+                    });
                   }}
                 >
                   <div className="mobile-about-avatar" id="mobile-about-bot-avatar" aria-hidden="true">
@@ -991,6 +1013,7 @@ export function MobileSheets() {
       {/* ==================== MOBILE NODE SWITCHER SHEET ==================== */}
       <div
         id="mobile-node-sheet"
+        ref={nodeAnim.backdropRef}
         className={`mobile-sheet${nodeAnim.stateClass ? ` ${nodeAnim.stateClass}` : ""}`}
         role="dialog"
         aria-modal="true"
@@ -1417,6 +1440,7 @@ export function MobileSheets() {
       {/* ==================== MOBILE BOT EDITOR SHEET ==================== */}
       <div
         id="mobile-bot-editor-sheet"
+        ref={botEditorAnim.backdropRef}
         className={`mobile-sheet is-fullscreen${botEditorAnim.stateClass ? ` ${botEditorAnim.stateClass}` : ""}`}
         role="dialog"
         aria-modal="true"

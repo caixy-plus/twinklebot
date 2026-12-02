@@ -3,6 +3,17 @@ const { contextBridge, ipcRenderer } = require("electron");
 const platform = process.platform;
 const arch = process.arch;
 
+let pendingActivityNotificationClick;
+const activityNotificationClickListeners = new Set();
+ipcRenderer.on("twinklebot:activity-notification-clicked", (_event, sessionId) => {
+  if (typeof sessionId !== "string") return;
+  if (activityNotificationClickListeners.size === 0) {
+    pendingActivityNotificationClick = sessionId;
+    return;
+  }
+  for (const callback of activityNotificationClickListeners) callback(sessionId);
+});
+
 window.addEventListener("DOMContentLoaded", () => {
   document.documentElement.dataset.electron = "true";
   document.documentElement.dataset.platform = platform;
@@ -22,6 +33,19 @@ contextBridge.exposeInMainWorld("twinklebotDesktop", {
     const handler = (_event, command, payload) => callback(command, payload);
     ipcRenderer.on("twinklebot:menu-command", handler);
     return () => ipcRenderer.removeListener("twinklebot:menu-command", handler);
+  },
+  showActivityNotification(payload) {
+    return ipcRenderer.invoke("twinklebot:show-activity-notification", payload);
+  },
+  onActivityNotificationClicked(callback) {
+    if (typeof callback !== "function") return () => {};
+    activityNotificationClickListeners.add(callback);
+    if (pendingActivityNotificationClick !== undefined) {
+      const sessionId = pendingActivityNotificationClick;
+      pendingActivityNotificationClick = undefined;
+      callback(sessionId);
+    }
+    return () => { activityNotificationClickListeners.delete(callback); };
   },
   getDesktopInfo() {
     return ipcRenderer.invoke("twinklebot:get-desktop-info");

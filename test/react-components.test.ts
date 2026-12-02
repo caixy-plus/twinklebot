@@ -866,3 +866,24 @@ test("reduceSessionEvent & MessageGroup render channel inbound user image attach
   assert.equal(imgMatches.length, 1);
   assert.ok(webHtml.includes("请分析"));
 });
+
+test("SettingsModal and SkillsStoreModal lazy-mount in browser while keeping full SSR parity and tab-flush hooks", async () => {
+  const { readWebSourceTs } = await import("./helpers/react-test-helpers.js");
+  const webSrc = readWebSourceTs();
+
+  // Closed SSR state still renders full Settings & Skills panes so SSR contracts stay intact
+  const closedSsrHtml = renderAppHtml({
+    settingsModal: { open: false, tab: "general", standaloneBotSessionId: null, openNewMemoryOnMount: false },
+    appsModalOpen: false,
+  });
+  for (const tab of ["general", "models", "computer", "permissions", "vault", "usage", "updates"]) {
+    assert.ok(closedSsrHtml.includes(`data-settings-pane="${tab}"`), `SSR must include pane ${tab}`);
+  }
+  assert.ok(closedSsrHtml.includes('id="apps-modal-backdrop"'));
+  assert.ok(closedSsrHtml.includes('id="skills-store-view"'));
+
+  // Browser lazy-mounting guards and per-tab rendering exist in compiled TS source
+  assert.ok(webSrc.includes("SettingsModalBody"), "SettingsModal must split body for browser lazy mount");
+  assert.ok(webSrc.includes("SkillsStoreModalBody"), "SkillsStoreModal must split body for browser lazy mount");
+  assert.ok(webSrc.includes("prevTabForFlushRef"), "SettingsModalBody must flush dirty drafts when switching tabs");
+});

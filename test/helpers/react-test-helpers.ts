@@ -25,6 +25,8 @@ export interface SsrTestModule {
   markLanReachable: () => void;
   retryActiveLanConnection: (epoch?: number) => Promise<boolean>;
   reloadWorkspaceForActiveAccount: (epoch?: number) => Promise<void>;
+  renderEmptyState: () => void;
+  switchAccount: (accountId: string, opts?: any) => Promise<void>;
   reduceSessionEvent: (
     prev: any,
     evt: any,

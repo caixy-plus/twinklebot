@@ -9,6 +9,8 @@
   .settings-modal,
   .app-confirm-dialog[open],
   .event-stream > *,
+  .chat-loading-skeleton,
+  .chat-loading-skeleton *::after,
   .mobile-node-dot,
   .inline-status-chip .status-dot {
     animation: none !important;

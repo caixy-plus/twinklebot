@@ -218,6 +218,47 @@ test("Hardware back button minimizes or exits mobile app when already on root li
   }
 });
 
+test("Native status bar icons contrast with the app theme, including system appearance", async () => {
+  const bridge = await import(pathToFileURL(path.join(PROJECT_ROOT, "public/dist/mobile-bridge.js")).href);
+  const previousWindow = globalThis.window;
+  const calls: unknown[] = [];
+  let systemDark = true;
+  let native = true;
+  let hasNativeAppearance = true;
+  const capacitor = {
+    isNativePlatform: () => native,
+    isPluginAvailable: (name: string) => name === "SystemBarAppearance" && hasNativeAppearance,
+    Plugins: {
+      SystemBarAppearance: { set: async (options: unknown) => { calls.push(options); } },
+      SystemBars: { setStyle: async (options: unknown) => { calls.push(options); } },
+    },
+  };
+
+  try {
+    Object.assign(globalThis, {
+      window: { Capacitor: capacitor, matchMedia: () => ({ matches: systemDark }) },
+    });
+    assert.equal(typeof bridge.syncMobileStatusBarStyle, "function");
+    await bridge.syncMobileStatusBarStyle("light");
+    await bridge.syncMobileStatusBarStyle("dark");
+    hasNativeAppearance = false;
+    await bridge.syncMobileStatusBarStyle("system");
+    systemDark = false;
+    await bridge.syncMobileStatusBarStyle("system");
+    native = false;
+    await bridge.syncMobileStatusBarStyle("dark");
+    assert.deepEqual(calls, [
+      { dark: false },
+      { dark: true },
+      { bar: "StatusBar", style: "DARK" },
+      { bar: "StatusBar", style: "LIGHT" },
+    ]);
+  } finally {
+    if (previousWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+    else globalThis.window = previousWindow;
+  }
+});
+
 test("Mobile composer keeps keyboard open on send and pins scroll cleanly on enter and send", () => {
   const mobileCss = fs.readFileSync(path.join(PROJECT_ROOT, "public/mobile.css"), "utf8");
   const appJs = readWebSourceTs();
@@ -328,7 +369,7 @@ test("Desktop popover/inspector rows & mobile custom-skills/settings layouts pre
   assert.equal(/\.event-stream\s*\{[^}]*padding:[^;]*--mobile-composer-bottom/s.test(mobileCss), true);
 });
 
-test("Mobile stage-header & composer-wrap preserve glass framing and share opaque icon controls", () => {
+test("Mobile stage-header & composer-wrap share the conversation glass treatment across mobile controls", () => {
   const mobileCss = fs.readFileSync(path.join(PROJECT_ROOT, "public/mobile.css"), "utf8");
   const webSrc = readWebSourceTs();
 
@@ -368,12 +409,22 @@ test("Mobile stage-header & composer-wrap preserve glass framing and share opaqu
 
   assert.match(
     mobileCss,
-    /\.stage-bot-pill\s*\{[^}]*backdrop-filter:\s*blur\(28px\)\s+saturate\(210%\)[^}]*border:\s*0\.5px\s+solid\s+var\(--glass-pill-border\)/s
+    /\.mobile-circle-btn[^,{]*,\s*\.clear-session-btn,\s*\.modal-back-btn,\s*\.modal-close-btn,\s*\.stage-bot-pill[\s\S]*?\{[^}]*background:\s*var\(--glass-control-surface\)[^}]*border:\s*0\.5px\s+solid\s+var\(--glass-pill-border\)[^}]*box-shadow:\s*var\(--glass-shadow-pill\)/s
   );
+  assert.match(
+    mobileCss,
+    /\.mobile-list-topbar\s+\.mobile-circle-btn[^,{]*,\s*\.chat-stage\s+\.mobile-circle-btn[^,{]*,\s*\.clear-session-btn,\s*\.stage-bot-pill,\s*\.mobile-search-pill,\s*\.scroll-bottom-btn[\s\S]*?\{[^}]*backdrop-filter:\s*blur\(28px\)\s+saturate\(210%\)/s
+  );
+  const pillBlurBlock =
+    mobileCss.match(/\.mobile-list-topbar\s+\.mobile-circle-btn[\s\S]*?\}/s)?.[0] || "";
+  assert.equal(pillBlurBlock.includes(".settings-pill-btn"), false, "list .settings-pill-btn must not apply backdrop-filter");
+  assert.equal(pillBlurBlock.includes(".skill-pill-btn"), false, "list .skill-pill-btn must not apply backdrop-filter");
+  assert.equal(pillBlurBlock.includes(".modal-back-btn"), false, "topbar .modal-back-btn must not apply backdrop-filter");
+  assert.equal(pillBlurBlock.includes(".modal-close-btn"), false, "topbar .modal-close-btn must not apply backdrop-filter");
   assert.match(mobileCss, /--mobile-icon-control-size:\s*44px/);
   assert.match(
     mobileCss,
-    /\.mobile-circle-btn,\s*\.clear-session-btn,\s*\.modal-back-btn,\s*\.modal-close-btn\s*\{[^}]*width:\s*var\(--mobile-icon-control-size\)[^}]*height:\s*var\(--mobile-icon-control-size\)[^}]*background:\s*var\(--mobile-icon-control-bg\)/s
+    /\.mobile-circle-btn,\s*\.clear-session-btn,\s*\.modal-back-btn,\s*\.modal-close-btn\s*\{[^}]*width:\s*var\(--mobile-icon-control-size\)[^}]*height:\s*var\(--mobile-icon-control-size\)[^}]*border-radius:\s*50%/s
   );
   const pillMatch = mobileCss.match(/\.composer-pill\s*\{[^}]*\}/s);
   assert.ok(pillMatch, "mobile.css must style .composer-pill");
@@ -384,14 +435,18 @@ test("Mobile stage-header & composer-wrap preserve glass framing and share opaqu
   // Unified page push & bottom drawer transitions (#11)
   assert.ok(mobileCss.includes("@keyframes mobilePagePush"), "fullscreen mobile modals must use unified mobilePagePush");
   assert.match(mobileCss, /\.mobile-sheet\.is-fullscreen\s+\.mobile-sheet-panel\s*\{[^}]*transform:\s*translateX\(100%\)/s);
+  assert.match(mobileCss, /#settings-modal-backdrop\.is-closing\s+\.settings-modal,[\s\S]*?#apps-modal-backdrop\.is-closing\s+\.apps-modal\.skills-modal\s*\{[^}]*transform:\s*translateX\(100%\)/s);
   assert.match(mobileCss, /\.bot-exchange-sheet\s+\.exchange-sheet-panel\s*\{[^}]*transform:\s*translateY\(100%\)/s);
+  assert.ok(webSrc.includes("useIsomorphicLayoutEffect"), "SettingsModal must run mobile tab slide synchronously before paint");
   assert.ok(mobileCss.includes("@media (orientation: landscape) and (max-height: 460px)"), "mobile.css must adapt landscape iPhones");
   assert.ok(webSrc.includes("is-opening"), "useAnimatedSheet must stage an opening frame before entering is-open");
+  assert.ok(webSrc.includes("occludeWorkspace"), "useAnimatedSheet must coordinate workspace occlusion only when settled open");
+  assert.ok(webSrc.includes("settledOccludingTokens"), "useAnimatedSheet must ref-count occluding fullscreen sheets");
   assert.ok(webSrc.includes("data-mobile-orientation") || webSrc.includes("mobileOrientation"), "mobile-ui must track mobile orientation on viewport sync");
 
   assert.match(
     mobileCss,
-    /@supports\s+not\s+\(\(backdrop-filter:\s*blur\(1px\)\)\s+or\s+\(-webkit-backdrop-filter:\s*blur\(1px\)\)\)\s*\{[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\.92\)[\s\S]*?rgba\(28,\s*28,\s*30,\s*0\.92\)/
+    /@supports\s+not\s+\(\(backdrop-filter:\s*blur\(1px\)\)\s+or\s+\(-webkit-backdrop-filter:\s*blur\(1px\)\)\)\s*\{[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\.92\)[\s\S]*?rgba\(28,\s*28,\s*30,\s*0\.92\)[^}]*--glass-control-surface:\s*var\(--glass-pill-bg\)/
   );
 });
 

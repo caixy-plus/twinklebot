@@ -5,6 +5,7 @@ import ObjectiveC.runtime
 import Capacitor
 import Network
 import AVFoundation
+import UserNotifications
 
 @objc(LanDiscoveryPlugin)
 public class LanDiscoveryPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -163,7 +164,42 @@ private enum WKAccessoryBarHider {
     }
 }
 
+private final class ColdStartLocalNotificationHandler: NSObject, NotificationHandlerProtocol {
+    private let handler: NotificationHandlerProtocol
+    private let identifier: String
+    private let deliveryDate: Date
+    private let lock = NSLock()
+    private var delivered = false
+
+    init(coldStart: UNNotificationResponse, handler: NotificationHandlerProtocol) {
+        self.handler = handler
+        self.identifier = coldStart.notification.request.identifier
+        self.deliveryDate = coldStart.notification.date
+    }
+
+    func willPresent(notification: UNNotification) -> UNNotificationPresentationOptions {
+        handler.willPresent(notification: notification)
+    }
+
+    func didReceive(response: UNNotificationResponse) {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           response.notification.request.identifier == identifier,
+           response.notification.date == deliveryDate {
+            // UIKit may provide the same tap through both scene activation and Notification Center.
+            let firstDelivery = lock.withLock {
+                defer { delivered = true }
+                return !delivered
+            }
+            guard firstDelivery else { return }
+        }
+        handler.didReceive(response: response)
+    }
+}
+
 class TwinkleBotBridgeViewController: CAPBridgeViewController, UIScrollViewDelegate {
+    fileprivate var coldStartNotificationResponse: UNNotificationResponse?
+    private var coldStartNotificationHandler: ColdStartLocalNotificationHandler?
+    private var installNotificationDelegateAfterColdStart = false
     private var scrollOffsetObservation: NSKeyValueObservation?
     private var isResettingScrollOffset = false
 
@@ -233,10 +269,29 @@ class TwinkleBotBridgeViewController: CAPBridgeViewController, UIScrollViewDeleg
         if let otaLocation = TwinkleWebOtaStore.shared.prepareLaunchAppLocation() {
             descriptor.appLocation = otaLocation
         }
+        if coldStartNotificationResponse != nil, descriptor.handleApplicationNotifications {
+            // Attach the system delegate once this scene's tap can be deduplicated.
+            descriptor.handleApplicationNotifications = false
+            installNotificationDelegateAfterColdStart = true
+        }
         return descriptor
     }
 
     override open func capacitorDidLoad() {
+        if let response = coldStartNotificationResponse,
+           let router = bridge?.notificationRouter,
+           let existingHandler = router.localNotificationHandler {
+            let handler = ColdStartLocalNotificationHandler(coldStart: response, handler: existingHandler)
+            coldStartNotificationHandler = handler
+            router.localNotificationHandler = handler
+            // The plugin retains this action until the web client subscribes.
+            handler.didReceive(response: response)
+        }
+        if installNotificationDelegateAfterColdStart, let router = bridge?.notificationRouter {
+            UNUserNotificationCenter.current().delegate = router
+        }
+        coldStartNotificationResponse = nil
+
         TwinkleWebOtaStore.shared.attachBridge(bridge)
         bridge?.registerPluginInstance(LanDiscoveryPlugin())
         bridge?.registerPluginInstance(QrScannerPlugin())
@@ -422,8 +477,16 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
 
+        let viewController = TwinkleBotBridgeViewController()
+        if let response = connectionOptions.notificationResponse,
+           response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           !(response.notification.request.trigger is UNPushNotificationTrigger),
+           let extra = response.notification.request.content.userInfo["cap_extra"] as? [String: Any],
+           let route = extra["sessionId"] as? String, !route.isEmpty {
+            viewController.coldStartNotificationResponse = response
+        }
         window = UIWindow(windowScene: windowScene)
-        window?.rootViewController = TwinkleBotBridgeViewController()
+        window?.rootViewController = viewController
         window?.makeKeyAndVisible()
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)

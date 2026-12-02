@@ -376,7 +376,7 @@ export function ApprovalCard({
       }));
       if (saveAlways || customRule) {
         showToast(t("card.approvalRuleUpdatedToast"));
-        refreshSettingsFromServer();
+        refreshSettingsFromServer({ force: true });
       }
     } catch (err: any) {
       setSubmitting(false);
@@ -648,7 +648,7 @@ export function CredentialCard({
             : it
         ),
       }));
-      if (shouldVault) refreshVault();
+      if (shouldVault) refreshVault({ force: true });
     } catch (err: any) {
       setSubmitting(false);
       showToast(t("card.credentialSubmitFailed", { error: err.message }));

@@ -211,3 +211,80 @@ test("LAN unreachable offline modal does not re-pop repeatedly after dismissal o
   assert.equal(ssr.getState().lanNodeOffline, true);
   assert.equal(ssr.getState().lanOfflineModalShown, false, "non-blocking banner handles subsequent disconnects without modal interruption");
 });
+
+test("apiFetch removes its abort listener from baseSignal in finally to prevent listener leaks", async (t) => {
+  const { ssr } = await import("./helpers/react-test-helpers.js");
+  const prevFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+  });
+
+  ssr.resetStoreForTest({
+    accountsState: {
+      activeAccountId: "cloud-1",
+      accounts: [
+        { id: "cloud-1", type: "cloud", name: "Cloud", baseUrl: "http://127.0.0.1:9", wsUrl: "ws://127.0.0.1:9/ws" },
+      ],
+    },
+    activeBaseUrl: "http://127.0.0.1:9",
+    accountEpoch: 10,
+  });
+
+  const baseController = new AbortController();
+  let added = 0;
+  let removed = 0;
+  const origAdd = baseController.signal.addEventListener.bind(baseController.signal);
+  const origRemove = baseController.signal.removeEventListener.bind(baseController.signal);
+  baseController.signal.addEventListener = ((type: string, listener: any, opts?: any) => {
+    if (type === "abort") added += 1;
+    return origAdd(type, listener, opts);
+  }) as any;
+  baseController.signal.removeEventListener = ((type: string, listener: any, opts?: any) => {
+    if (type === "abort") removed += 1;
+    return origRemove(type, listener, opts);
+  }) as any;
+
+  globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as any;
+
+  for (let i = 0; i < 20; i++) {
+    await ssr.apiFetch("/api/usage", { signal: baseController.signal, timeoutMs: 5000 });
+  }
+  assert.equal(added, 20);
+  assert.equal(removed, 20);
+});
+
+test("renderEmptyState and switchAccount always clear stale sessionLoading state", async (t) => {
+  const { ssr } = await import("./helpers/react-test-helpers.js");
+  const prevFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+  });
+
+  ssr.resetStoreForTest({
+    sessionLoading: true,
+    activeSessionId: "bot-1",
+    accountsState: {
+      activeAccountId: "cloud-1",
+      accounts: [
+        { id: "cloud-1", type: "cloud", name: "Cloud 1", baseUrl: "http://127.0.0.1:9", wsUrl: "ws://127.0.0.1:9/ws" },
+        { id: "cloud-2", type: "cloud", name: "Cloud 2", baseUrl: "http://127.0.0.1:9", wsUrl: "ws://127.0.0.1:9/ws" },
+      ],
+    },
+    activeBaseUrl: "http://127.0.0.1:9",
+    accountEpoch: 1,
+  });
+
+  ssr.renderEmptyState();
+  assert.equal(ssr.getState().sessionLoading, false);
+
+  // Start switchAccount to an offline/failing endpoint while sessionLoading was true
+  ssr.setState({ sessionLoading: true, activeSessionId: "bot-1" });
+  globalThis.fetch = (async () => {
+    throw new TypeError("Failed to fetch");
+  }) as any;
+  const switchPromise = ssr.switchAccount("cloud-2", { silent: true });
+  // Synchronously cleared when switching accounts before async reload resolves
+  assert.equal(ssr.getState().sessionLoading, false);
+  await switchPromise.catch(() => {});
+  assert.equal(ssr.getState().sessionLoading, false);
+});

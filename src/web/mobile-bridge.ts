@@ -41,6 +41,30 @@ export function isNativeMobileContainer() {
   return Boolean(window.Capacitor?.isNativePlatform?.());
 }
 
+export async function syncMobileStatusBarStyle(theme?: string) {
+  if (!isNativeMobileContainer()) return;
+  const appearance = theme ?? document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content;
+  const dark = appearance === "dark" ||
+    (appearance !== "light" && window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+  const capacitor = window.Capacitor;
+  if (capacitor?.isPluginAvailable?.("SystemBarAppearance")) {
+    try {
+      await capacitor.Plugins.SystemBarAppearance.set({ dark: Boolean(dark) });
+      return;
+    } catch {
+      // Fall back to the built-in bridge if the native appearance plugin fails.
+    }
+  }
+  try {
+    await capacitor?.Plugins?.SystemBars?.setStyle?.({
+      bar: "StatusBar",
+      style: dark ? "DARK" : "LIGHT",
+    });
+  } catch {
+    // Older mobile shells can keep the system's default status bar style.
+  }
+}
+
 export function getMobilePlatform() {
   if (typeof window === "undefined") return "web";
   const capPlatform = window.Capacitor?.getPlatform?.();

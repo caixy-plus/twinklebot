@@ -367,6 +367,7 @@ export interface AppState {
   activeMap: Record<string, string>;
   primarySessionId: string | null;
   activeSessionId: string | null;
+  sessionLoading: boolean;
   sessionStatus: string;
   liveThinkingSummary: string;
   queuedCount: number;
@@ -458,6 +459,7 @@ export interface AppState {
     tab: "general" | "relay" | "models" | "computer" | "permissions" | "vault" | "usage" | "updates";
     standaloneBotSessionId: string | null;
     openNewMemoryOnMount: boolean;
+    mobileStandaloneSubpage?: boolean;
   };
   mobileReturnToSettingsSheet: boolean;
   usageScope: "all" | "session";
@@ -527,6 +529,7 @@ const UI_PREFS_STORAGE_KEY = "twinklebot.uiPrefs.v1";
 
 export interface UiPrefsSnapshot {
   spellcheckEnabled?: boolean;
+  nativeActivityNotificationsEnabled?: boolean;
   sidebarCompact?: boolean;
   inspectorOpen?: boolean;
   leftSidebarW?: number;
@@ -676,6 +679,7 @@ export function createInitialState(): AppState {
     activeMap: {},
     primarySessionId: null,
     activeSessionId: null,
+    sessionLoading: false,
     sessionStatus: "idle",
     liveThinkingSummary: "",
     queuedCount: 0,
@@ -772,6 +776,7 @@ export function createInitialState(): AppState {
       tab: "general",
       standaloneBotSessionId: null,
       openNewMemoryOnMount: false,
+      mobileStandaloneSubpage: false,
     },
     mobileReturnToSettingsSheet: false,
     usageScope: "all",

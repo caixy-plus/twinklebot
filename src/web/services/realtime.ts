@@ -2,6 +2,7 @@ import { isMobileAppTarget } from "../mobile-bridge.js";
 import { getState, runtimeRefs, setState } from "../state/store.js";
 import { apiFetch, apiJson, apiUrl, markLanReachable } from "./api-client.js";
 import { tr } from "./i18n.js";
+import { notifyNativeActivity } from "./native-notifications.js";
 import {
   computeReconnectDelayMs,
   getActiveAccountMeta,
@@ -103,8 +104,8 @@ export function handleRealtimePayload(payload: any) {
   }
 
   if (payload.type === "skills_updated" || payload.type === "settings_updated") {
-    refreshSettingsFromServer();
-    refreshUsageAndHealth();
+    refreshSettingsFromServer({ force: true });
+    refreshUsageAndHealth({ force: true });
     return;
   }
 
@@ -138,7 +139,7 @@ export function handleRealtimePayload(payload: any) {
         setState({ providerBilling: payload.summary });
       });
     } else {
-      refreshUsageAndHealth();
+      refreshUsageAndHealth({ force: true });
     }
     return;
   }
@@ -219,7 +220,7 @@ export function handleRealtimePayload(payload: any) {
   }
 
   if (payload.type === "vault_updated") {
-    refreshVault();
+    refreshVault({ force: true });
     return;
   }
 
@@ -259,7 +260,7 @@ export function handleRealtimePayload(payload: any) {
     }
   }
   if (payload.type === "screen_queue") {
-    void refreshComputerDisplays();
+    void refreshComputerDisplays({ force: true });
   }
 
   const nextActiveMap = { ...getState().activeMap };
@@ -282,6 +283,8 @@ export function handleRealtimePayload(payload: any) {
     delete nextActiveMap[sid];
     setState({ activeMap: nextActiveMap });
   }
+
+  void notifyNativeActivity(sid, payload);
 
   if (sid === getState().activeSessionId) {
     renderEventForActiveSession(payload);
@@ -559,7 +562,7 @@ export async function syncSessionsAndActiveOnReconnect(epoch = getState().accoun
   let run: Promise<void> | null = null;
   run = (async () => {
     try {
-      void refreshSettingsFromServer({ retries: 1 });
+      void refreshSettingsFromServer({ retries: 1, force: true });
       const data = await apiJson("/api/sessions");
       if (epoch !== getState().accountEpoch) return;
       if (Array.isArray(data.sessions)) {

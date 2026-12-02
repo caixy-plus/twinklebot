@@ -66,14 +66,18 @@ test("Android manifest and network security config allow LAN cleartext & multica
     "utf8"
   );
   assert.ok(mainActivityJava.includes("registerPlugin(QrScannerPlugin.class)"));
+  assert.ok(mainActivityJava.includes("preferredDisplayModeId"));
+  assert.ok(mainActivityJava.includes("preferredRefreshRate"));
+  assert.ok(mainActivityJava.includes("setRequestedFrameRate"));
 });
 
-test("iOS Info.plist configures Local Network, Bonjour, ATS, and native plugins", () => {
+test("iOS Info.plist configures Local Network, Bonjour, ATS, ProMotion, and native plugins", () => {
   const plist = fs.readFileSync(path.join(ROOT, "ios/App/App/Info.plist"), "utf8");
   assert.ok(plist.includes("NSLocalNetworkUsageDescription"));
   assert.ok(plist.includes("NSCameraUsageDescription"));
   assert.ok(plist.includes("_twinklebot._tcp"));
   assert.ok(plist.includes("NSAllowsLocalNetworking"));
+  assert.ok(plist.includes("CADisableMinimumFrameDurationOnPhone"));
 
   const swiftPath = fs.existsSync(path.join(ROOT, "ios/App/App/LanDiscoveryPlugin.swift"))
     ? path.join(ROOT, "ios/App/App/LanDiscoveryPlugin.swift")

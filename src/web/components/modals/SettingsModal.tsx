@@ -1,12 +1,24 @@
 import {
   Fragment,
+  memo,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
+  type HTMLAttributes,
+  type RefObject,
   type TouchEvent as ReactTouchEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
+import { useAnimatedSheet } from "../../hooks/useAnimatedSheet.js";
+import {
+  animateSpringTransform,
+  applyRubberBand,
+  TAB_SPRING,
+  TouchVelocityTracker,
+} from "../../motion-spring.js";
 import {
   getLocalizedContextCompressionPresets,
   matchContextCompressionPreset,
@@ -82,7 +94,11 @@ import {
   isImeConfirmEnter,
   parseModelsCsv,
 } from "../../state/helpers.js";
-import { getState, setState, useStore } from "../../state/store.js";
+import {
+  isNativeActivityNotificationAvailable,
+  setNativeActivityNotificationsEnabled,
+} from "../../services/native-notifications.js";
+import { getState, readUiPrefs, setState, useStore, type AppState } from "../../state/store.js";
 import { isRemoteAccountOffline } from "../../services/network-monitor.js";
 import {
   resolveLocalizedGlobalMemory,
@@ -353,10 +369,75 @@ function ProviderCalibrationForm({ provider: p }: { provider: any }) {
   );
 }
 
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 export function SettingsModal() {
   const settingsModal = useStore((s) => s.settingsModal);
+  const mobileSettingsOpen = useStore((s) => s.mobileSheets.settingsOpen);
+  const [mobilePrewarmed, setMobilePrewarmed] = useState(false);
+
+  useEffect(() => {
+    if (!isMobileViewport()) {
+      setMobilePrewarmed(false);
+      return;
+    }
+    if (mobileSettingsOpen) {
+      if (mobilePrewarmed) return;
+      const timer = setTimeout(() => setMobilePrewarmed(true), 420);
+      return () => clearTimeout(timer);
+    }
+    if (!settingsModal.open && mobilePrewarmed) {
+      setMobilePrewarmed(false);
+    }
+  }, [mobileSettingsOpen, settingsModal.open, mobilePrewarmed]);
+
+  const modalAnim = useAnimatedSheet(settingsModal.open, closeSettingsModal, {
+    axis: "x",
+    transitionMode: "page-jump",
+  });
+  const isSsr = typeof window === "undefined";
+  const shouldRenderBody =
+    !modalAnim.hidden || settingsModal.open || mobilePrewarmed || isSsr;
+
+  return (
+    <div
+      id="settings-modal-backdrop"
+      ref={modalAnim.backdropRef}
+      className={`modal-backdrop${modalAnim.stateClass ? ` ${modalAnim.stateClass}` : ""}`}
+      hidden={modalAnim.hidden}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeSettingsModal();
+      }}
+    >
+      {shouldRenderBody && (
+        <SettingsModalBody
+          settingsModal={settingsModal}
+          isSsr={isSsr}
+          panelRef={modalAnim.panelRef}
+          panelHandleProps={modalAnim.handleProps}
+        />
+      )}
+    </div>
+  );
+}
+
+const SettingsModalBody = memo(function SettingsModalBody({
+  settingsModal,
+  isSsr,
+  panelRef,
+  panelHandleProps,
+}: {
+  settingsModal: AppState["settingsModal"];
+  isSsr: boolean;
+  panelRef: RefObject<HTMLDivElement | null>;
+  panelHandleProps: HTMLAttributes<HTMLDivElement>;
+}) {
   const settings = useStore((s) => s.settings);
   const spellcheckEnabled = useStore((s) => s.spellcheckEnabled);
+  const [nativeNotificationsEnabled, setNativeNotificationsEnabled] = useState(
+    () => readUiPrefs().nativeActivityNotificationsEnabled === true,
+  );
+  const [nativeNotificationsSaving, setNativeNotificationsSaving] = useState(false);
   const diagnostics = useStore((s) => s.diagnostics);
   const mcpStatusByServer = useStore((s) => s.mcpStatusByServer);
   const computerStatus = useStore((s) => s.computerStatus);
@@ -403,9 +484,18 @@ export function SettingsModal() {
 
   const activeTab = settingsModal.tab || "general";
   const isStandalone = Boolean(settingsModal.standaloneBotSessionId);
+  const isMobileSubpage =
+    !isSsr &&
+    isMobileViewport() &&
+    Boolean(settingsModal.mobileStandaloneSubpage) &&
+    !isStandalone;
 
   const settingsNavRef = useRef<HTMLElement | null>(null);
   const settingsContentRef = useRef<HTMLDivElement | null>(null);
+  const bindSettingsContentRef = useCallback((node: HTMLDivElement | null) => {
+    settingsContentRef.current = node;
+    bindScrollEndTracking(node);
+  }, []);
   const wasModalOpenRef = useRef(false);
   const pendingEdgeLandingRef = useRef<"top" | "bottom">("top");
   const pendingEdgeAnimDirRef = useRef<1 | -1 | 0>(0);
@@ -454,8 +544,13 @@ export function SettingsModal() {
     startX: number;
     startY: number;
     lastDx: number;
-    startTime: number;
+    lastDamped: number;
     locked: "h" | "v" | null;
+  } | null>(null);
+  const swipeVelocityRef = useRef(new TouchVelocityTracker());
+  const pendingTabSwipeRef = useRef<{
+    dir: number;
+    velocityPxPerSec: number;
   } | null>(null);
 
   const EDGE_SWITCH_THRESHOLD = 280;
@@ -801,7 +896,7 @@ export function SettingsModal() {
     }, EDGE_CONTINUOUS_GAP_MS);
   };
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const isOpen = settingsModal.open;
     const justOpened = isOpen && !wasModalOpenRef.current;
     wasModalOpenRef.current = isOpen;
@@ -811,6 +906,43 @@ export function SettingsModal() {
     prevTabIndexRef.current = curIdx;
 
     if (!isOpen || isStandalone || !isMobileViewport()) return;
+
+    const contentEl = settingsContentRef.current;
+    if (!justOpened && curIdx !== prevIdx && contentEl) {
+      const swipeSeed = pendingTabSwipeRef.current;
+      pendingTabSwipeRef.current = null;
+      for (const pane of contentEl.querySelectorAll<HTMLElement>(".settings-pane")) {
+        pane.style.transition = "";
+        pane.style.transform = "";
+        pane.style.willChange = "";
+      }
+      contentEl.scrollTop = 0;
+      const activePane = contentEl.querySelector<HTMLElement>(
+        `.settings-pane[data-settings-pane="${activeTab}"]`
+      );
+      if (activePane) {
+        const dir = curIdx > prevIdx ? 1 : -1;
+        const fromPx = dir * 34;
+        const velocityPxPerSec = swipeSeed ? swipeSeed.velocityPxPerSec * 0.35 : 0;
+        activePane.style.willChange = "transform";
+        animateSpringTransform(activePane, {
+          axis: "x",
+          fromPx,
+          toPx: 0,
+          velocityPxPerSec,
+          config: TAB_SPRING,
+          onFinish: () => {
+            activePane.style.transition = "";
+            activePane.style.transform = "";
+            activePane.style.willChange = "";
+          },
+        });
+      }
+    } else if (justOpened) {
+      pendingTabSwipeRef.current = null;
+    }
+
+    if ((justOpened && curIdx === 0) || isMobileSubpage) return;
 
     const rafId = requestAnimationFrame(() => {
       const nav = settingsNavRef.current;
@@ -823,33 +955,25 @@ export function SettingsModal() {
           behavior: justOpened ? "auto" : "smooth",
         });
       }
-
-      if (!justOpened && curIdx !== prevIdx) {
-        settingsContentRef.current?.scrollTo({ top: 0 });
-        const activePane = settingsContentRef.current?.querySelector<HTMLElement>(
-          `.settings-pane[data-settings-pane="${activeTab}"]`
-        );
-        const reducedMotion =
-          typeof window !== "undefined" &&
-          window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-        if (activePane && typeof activePane.animate === "function" && !reducedMotion) {
-          const offset = curIdx > prevIdx ? 28 : -28;
-          activePane.animate(
-            [
-              { opacity: 0.72, transform: `translateX(${offset}px)` },
-              { opacity: 1, transform: "translateX(0)" },
-            ],
-            { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-          );
-        }
-      }
     });
 
     return () => cancelAnimationFrame(rafId);
   }, [settingsModal.open, activeTab, isStandalone]);
 
   const handleContentTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
-    if (!isMobileViewport() || isStandalone || !settingsModal.open || e.touches.length !== 1) {
+    if (
+      !isMobileViewport() ||
+      isStandalone ||
+      isMobileSubpage ||
+      !settingsModal.open ||
+      e.touches.length !== 1
+    ) {
+      swipeStateRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    // Reserve left-edge 36px zone exclusively for edge swipe-back dismissal
+    if (t.clientX <= 36) {
       swipeStateRef.current = null;
       return;
     }
@@ -857,12 +981,12 @@ export function SettingsModal() {
       swipeStateRef.current = null;
       return;
     }
-    const t = e.touches[0];
+    swipeVelocityRef.current.reset(t.clientX);
     swipeStateRef.current = {
       startX: t.clientX,
       startY: t.clientY,
       lastDx: 0,
-      startTime: Date.now(),
+      lastDamped: 0,
       locked: null,
     };
   };
@@ -886,39 +1010,62 @@ export function SettingsModal() {
     }
     if (st.locked !== "h") return;
     st.lastDx = dx;
+    swipeVelocityRef.current.addSample(t.clientX);
     const curIdx = visibleSettingsTabs.findIndex(([k]) => k === activeTab);
     const atEdge = (dx > 0 && curIdx <= 0) || (dx < 0 && curIdx >= visibleSettingsTabs.length - 1);
-    const damped = dx * (atEdge ? 0.2 : 0.42);
+    const damped = atEdge ? applyRubberBand(dx, 76, 0.55) : dx * 0.58;
+    st.lastDamped = damped;
     const activePane = settingsContentRef.current?.querySelector<HTMLElement>(
       `.settings-pane[data-settings-pane="${activeTab}"]`
     );
     if (activePane) {
-      activePane.style.transform = `translateX(${damped}px)`;
+      activePane.getAnimations?.().forEach((anim) => anim.cancel());
+      activePane.style.willChange = "transform";
       activePane.style.transition = "none";
+      activePane.style.transform = `translate3d(${damped.toFixed(2)}px, 0, 0)`;
     }
   };
 
   const handleContentTouchEnd = () => {
     const st = swipeStateRef.current;
     swipeStateRef.current = null;
+    if (!st || st.locked !== "h") return;
+    const v0 = swipeVelocityRef.current.getVelocity();
+    const triggered =
+      Math.abs(st.lastDx) > 48 || (Math.abs(v0) > 420 && Math.abs(st.lastDx) > 18);
+    const curIdx = visibleSettingsTabs.findIndex(([k]) => k === activeTab);
+    const step = st.lastDx < 0 ? 1 : -1;
+    const nextEntry = triggered && curIdx >= 0 ? visibleSettingsTabs[curIdx + step] : undefined;
+    if (nextEntry) {
+      pendingTabSwipeRef.current = { dir: step, velocityPxPerSec: v0 };
+      openSettingsModal(nextEntry[0]);
+      return;
+    }
     const activePane = settingsContentRef.current?.querySelector<HTMLElement>(
       `.settings-pane[data-settings-pane="${activeTab}"]`
     );
     if (activePane) {
+      const atEdge =
+        (st.lastDx > 0 && curIdx <= 0) ||
+        (st.lastDx < 0 && curIdx >= visibleSettingsTabs.length - 1);
+      const clearInline = () => {
+        activePane.style.transition = "";
+        activePane.style.transform = "";
+        activePane.style.willChange = "";
+      };
+      activePane.style.transition = "none";
       activePane.style.transform = "";
-      activePane.style.transition = "";
-    }
-    if (!st || st.locked !== "h") return;
-    const elapsed = Math.max(1, Date.now() - st.startTime);
-    const velocity = Math.abs(st.lastDx) / elapsed;
-    const triggered = Math.abs(st.lastDx) > 48 || (Math.abs(st.lastDx) > 24 && velocity > 0.35);
-    if (!triggered) return;
-    const curIdx = visibleSettingsTabs.findIndex(([k]) => k === activeTab);
-    if (curIdx < 0) return;
-    const step = st.lastDx < 0 ? 1 : -1;
-    const nextEntry = visibleSettingsTabs[curIdx + step];
-    if (nextEntry) {
-      openSettingsModal(nextEntry[0]);
+      const handle = animateSpringTransform(activePane, {
+        axis: "x",
+        fromPx: st.lastDamped,
+        toPx: 0,
+        velocityPxPerSec: v0 * (atEdge ? 0.25 : 0.58),
+        config: TAB_SPRING,
+        onFinish: clearInline,
+      });
+      if (!handle.animation) {
+        clearInline();
+      }
     }
   };
 
@@ -1615,7 +1762,7 @@ export function SettingsModal() {
       if (mySaveSeq === screenSaveSeqRef.current) {
         screenMaxDirtyRef.current = false;
       }
-      void refreshComputerDisplays();
+      void refreshComputerDisplays({ force: true });
     } catch (err: any) {
       if (mySaveSeq === screenSaveSeqRef.current) {
         screenMaxDirtyRef.current = false;
@@ -1673,6 +1820,20 @@ export function SettingsModal() {
     }
     prevOpenForFlushRef.current = settingsModal.open;
   }, [settingsModal.open]);
+
+  const prevTabForFlushRef = useRef(activeTab);
+  useEffect(() => {
+    if (prevTabForFlushRef.current !== activeTab) {
+      flushDirtyDraftsRef.current();
+      prevTabForFlushRef.current = activeTab;
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    return () => {
+      flushDirtyDraftsRef.current();
+    };
+  }, []);
 
   useEffect(() => {
     const handleBeforeUnload = () => {
@@ -2021,8 +2182,8 @@ export function SettingsModal() {
             if (Array.isArray(st?.flow?.models) && st.flow.models.length > 0) {
               setProvModels(st.flow.models.join(", "));
             }
-            await refreshSettingsFromServer();
-            refreshSystemDiagnostics(false);
+            await refreshSettingsFromServer({ force: true });
+            refreshSystemDiagnostics(false, { force: true });
             showToast(t("settings.provOAuthConnectedToast"));
             if (wasCreatingNew) {
               setProvFormOpen(false);
@@ -2085,8 +2246,8 @@ export function SettingsModal() {
           stopOAuthPolling();
           setProvFormOpen(false);
           setProvId("");
-          await refreshSettingsFromServer();
-          refreshSystemDiagnostics(false);
+          await refreshSettingsFromServer({ force: true });
+          refreshSystemDiagnostics(false, { force: true });
           showToast(
             res.autoAssignedTiers
               ? t("settings.provSavedAutoTiersToast", { name: resolvedName })
@@ -2290,7 +2451,7 @@ export function SettingsModal() {
                             if (Array.isArray(res.models) && res.models.length > 0) {
                               setProvModels(res.models.join(", "));
                             }
-                            await refreshSettingsFromServer();
+                            await refreshSettingsFromServer({ force: true });
                             const count = Array.isArray(res.models) ? res.models.length : 0;
                             showToast(
                               res.source === "fallback"
@@ -2323,8 +2484,8 @@ export function SettingsModal() {
                               method: "POST",
                               body: JSON.stringify({ providerId: oauthTargetProviderId }),
                             });
-                            await refreshSettingsFromServer();
-                            refreshSystemDiagnostics(false);
+                            await refreshSettingsFromServer({ force: true });
+                            refreshSystemDiagnostics(false, { force: true });
                             showToast(t("settings.provOAuthDisconnectedToast"));
                           } catch (err: any) {
                             showToast(
@@ -2459,7 +2620,7 @@ export function SettingsModal() {
                         setProvImageModels(res.imageModels.join(", "));
                       }
                       if (editingProvObj) {
-                        await refreshSettingsFromServer();
+                        await refreshSettingsFromServer({ force: true });
                       }
                       const msg = t("settings.provModelsRefreshedToast", { count: res.models.length });
                       setProvFeedback({ text: `✓ ${msg}`, kind: "ok" });
@@ -2769,7 +2930,7 @@ export function SettingsModal() {
             setVaultPasswordVisible(false);
             setEditingVaultId(null);
             setVaultFormOpen(false);
-            refreshVault();
+            refreshVault({ force: true });
             showToast(editingVaultId ? t("settings.vaultUpdatedToast") : t("settings.vaultSavedToast"));
           }}
         >
@@ -2866,19 +3027,13 @@ export function SettingsModal() {
   );
 
   return (
-    <div
-      id="settings-modal-backdrop"
-      className="modal-backdrop"
-      hidden={!settingsModal.open}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) closeSettingsModal();
-      }}
-    >
       <div
-        className={`settings-modal${isStandalone ? " is-standalone-pane" : ""}`}
+        ref={panelRef}
+        className={`settings-modal${isStandalone ? " is-standalone-pane" : ""}${isMobileSubpage ? " is-mobile-subpage" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-label={t("settings.modalAria")}
+        {...panelHandleProps}
       >
         <button
           id="close-settings-modal-btn"
@@ -2930,6 +3085,11 @@ export function SettingsModal() {
           >
             <UiIcon name="chevron-left" />
           </button>
+          {isMobileSubpage && (
+            <h2 className="settings-mobile-subpage-title mobile-only">
+              {settingsTabLabels[activeTab] || activeTab}
+            </h2>
+          )}
           <div className="settings-nav-wrap">
             <nav ref={settingsNavRef} className="settings-nav" role="tablist" aria-label={t("settings.navAria")}>
               {visibleSettingsTabs.map(([tabKey, iconName]) => (
@@ -2968,10 +3128,7 @@ export function SettingsModal() {
 
         <div
           className={`settings-content${activeTab === "usage" ? " is-usage-pane-active" : ""}`}
-          ref={(node) => {
-            settingsContentRef.current = node;
-            bindScrollEndTracking(node);
-          }}
+          ref={bindSettingsContentRef}
           onScrollCapture={handleContentScrollCapture}
           onWheel={handleContentWheel}
           onTouchStart={handleContentTouchStart}
@@ -2991,6 +3148,8 @@ export function SettingsModal() {
             data-settings-pane="general"
             hidden={activeTab !== "general"}
           >
+            {(isSsr || activeTab === "general") && (
+            <>
             <h2 className="settings-pane-title">{t("settings.tabGeneral")}</h2>
 
             <fieldset
@@ -3201,6 +3360,40 @@ export function SettingsModal() {
                 </>
               )}
             </div>
+
+            {isNativeActivityNotificationAvailable() && (
+              <>
+                <div className="settings-group-label">{t("notifications.settingsGroup")}</div>
+                <div className="settings-card">
+                  <div className="settings-item-row">
+                    <div>
+                      <div className="settings-row-title">{t("notifications.settingsTitle")}</div>
+                      <div className="settings-row-sub">{t("notifications.settingsDescription")}</div>
+                    </div>
+                    <label className="ios-switch" aria-label={t("notifications.settingsTitle")}>
+                      <input
+                        id="native-activity-notifications-toggle"
+                        type="checkbox"
+                        checked={nativeNotificationsEnabled}
+                        disabled={nativeNotificationsSaving}
+                        onChange={async (event) => {
+                          const enabled = event.target.checked;
+                          setNativeNotificationsSaving(true);
+                          try {
+                            const actual = await setNativeActivityNotificationsEnabled(enabled);
+                            setNativeNotificationsEnabled(actual);
+                            if (enabled && !actual) showToast(t("notifications.permissionDenied"));
+                          } finally {
+                            setNativeNotificationsSaving(false);
+                          }
+                        }}
+                      />
+                      <span className="ios-switch-track" />
+                    </label>
+                  </div>
+                </div>
+              </>
+            )}
 
             <fieldset
               className="remote-offline-fieldset"
@@ -3681,6 +3874,8 @@ export function SettingsModal() {
               )}
             </div>
             </fieldset>
+            </>
+            )}
           </div>
 
           {/* ==================== PANE 2: 外网中继 ==================== */}
@@ -3689,6 +3884,7 @@ export function SettingsModal() {
             data-settings-pane="relay"
             hidden={activeTab !== "relay"}
           >
+            {(isSsr || activeTab === "relay") && (
             <fieldset
               className="remote-offline-fieldset"
               data-remote-offline-guard="relay"
@@ -4246,6 +4442,7 @@ export function SettingsModal() {
                 );
               })()}
             </fieldset>
+            )}
           </div>
 
           {/* ==================== PANE 3: 模型接入与路由 ==================== */}
@@ -4254,6 +4451,7 @@ export function SettingsModal() {
             data-settings-pane="models"
             hidden={activeTab !== "models"}
           >
+            {(isSsr || activeTab === "models") && (
             <fieldset
               className="remote-offline-fieldset"
               data-remote-offline-guard="models"
@@ -4374,9 +4572,9 @@ export function SettingsModal() {
                         setProvFormOpen(false);
                         setProvId("");
                       }
-                      await refreshSettingsFromServer();
-                      refreshUsageAndHealth();
-                      refreshSystemDiagnostics(false);
+                      await refreshSettingsFromServer({ force: true });
+                      refreshUsageAndHealth({ force: true });
+                      refreshSystemDiagnostics(false, { force: true });
                       showToast(
                         res.autoAssignedTiers
                           ? t("settings.provRemovedAutoTiersToast", { name: p.name })
@@ -4451,9 +4649,9 @@ export function SettingsModal() {
                                       body: JSON.stringify({ enabled: checked }),
                                     }
                                   );
-                                  await refreshSettingsFromServer();
-                                  refreshUsageAndHealth();
-                                  refreshSystemDiagnostics(false);
+                                  await refreshSettingsFromServer({ force: true });
+                                  refreshUsageAndHealth({ force: true });
+                                  refreshSystemDiagnostics(false, { force: true });
                                   showToast(
                                     res.autoAssignedTiers
                                       ? t(checked ? "settings.provEnabledAutoTiersToast" : "settings.provDisabledAutoTiersToast", {
@@ -4570,6 +4768,7 @@ export function SettingsModal() {
               )}
             </div>
             </fieldset>
+            )}
           </div>
 
           {/* ==================== PANE 3: 电脑 ==================== */}
@@ -4578,6 +4777,7 @@ export function SettingsModal() {
             data-settings-pane="computer"
             hidden={activeTab !== "computer"}
           >
+            {(isSsr || activeTab === "computer") && (
             <fieldset
               className="remote-offline-fieldset"
               data-remote-offline-guard="computer"
@@ -4854,7 +5054,7 @@ export function SettingsModal() {
                     setDetectingComputer(true);
                     try {
                       const c = await refreshComputerStatus({ force: true, suppressLanOfflineModal: true });
-                      void refreshSystemDiagnostics(false);
+                      void refreshSystemDiagnostics(false, { force: true });
                       if (c?.online) {
                         showToast(t("settings.computerOnlineToast", { ms: c.latencyMs ?? 0 }));
                       } else if (c) {
@@ -5126,6 +5326,7 @@ export function SettingsModal() {
               )}
             </div>
             </fieldset>
+            )}
           </div>
 
           {/* ==================== PANE 4: 权限 ==================== */}
@@ -5134,6 +5335,7 @@ export function SettingsModal() {
             data-settings-pane="permissions"
             hidden={activeTab !== "permissions"}
           >
+            {(isSsr || activeTab === "permissions") && (
             <fieldset
               className="remote-offline-fieldset"
               data-remote-offline-guard="permissions"
@@ -5526,6 +5728,7 @@ export function SettingsModal() {
               </div>
             </div>
             </fieldset>
+            )}
           </div>
 
           {/* ==================== PANE 5: 保险库 ==================== */}
@@ -5534,6 +5737,7 @@ export function SettingsModal() {
             data-settings-pane="vault"
             hidden={activeTab !== "vault"}
           >
+            {(isSsr || activeTab === "vault") && (
             <fieldset
               className="remote-offline-fieldset"
               data-remote-offline-guard="vault"
@@ -5602,7 +5806,7 @@ export function SettingsModal() {
                       setEditingVaultId(null);
                       setVaultFormOpen(false);
                     }
-                    refreshVault();
+                    refreshVault({ force: true });
                     showToast(t("settings.vaultRemovedToast", { title: locItem.title || t("settings.vaultItemFallback") }));
                   };
 
@@ -5712,6 +5916,7 @@ export function SettingsModal() {
               {t("settings.vaultFootnote")}
             </p>
             </fieldset>
+            )}
           </div>
 
           {/* ==================== PANE 6: 用量与账单 ==================== */}
@@ -5720,6 +5925,7 @@ export function SettingsModal() {
             data-settings-pane="usage"
             hidden={activeTab !== "usage"}
           >
+            {(isSsr || activeTab === "usage") && (
             <fieldset
               className="remote-offline-fieldset"
               data-remote-offline-guard="usage"
@@ -6297,6 +6503,7 @@ export function SettingsModal() {
               {usageTraceActive && <TraceEventsList id="usage-inline-trace-list" />}
             </div>
             </fieldset>
+            )}
           </div>
 
           {/* ==================== PANE 7: 关于与系统诊断 ==================== */}
@@ -6305,6 +6512,8 @@ export function SettingsModal() {
             data-settings-pane="updates"
             hidden={activeTab !== "updates"}
           >
+            {(isSsr || activeTab === "updates") && (
+            <>
             <div className="vault-header-row">
               <h2 className="settings-pane-title">{t("settings.tabUpdates")}</h2>
               <button
@@ -6762,9 +6971,10 @@ export function SettingsModal() {
                 </div>
               </div>
             </div>
+            </>
+            )}
           </div>
         </div>
       </div>
-    </div>
   );
-}
+});

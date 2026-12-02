@@ -294,7 +294,9 @@ export function LeftSidebar({
           aria-label={`${pinnedLabel}, ${t("sidebar.primaryBot")}`}
           onClick={() => {
             if (primarySession) {
-              selectSession(primarySession.id);
+              if (primarySession.id !== activeSessionId) {
+                selectSession(primarySession.id);
+              }
               if (isMobileViewport()) {
                 setState({ mobileView: "chat" });
                 scrollChatStreamToBottom({ guardMs: 420, settle: true });

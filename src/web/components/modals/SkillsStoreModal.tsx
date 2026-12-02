@@ -1,4 +1,22 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type HTMLAttributes,
+  type RefObject,
+} from "react";
+import { useAnimatedSheet } from "../../hooks/useAnimatedSheet.js";
+import {
+  PAGE_JUMP_BACK_OFFSET_PX,
+  PAGE_JUMP_EASING,
+  PAGE_JUMP_ENTER_MS,
+  PAGE_JUMP_ENTER_OFFSET_PX,
+  prefersReducedMotion,
+  SUBVIEW_FILTER_MS,
+} from "../../motion-spring.js";
 import {
   getLocalizedSkillMeta,
   inferMailServerPreset,
@@ -127,12 +145,138 @@ function SkillRemoveConfirmBox({
   );
 }
 
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function getSkillsWorkspaceUnderlayEl(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  if (getState().mobileView === "chat") {
+    return document.querySelector<HTMLElement>(".chat-stage");
+  }
+  return document.querySelector<HTMLElement>(".sidebar-left");
+}
+
 export function SkillsStoreModal() {
-  const { locale, t } = useI18n();
   const appsModalOpen = useStore((s) => s.appsModalOpen);
+  const modalAnim = useAnimatedSheet(appsModalOpen, closeAppsModal, {
+    axis: "x",
+    transitionMode: "slide",
+    getUnderlayElement: getSkillsWorkspaceUnderlayEl,
+    occludeWorkspace: true,
+  });
+
+  const isSsr = typeof window === "undefined";
+  const shouldRenderBody = !modalAnim.hidden || appsModalOpen || isSsr;
+
+  return (
+    <div
+      id="apps-modal-backdrop"
+      ref={modalAnim.backdropRef}
+      className={`modal-backdrop${modalAnim.stateClass ? ` ${modalAnim.stateClass}` : ""}`}
+      hidden={modalAnim.hidden}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeAppsModal();
+      }}
+    >
+      {shouldRenderBody && (
+        <SkillsStoreModalBody
+          appsModalOpen={appsModalOpen}
+          panelRef={modalAnim.panelRef}
+          panelHandleProps={modalAnim.handleProps}
+        />
+      )}
+    </div>
+  );
+}
+
+const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
+  appsModalOpen,
+  panelRef,
+  panelHandleProps,
+}: {
+  appsModalOpen: boolean;
+  panelRef: RefObject<HTMLDivElement | null>;
+  panelHandleProps: HTMLAttributes<HTMLDivElement>;
+}) {
+  const { locale, t } = useI18n();
   const skillsView = useStore((s) => s.skillsView);
   const skillFilter = useStore((s) => s.skillFilter);
   const skillSearch = useStore((s) => s.skillSearch);
+  const storeViewRef = useRef<HTMLDivElement | null>(null);
+  const manageViewRef = useRef<HTMLDivElement | null>(null);
+  const detailViewRef = useRef<HTMLDivElement | null>(null);
+  const storeSectionsRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenForAnimRef = useRef(appsModalOpen);
+  const prevSkillsViewRef = useRef(skillsView);
+  const prevSkillFilterRef = useRef(skillFilter);
+
+  useIsomorphicLayoutEffect(() => {
+    const justOpened = appsModalOpen && !wasOpenForAnimRef.current;
+    wasOpenForAnimRef.current = appsModalOpen;
+    const prevView = prevSkillsViewRef.current;
+    prevSkillsViewRef.current = skillsView;
+    if (!appsModalOpen || justOpened || prevView === skillsView || prefersReducedMotion()) {
+      return;
+    }
+    const viewEl =
+      skillsView === "manage"
+        ? manageViewRef.current
+        : skillsView === "detail"
+          ? detailViewRef.current
+          : storeViewRef.current;
+    if (!viewEl || typeof viewEl.animate !== "function") return;
+    const depth: Record<string, number> = { store: 0, manage: 1, detail: 2 };
+    const enteringDeeper = (depth[skillsView] ?? 0) > (depth[prevView] ?? 0);
+    const offsetPx = enteringDeeper ? PAGE_JUMP_ENTER_OFFSET_PX : PAGE_JUMP_BACK_OFFSET_PX;
+    viewEl.getAnimations?.().forEach((anim) => anim.cancel());
+    viewEl.style.willChange = "transform, opacity";
+    const anim = viewEl.animate(
+      [
+        { transform: `translate3d(${offsetPx}px, 0, 0)`, opacity: 0 },
+        { transform: "translate3d(0, 0, 0)", opacity: 1 },
+      ],
+      { duration: PAGE_JUMP_ENTER_MS, easing: PAGE_JUMP_EASING, fill: "none" }
+    );
+    const clear = () => {
+      viewEl.style.willChange = "";
+    };
+    anim.onfinish = clear;
+    anim.oncancel = clear;
+  }, [appsModalOpen, skillsView]);
+
+  useIsomorphicLayoutEffect(() => {
+    const prevFilter = prevSkillFilterRef.current;
+    prevSkillFilterRef.current = skillFilter;
+    if (
+      !appsModalOpen ||
+      skillsView !== "store" ||
+      prevFilter === skillFilter ||
+      prefersReducedMotion()
+    ) {
+      return;
+    }
+    const sectionsEl = storeSectionsRef.current;
+    if (!sectionsEl || typeof sectionsEl.animate !== "function") return;
+    sectionsEl.scrollTop = 0;
+    const order = ["all", "office", "platform"];
+    const nextIdx = order.indexOf(skillFilter);
+    const prevIdx = order.indexOf(prevFilter);
+    const offsetPx = nextIdx > prevIdx ? 22 : -22;
+    sectionsEl.getAnimations?.().forEach((anim) => anim.cancel());
+    sectionsEl.style.willChange = "transform, opacity";
+    const anim = sectionsEl.animate(
+      [
+        { transform: `translate3d(${offsetPx}px, 0, 0)`, opacity: 0.35 },
+        { transform: "translate3d(0, 0, 0)", opacity: 1 },
+      ],
+      { duration: SUBVIEW_FILTER_MS, easing: PAGE_JUMP_EASING, fill: "none" }
+    );
+    const clear = () => {
+      sectionsEl.style.willChange = "";
+    };
+    anim.onfinish = clear;
+    anim.oncancel = clear;
+  }, [appsModalOpen, skillsView, skillFilter]);
   const detailSkillId = useStore((s) => s.detailSkillId);
   const detailFrom = useStore((s) => s.detailFrom);
   const activeMailProvider = useStore((s) => s.activeMailProvider);
@@ -629,7 +773,7 @@ export function SkillsStoreModal() {
           kind: "success",
         },
       });
-      await refreshSettingsFromServer();
+      await refreshSettingsFromServer({ force: true });
       showToast(
         wasEditing
           ? t("skills.mailUpdatedToast", { label: savedAcct.label || savedAcct.email })
@@ -720,7 +864,7 @@ export function SkillsStoreModal() {
           kind: "info",
         },
       });
-      await refreshSettingsFromServer();
+      await refreshSettingsFromServer({ force: true });
       showToast(t("skills.mailRemovedToast"));
     } catch (err: any) {
       setProviderMailFeedback(
@@ -924,7 +1068,7 @@ export function SkillsStoreModal() {
       });
       setPendingProposals((prev) => prev.filter((p) => p.id !== proposal.id));
       if (action === "accept") {
-        await refreshSettingsFromServer();
+        await refreshSettingsFromServer({ force: true });
         showToast(t("skills.expProposalsAcceptedToast", { title: proposal.title || "" }));
       } else {
         showToast(t("skills.expProposalsDismissedToast", { title: proposal.title || "" }));
@@ -1055,7 +1199,7 @@ export function SkillsStoreModal() {
         customSkillPreviewMode: false,
         customSkillFeedback: "",
       });
-      await refreshSettingsFromServer();
+      await refreshSettingsFromServer({ force: true });
       showToast(
         wasEdit
           ? t("skills.customUpdatedToast", { name })
@@ -2034,15 +2178,14 @@ export function SkillsStoreModal() {
   );
 
   return (
-    <div
-      id="apps-modal-backdrop"
-      className="modal-backdrop"
-      hidden={!appsModalOpen}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) closeAppsModal();
-      }}
-    >
-      <div className="apps-modal skills-modal" role="dialog" aria-modal="true" aria-label={t("skills.title")}>
+      <div
+        ref={panelRef}
+        className="apps-modal skills-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("skills.title")}
+        {...panelHandleProps}
+      >
         <button
           id="close-apps-modal-btn"
           type="button"
@@ -2073,6 +2216,7 @@ export function SkillsStoreModal() {
         {/* ==================== SUB-VIEW 1: 技能商店 ==================== */}
         <div
           id="skills-store-view"
+          ref={storeViewRef}
           className="apps-modal-view skills-view"
           hidden={skillsView !== "store"}
         >
@@ -2215,7 +2359,7 @@ export function SkillsStoreModal() {
             data-remote-offline-guard="skills-store"
             disabled={remoteAccountOffline}
           >
-          <div id="skills-store-sections" className="apps-sections-scroll skills-sections">
+          <div id="skills-store-sections" ref={storeSectionsRef} className="apps-sections-scroll skills-sections">
             {filteredOffice.length === 0 && filteredPlatform.length === 0 ? (
               <div className="skills-empty">
                 {t("skills.searchEmpty", { query: searchTrim })}
@@ -2365,6 +2509,7 @@ export function SkillsStoreModal() {
         {/* ==================== SUB-VIEW 2: 管理技能 ==================== */}
         <div
           id="skills-manage-view"
+          ref={manageViewRef}
           className="apps-modal-view skills-view"
           hidden={skillsView !== "manage"}
         >
@@ -2558,7 +2703,7 @@ export function SkillsStoreModal() {
                                         body: JSON.stringify({ enabled: checked }),
                                       }
                                     );
-                                    await refreshSettingsFromServer();
+                                    await refreshSettingsFromServer({ force: true });
                                     showToast(
                                       t(checked ? "skills.customEnabledToast" : "skills.customDisabledToast", {
                                         name: s.name,
@@ -2629,7 +2774,7 @@ export function SkillsStoreModal() {
                                           }
                                         : {}),
                                     }));
-                                    await refreshSettingsFromServer();
+                                    await refreshSettingsFromServer({ force: true });
                                     showToast(t("skills.customDeletedToast", { name: s.name }));
                                   } catch (err: any) {
                                     showToast(err?.message || t("skills.deleteFailedFallback"));
@@ -2718,6 +2863,7 @@ export function SkillsStoreModal() {
         {/* ==================== SUB-VIEW 3: SKILL DETAIL ==================== */}
         <div
           id="skill-detail-view"
+          ref={detailViewRef}
           className="apps-modal-view skills-view"
           hidden={skillsView !== "detail"}
         >
@@ -2881,7 +3027,7 @@ export function SkillsStoreModal() {
                                     }
                                   );
                                   applyMailApiResponse(res);
-                                  await refreshSettingsFromServer();
+                                  await refreshSettingsFromServer({ force: true });
                                   setState({
                                     mailListFeedback: {
                                       text: t("skills.mailSetDefaultFeedback", { email: acct.email }),
@@ -4559,6 +4705,5 @@ export function SkillsStoreModal() {
           </fieldset>
         </div>
       </div>
-    </div>
   );
-}
+});

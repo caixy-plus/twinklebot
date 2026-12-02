@@ -132,14 +132,19 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
   let slowTimerId: any = null;
   let timedOut = false;
   let localAbortCtrl: AbortController | null = null;
+  let onBaseAbort: (() => void) | null = null;
   const startedAt = Date.now();
   const baseSignal = fetchOptions.signal || runtimeRefs.accountAbortController?.signal || null;
 
   if (resolvedTimeoutMs > 0) {
     localAbortCtrl = new AbortController();
     if (baseSignal) {
-      if (baseSignal.aborted) localAbortCtrl.abort();
-      else baseSignal.addEventListener("abort", () => localAbortCtrl?.abort(), { once: true });
+      if (baseSignal.aborted) {
+        localAbortCtrl.abort();
+      } else {
+        onBaseAbort = () => localAbortCtrl?.abort();
+        baseSignal.addEventListener("abort", onBaseAbort, { once: true });
+      }
     }
     timeoutId = setTimeout(() => {
       timedOut = true;
@@ -244,6 +249,9 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
     if (slowTimerId) clearTimeout(slowTimerId);
+    if (baseSignal && onBaseAbort) {
+      baseSignal.removeEventListener("abort", onBaseAbort);
+    }
   }
 }
 

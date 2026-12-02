@@ -88,6 +88,11 @@
       "type": "distribution",
       "signIgnore": "\\.pak$",
       "extendInfo": {
+        "CFBundleLocalizations": [
+          "zh_CN",
+          "zh_TW",
+          "en"
+        ],
         "NSLocalNetworkUsageDescription": "TwinkleBot connects to devices on your local network for pairing and for commands you authorize."
       },
       "target": [
@@ -164,6 +169,7 @@
     "@capacitor/cli": "^8.6.2",
     "@capacitor/core": "^8.6.2",
     "@capacitor/ios": "^8.6.2",
+    "@capacitor/local-notifications": "^8.3.1",
     "@capacitor/preferences": "^8.0.1",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",

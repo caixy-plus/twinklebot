@@ -12,6 +12,7 @@ import {
   formatLanguageOptionLabel,
   isExplicitLanguagePreference,
   normalizeLanguagePreference,
+  resetSystemLocaleCache,
   resolveEffectiveLocale,
   t,
   translateStatusLabel,
@@ -453,4 +454,55 @@ test("shared domain helpers return localized English output when locale='en'", (
   });
   assert.equal(decision.status, "ota-available");
   assert.equal(cjkRe.test(decision.reason || ""), false);
+});
+
+test("detectSystemLocale avoids repeated Intl.DateTimeFormat construction in browser environments", () => {
+  const prevWindow = (globalThis as any).window;
+  const OrigDTF = Intl.DateTimeFormat;
+  let intlCalls = 0;
+
+  try {
+    resetSystemLocaleCache();
+    (Intl as any).DateTimeFormat = function (...args: any[]) {
+      intlCalls += 1;
+      return new (OrigDTF as any)(...args);
+    };
+    (Intl as any).DateTimeFormat.prototype = OrigDTF.prototype;
+    (Intl as any).DateTimeFormat.supportedLocalesOf = OrigDTF.supportedLocalesOf;
+
+    // 1. When navigator.languages is present, Intl.DateTimeFormat must NOT be called
+    Object.assign(globalThis, {
+      window: { navigator: { languages: ["zh-CN", "en-US"], language: "zh-CN" } },
+    });
+    for (let i = 0; i < 100; i++) {
+      assert.equal(detectSystemLocale(), "zh-CN");
+      assert.equal(resolveEffectiveLocale("system"), "zh-CN");
+    }
+    assert.equal(intlCalls, 0);
+
+    // Changing navigator signature invalidates cache without Intl fallback
+    Object.assign(globalThis, {
+      window: { navigator: { languages: ["en-US"], language: "en-US" } },
+    });
+    assert.equal(detectSystemLocale(), "en");
+    assert.equal(intlCalls, 0);
+
+    // 2. When navigator languages are empty, Intl.DateTimeFormat is called once and cached
+    Object.assign(globalThis, {
+      window: { navigator: { languages: [], language: "" } },
+    });
+    for (let i = 0; i < 10; i++) {
+      detectSystemLocale();
+    }
+    assert.equal(intlCalls, 1);
+
+    resetSystemLocaleCache();
+    detectSystemLocale();
+    assert.equal(intlCalls, 2);
+  } finally {
+    Intl.DateTimeFormat = OrigDTF;
+    resetSystemLocaleCache();
+    if (prevWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+    else (globalThis as any).window = prevWindow;
+  }
 });

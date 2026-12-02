@@ -26,19 +26,33 @@
 
 .mobile-sheet.is-fullscreen {
   justify-content: flex-start;
+  isolation: isolate;
   background: transparent;
   padding-top: 0;
   opacity: 1;
-  transition: background var(--mobile-dur-page) ease;
+  transition: none;
+}
+
+.mobile-sheet.is-fullscreen::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.22);
+  opacity: var(--sheet-scrim-opacity, 0);
+  transition: opacity var(--mobile-dur-page) ease;
 }
 
 .mobile-sheet.is-fullscreen.is-open {
-  background: rgba(0, 0, 0, 0.24);
+  background: transparent;
+  --sheet-scrim-opacity: 1;
 }
 
 .mobile-sheet.is-fullscreen.is-closing {
   opacity: 1;
-  background: rgba(0, 0, 0, 0);
+  background: transparent;
+  --sheet-scrim-opacity: 0;
   pointer-events: none;
 }
 
@@ -102,20 +116,21 @@
   background: var(--bg-stage, #141416);
   box-shadow: none;
   padding: calc(12px + var(--safe-top)) calc(16px + var(--safe-right)) calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
+  contain: layout style paint;
   transform: translateX(100%);
   will-change: transform;
-  transition: transform var(--mobile-dur-page) var(--mobile-ease-spring), box-shadow var(--mobile-dur-page) ease;
+  transition: transform var(--mobile-dur-page) var(--mobile-ease-spring);
 }
 
 .mobile-sheet.is-fullscreen.is-open .mobile-sheet-panel {
   transform: translateX(0);
-  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.28);
+  box-shadow: -2px 0 10px rgba(0, 0, 0, 0.16);
   will-change: auto;
 }
 
 .mobile-sheet.is-fullscreen.is-closing .mobile-sheet-panel {
   transform: translateX(100%);
-  box-shadow: none;
+  box-shadow: -2px 0 10px rgba(0, 0, 0, 0.16);
   will-change: transform;
 }
 
@@ -300,7 +315,6 @@
 }
 
 .mobile-sheet-tab.is-active {
-  background: var(--bg-card, #2c2c2e);
   color: var(--text-primary);
 }
 

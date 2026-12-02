@@ -27,6 +27,14 @@ export function isExplicitLanguagePreference(raw: unknown): boolean {
   return s === "system" || s === "zh-cn" || s === "zh" || s === "en";
 }
 
+let cachedBrowserLocaleSig = "";
+let cachedBrowserLocale: ResolvedLocale | null = null;
+
+export function resetSystemLocaleCache(): void {
+  cachedBrowserLocaleSig = "";
+  cachedBrowserLocale = null;
+}
+
 export function detectSystemLocale(hint?: string | readonly string[] | null): ResolvedLocale {
   const candidates: string[] = [];
   if (typeof hint === "string" && hint.trim()) {
@@ -37,22 +45,30 @@ export function detectSystemLocale(hint?: string | readonly string[] | null): Re
     }
   }
 
+  let cacheSig = "";
   if (candidates.length === 0) {
     if (typeof window !== "undefined") {
       const nav = window.navigator;
+      const navLangs: string[] = [];
       if (Array.isArray(nav?.languages)) {
         for (const l of nav.languages) {
-          if (typeof l === "string" && l.trim()) candidates.push(l.trim());
+          if (typeof l === "string" && l.trim()) navLangs.push(l.trim());
         }
       }
-      if (typeof nav?.language === "string" && nav.language.trim()) {
-        candidates.push(nav.language.trim());
+      const navLang = typeof nav?.language === "string" && nav.language.trim() ? nav.language.trim() : "";
+      cacheSig = navLangs.length > 0 || navLang ? `${navLang}|${navLangs.join(",")}` : "__intl_fallback__";
+      if (cachedBrowserLocale && cachedBrowserLocaleSig === cacheSig) {
+        return cachedBrowserLocale;
       }
-      try {
-        const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
-        if (intlLocale) candidates.push(intlLocale);
-      } catch {
-        // ignore
+      candidates.push(...navLangs);
+      if (navLang) candidates.push(navLang);
+      if (candidates.length === 0) {
+        try {
+          const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+          if (intlLocale) candidates.push(intlLocale);
+        } catch {
+          // ignore
+        }
       }
     } else {
       const envDefault = (globalThis as any)?.process?.env?.TWINKLEBOT_DEFAULT_LOCALE || "";
@@ -66,11 +82,15 @@ export function detectSystemLocale(hint?: string | readonly string[] | null): Re
   }
 
   const first = String(candidates[0] || "").trim().toLowerCase();
-  if (!first) return "zh-CN";
-  if (first === "zh" || first.startsWith("zh-") || first.startsWith("zh_")) {
-    return "zh-CN";
+  const resolved: ResolvedLocale =
+    !first || first === "zh" || first.startsWith("zh-") || first.startsWith("zh_")
+      ? "zh-CN"
+      : "en";
+  if (cacheSig) {
+    cachedBrowserLocaleSig = cacheSig;
+    cachedBrowserLocale = resolved;
   }
-  return "en";
+  return resolved;
 }
 
 export function resolveEffectiveLocale(

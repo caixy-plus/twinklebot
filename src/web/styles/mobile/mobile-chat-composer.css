@@ -35,11 +35,7 @@
 }
 
 .stage-bot-pill {
-  background: var(--glass-surface-gradient), var(--glass-pill-bg);
-  -webkit-backdrop-filter: blur(28px) saturate(210%);
-  backdrop-filter: blur(28px) saturate(210%);
-  border: 0.5px solid var(--glass-pill-border);
-  box-shadow: var(--glass-shadow-pill);
+
   margin: 0 auto;
   max-width: calc(100vw - 84px - var(--safe-left) - var(--safe-right));
   padding: 4px 10px;
@@ -122,11 +118,6 @@
 .scroll-bottom-btn {
   right: calc(14px + var(--safe-right));
   bottom: calc(var(--mobile-composer-bottom) + 12px);
-  background: var(--glass-surface-gradient), var(--glass-pill-bg);
-  -webkit-backdrop-filter: blur(26px) saturate(210%);
-  backdrop-filter: blur(26px) saturate(210%);
-  border: 0.5px solid var(--glass-pill-border);
-  box-shadow: var(--glass-shadow-pill);
 }
 
 .msg-file-card {
@@ -247,15 +238,6 @@
   z-index: 29;
 }
 
-.composer-wrap > .live-activity-row,
-.composer-wrap > .live-activity-row .live-working-bubble {
-  background: var(--glass-surface-gradient), var(--glass-pill-bg);
-  -webkit-backdrop-filter: blur(26px) saturate(210%);
-  backdrop-filter: blur(26px) saturate(210%);
-  border: 0.5px solid var(--glass-pill-border);
-  box-shadow: var(--glass-shadow-pill);
-}
-
 /* Compact mobile attachment chips without filename (#16) */
 .composer-attachments-bar {
   gap: 8px;
@@ -333,6 +315,7 @@
   :root {
     --glass-tint-strong: light-dark(rgba(255, 255, 255, 0.92), rgba(28, 28, 30, 0.92));
     --glass-pill-bg: var(--glass-tint-strong);
+    --glass-control-surface: var(--glass-pill-bg);
     --glass-sheet-bg: light-dark(rgba(255, 255, 255, 0.96), rgba(28, 28, 30, 0.96));
   }
 
@@ -346,12 +329,7 @@
     display: none;
   }
 
-  .stage-bot-pill,
-  .composer-pill,
-  .mobile-search-pill,
-  .scroll-bottom-btn,
-  .composer-wrap > .live-activity-row,
-  .composer-wrap > .live-activity-row .live-working-bubble {
+  .composer-pill {
     background: var(--glass-pill-bg);
   }
 

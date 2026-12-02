@@ -1,5 +1,7 @@
 import {
   Fragment,
+  useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type DragEvent,
@@ -13,6 +15,11 @@ import {
   isMobileViewport,
   syncMobileChatBottomMetrics,
 } from "../../mobile-ui.js";
+import {
+  PAGE_JUMP_EASING,
+  PAGE_JUMP_ENTER_MS,
+  prefersReducedMotion,
+} from "../../motion-spring.js";
 import {
   clearSessionHistory,
   closeAllPopovers,
@@ -59,6 +66,9 @@ import {
 import { MarkdownRenderer } from "./MarkdownRenderer.js";
 import { MessageGroup } from "./MessageGroup.js";
 
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 export function ChatStage({
   chatStageRef,
   onToggleInspector,
@@ -69,6 +79,7 @@ export function ChatStage({
   const sessions = useStore((s) => s.sessions);
   const activeSession = useStore((s) => getActiveSessionFromState(s));
   const activeSessionId = useStore((s) => s.activeSessionId);
+  const sessionLoading = useStore((s) => s.sessionLoading);
   const primarySessionId = useStore((s) => s.primarySessionId);
   const sessionStatus = useStore((s) => s.sessionStatus);
   const streamItems = useStore((s) => s.streamItems);
@@ -100,6 +111,29 @@ export function ChatStage({
   const newChatInputRef = useRef<HTMLInputElement | null>(null);
 
   useChatScrollPin(eventStreamRef, composerWrapRef);
+
+  const prevSessionLoadingRef = useRef(sessionLoading);
+  useIsomorphicLayoutEffect(() => {
+    const wasLoading = prevSessionLoadingRef.current;
+    prevSessionLoadingRef.current = sessionLoading;
+    if (!wasLoading || sessionLoading || prefersReducedMotion()) return;
+    const streamEl = eventStreamRef.current;
+    if (!streamEl || typeof streamEl.animate !== "function") return;
+    streamEl.getAnimations?.().forEach((anim) => anim.cancel());
+    streamEl.style.willChange = "transform, opacity";
+    const anim = streamEl.animate(
+      [
+        { transform: "translate3d(0, 6px, 0)", opacity: 0 },
+        { transform: "translate3d(0, 0, 0)", opacity: 1 },
+      ],
+      { duration: PAGE_JUMP_ENTER_MS, easing: PAGE_JUMP_EASING, fill: "none" }
+    );
+    const clear = () => {
+      streamEl.style.willChange = "";
+    };
+    anim.onfinish = clear;
+    anim.oncancel = clear;
+  }, [sessionLoading]);
 
   const isPrimaryOrAdmin = Boolean(
     activeSession &&
@@ -653,9 +687,34 @@ export function ChatStage({
         className={`event-stream${isReplaying ? " is-replaying" : ""}`}
         role="log"
         aria-live="polite"
+        aria-busy={sessionLoading ? "true" : undefined}
         onMouseUp={handleStreamMouseUp}
       >
-        {streamItems.length === 0 ? (
+        {sessionLoading && streamItems.length === 0 ? (
+          <div className="chat-loading-skeleton" aria-hidden="true">
+            <div className="chat-skeleton-row is-user">
+              <div className="chat-skeleton-bubble is-short" />
+            </div>
+            <div className="chat-skeleton-row is-bot">
+              <div className="chat-skeleton-avatar" />
+              <div className="chat-skeleton-stack">
+                <div className="chat-skeleton-line is-wide" />
+                <div className="chat-skeleton-line is-mid" />
+              </div>
+            </div>
+            <div className="chat-skeleton-row is-user">
+              <div className="chat-skeleton-bubble is-tiny" />
+            </div>
+            <div className="chat-skeleton-row is-bot">
+              <div className="chat-skeleton-avatar" />
+              <div className="chat-skeleton-stack">
+                <div className="chat-skeleton-line is-full" />
+                <div className="chat-skeleton-line is-wide" />
+                <div className="chat-skeleton-line is-short" />
+              </div>
+            </div>
+          </div>
+        ) : streamItems.length === 0 ? (
           <div className="empty-state">
             <div className="empty-state-mascot">
               {activeSession ? (
@@ -921,6 +980,7 @@ export function ChatStage({
       {/* Bot-to-Bot Exchange Slide-up Drawer */}
       <div
         id="bot-exchange-sheet"
+        ref={exchangeAnim.backdropRef}
         className={`bot-exchange-sheet${exchangeAnim.stateClass ? ` ${exchangeAnim.stateClass}` : ""}`}
         role="dialog"
         aria-modal="true"

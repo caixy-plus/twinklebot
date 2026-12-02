@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   Menu,
+  Notification,
   dialog,
   shell,
   ipcMain,
@@ -51,6 +52,7 @@ const __dirname = path.dirname(__filename);
 const APP_ROOT = resolveProjectRoot(__dirname);
 
 let mainWindow: BrowserWindow | null = null;
+const activityNotifications = new Map<string, Notification>();
 let backendUrl: string | null = null;
 let actualBackendPort = 0;
 let desktopConfig: any = null;
@@ -443,19 +445,22 @@ function buildTraySnapshot() {
   };
 }
 
-function sendMenuCommand(command: string, payload: Record<string, any> = {}) {
+function sendMainWindowEvent(channel: string, ...args: unknown[]) {
   void showMainWindow().then((win) => {
     if (!win || win.isDestroyed()) return;
-    if (win.webContents.isLoading()) {
-      win.webContents.once("did-finish-load", () => {
-        if (!win.isDestroyed()) {
-          win.webContents.send("twinklebot:menu-command", command, payload);
-        }
-      });
-      return;
+    const send = () => {
+      if (!win.isDestroyed()) win.webContents.send(channel, ...args);
+    };
+    if (win.webContents.isLoadingMainFrame()) {
+      win.webContents.once("did-finish-load", send);
+    } else {
+      send();
     }
-    win.webContents.send("twinklebot:menu-command", command, payload);
-  });
+  }).catch(() => {});
+}
+
+function sendMenuCommand(command: string, payload: Record<string, any> = {}) {
+  sendMainWindowEvent("twinklebot:menu-command", command, payload);
 }
 
 function buildApplicationMenu() {
@@ -721,6 +726,63 @@ function createMainWindow() {
   mainWindow = win;
   return win;
 }
+
+ipcMain.handle("twinklebot:show-activity-notification", (event, input: unknown) => {
+  const win = mainWindow;
+  const frame = event.senderFrame;
+  if (
+    !win || win.isDestroyed() || isQuitting || !backendUrl ||
+    event.sender !== win.webContents || !frame || frame !== event.sender.mainFrame ||
+    URL.parse(frame.url)?.origin !== URL.parse(backendUrl)?.origin ||
+    (win.isVisible() && !win.isMinimized() && win.isFocused()) ||
+    !Notification.isSupported()
+  ) return false;
+
+  if (!input || typeof input !== "object") return false;
+  const { title, body, sessionId } = input as Record<string, unknown>;
+  if (
+    typeof title !== "string" || !title.trim() || title.length > 128 ||
+    typeof body !== "string" || body.length > 512 ||
+    typeof sessionId !== "string" || !sessionId.trim() || sessionId.length > 512
+  ) return false;
+
+  try {
+    const notification = new Notification({ title, body, icon: path.join(APP_ROOT, "build", "icon.png") });
+    const forget = () => {
+      if (activityNotifications.get(sessionId) === notification) activityNotifications.delete(sessionId);
+    };
+    notification.once("click", () => {
+      forget();
+      sendMainWindowEvent("twinklebot:activity-notification-clicked", sessionId);
+    });
+    notification.once("failed", forget);
+    notification.on("close", (event) => {
+      // Timed-out Windows banners can still be clicked in Action Center.
+      if (event.reason !== "timedOut") forget();
+    });
+
+    activityNotifications.get(sessionId)?.close();
+    activityNotifications.delete(sessionId);
+    if (activityNotifications.size >= 32) {
+      const oldest = activityNotifications.keys().next().value;
+      if (oldest !== undefined) {
+        activityNotifications.get(oldest)?.close();
+        activityNotifications.delete(oldest);
+      }
+    }
+    // Keep the JS wrappers alive so native click callbacks remain connected.
+    activityNotifications.set(sessionId, notification);
+    try {
+      notification.show();
+    } catch {
+      forget();
+      return false;
+    }
+    return activityNotifications.get(sessionId) === notification;
+  } catch {
+    return false;
+  }
+});
 
 ipcMain.handle("twinklebot:get-desktop-info", () => ({
   platform: process.platform,
