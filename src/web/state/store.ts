@@ -411,6 +411,7 @@ export interface AppState {
   replyTarget: { seq: number | null; author: string; botId: string | null; snippet: string } | null;
   pendingQuotes: string[];
   pendingAttachments: any[];
+  uploadingAttachments: Array<{ id: string; name: string }>;
   keepInputFocusedOnSend: boolean;
   lastCompositionEndAt: number | null;
   isRecordingVoice: boolean;
@@ -726,6 +727,7 @@ export function createInitialState(): AppState {
     replyTarget: null,
     pendingQuotes: [],
     pendingAttachments: [],
+    uploadingAttachments: [],
     keepInputFocusedOnSend: false,
     lastCompositionEndAt: null,
     isRecordingVoice: false,

@@ -288,3 +288,119 @@ test("renderEmptyState and switchAccount always clear stale sessionLoading state
   await switchPromise.catch(() => {});
   assert.equal(ssr.getState().sessionLoading, false);
 });
+
+test("uploadAndStageFiles uses extended upload timeout, suppresses false offline escalation, and settles FileReader/HTTP failures", async (t) => {
+  const { ssr } = await import("./helpers/react-test-helpers.js");
+  const ssrAny = ssr as any;
+  const prevFetch = globalThis.fetch;
+  const prevFileReader = (globalThis as any).FileReader;
+  const prevFile = (globalThis as any).File;
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+    (globalThis as any).FileReader = prevFileReader;
+    (globalThis as any).File = prevFile;
+    ssrAny.clearNetworkMonitorTimers();
+  });
+
+  if (typeof (globalThis as any).File !== "function") {
+    (globalThis as any).File = class MockFile {
+      name: string;
+      size: number;
+      type: string;
+      constructor(parts: any[], name: string, opts: any = {}) {
+        this.name = name;
+        this.size = parts.reduce((acc, p) => acc + String(p).length, 0);
+        this.type = opts.type || "text/plain";
+      }
+    };
+  }
+
+  const setupCloudState = () => {
+    ssrAny.resetStoreForTest({
+      isMobileClient: true,
+      activeSessionId: "bot-upload",
+      activeBaseUrl: "https://relay.example.com",
+      activeAuthToken: "relay-tok",
+      accountEpoch: 5,
+      accountsState: {
+        activeAccountId: "cloud-relay",
+        accounts: [
+          {
+            id: "cloud-relay",
+            type: "cloud",
+            name: "Relay",
+            baseUrl: "https://relay.example.com",
+            authToken: "relay-tok",
+          },
+        ],
+      },
+    });
+    ssrAny.clearNetworkMonitorTimers();
+  };
+
+  // 1. Successful upload: verifies extended timeout + no slow banner + stages pendingAttachments
+  setupCloudState();
+  let readerMode: "ok" | "error" = "ok";
+  (globalThis as any).FileReader = class MockFileReader {
+    result: string | null = null;
+    error: Error | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    abort() {}
+    readAsDataURL() {
+      queueMicrotask(() => {
+        if (readerMode === "error") {
+          this.error = new Error("unreadable content uri");
+          this.onerror?.();
+          return;
+        }
+        this.result = "data:text/plain;base64,aGVsbG8=";
+        this.onload?.();
+      });
+    }
+  };
+
+  let seenAuth = "";
+  globalThis.fetch = (async (_url: string, init: any) => {
+    seenAuth = init?.headers?.Authorization || "";
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        name: "note.txt",
+        path: "/tmp/uploads/note.txt",
+        size: 5,
+        isMedia: false,
+        url: "/api/workspace/file?path=%2Ftmp%2Fuploads%2Fnote.txt",
+      }),
+      { status: 201 }
+    );
+  }) as any;
+
+  await ssrAny.uploadAndStageFiles([new File(["hello"], "note.txt", { type: "text/plain" })]);
+  assert.equal(seenAuth, "Bearer relay-tok");
+  assert.equal(ssrAny.getState().uploadingAttachments.length, 0);
+  assert.equal(ssrAny.getState().pendingAttachments.length, 1);
+  assert.equal(ssrAny.getState().networkHealth.status, "online");
+
+  // 2. FileReader error: settles cleanly without hanging and clears uploadingAttachments + shows toast
+  setupCloudState();
+  readerMode = "error";
+  await ssrAny.uploadAndStageFiles([new File(["hello"], "broken.bin")]);
+  assert.equal(ssrAny.getState().uploadingAttachments.length, 0);
+  assert.equal(ssrAny.getState().pendingAttachments.length, 0);
+  assert.ok(String(ssrAny.getState().toast?.message || "").includes("broken.bin"));
+
+  // 3. Network failure/timeout during upload: clears uploadingAttachments, shows toast, does NOT pop disconnected gate
+  setupCloudState();
+  readerMode = "ok";
+  globalThis.fetch = (async () => {
+    throw new TypeError("Failed to fetch");
+  }) as any;
+  await ssrAny.uploadAndStageFiles([new File(["hello"], "slow.pdf")]);
+  assert.equal(ssrAny.getState().uploadingAttachments.length, 0);
+  assert.equal(ssrAny.getState().pendingAttachments.length, 0);
+  assert.ok(String(ssrAny.getState().toast?.message || "").includes("slow.pdf"));
+  assert.notEqual(ssrAny.getState().networkHealth.status, "offline");
+  assert.equal(ssrAny.shouldShowAccountDisconnectedGate(ssrAny.getState()), false);
+});

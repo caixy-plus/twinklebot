@@ -619,3 +619,33 @@ test("Mobile setup mode (no active account) short-circuits connectRealtimeTransp
   assert.equal(esCalls, 0, "Setup mode must not open EventSource");
   assert.equal(fetchCalls, 0, "Setup mode must not call fetch during reconnect");
 });
+
+test("Single HTTP timeout after slow_request keeps weak status instead of popping AccountDisconnectedGate", async (t) => {
+  const ssr = await import(pathToFileURL(SSR_BUNDLE_PATH).href);
+  t.after(() => {
+    ssr.clearNetworkMonitorTimers();
+  });
+
+  ssr.resetStoreForTest({
+    isMobileClient: true,
+    accountsState: {
+      activeAccountId: "cloud-1",
+      accounts: [
+        { id: "cloud-1", type: "cloud", name: "云端主账号", baseUrl: "https://cloud.example.com" },
+      ],
+    },
+    activeBaseUrl: "https://cloud.example.com",
+    accountEpoch: 88,
+  });
+  ssr.clearNetworkMonitorTimers();
+
+  ssr.reportHttpOutcome({ ok: true, elapsedMs: 3000, accountType: "cloud" });
+  assert.equal(ssr.getState().networkHealth.status, "weak");
+  assert.equal(ssr.getState().networkHealth.reason, "slow_request");
+
+  // First timeout after slow_request must stay weak rather than falsely locking the gate
+  ssr.reportHttpOutcome({ ok: false, elapsedMs: 15_000, timedOut: true, accountType: "cloud" });
+  assert.equal(ssr.getState().networkHealth.status, "weak");
+  assert.equal(ssr.getState().networkHealth.reason, "timeout");
+  assert.equal(ssr.shouldShowAccountDisconnectedGate(ssr.getState()), false);
+});

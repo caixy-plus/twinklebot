@@ -1,10 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { createServer } from "../../src/server/index.js";
+import { createStore } from "../../src/store/index.js";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
+import { SAMPLE_PNG_BUFFER } from "../helpers/e2e-protocol-fixtures.js";
 import { createSuiteCollector, EnvSkipSignal, PROJECT_ROOT } from "../helpers/e2e-report-collector.js";
 import { createE2EWorkspace } from "../helpers/e2e-workspace-harness.js";
 
@@ -732,6 +737,473 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       await tab.waitFor(`document.querySelector('#header-bot-name')?.textContent?.trim() === 'NotificationBot'`, 5000);
       await tab.waitFor(`document.querySelector("#settings-modal-backdrop")?.hidden`, 5000);
       assert.equal(await tab.evalJs<number>(`window.__e2eActivityNotifications.alerts.length`), 1);
+    },
+    { getChrome: () => chrome }
+  );
+
+  // ---------- P1-MOB-08 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P1-MOB-08",
+      priority: "P1",
+      featureTier: "F2",
+      difficulty: "D2",
+      title: "移动端(390×844 dist-web)云端中继慢上传防误锁门禁、上传中占位芯片、前后台切换与失败恢复后完整发送附件",
+      module: "Mobile Cloud-Relay File Upload",
+    },
+    async () => {
+      const relayToken = "e2e-mob-relay-upload-tok";
+      const cloudWs = await createE2EWorkspace({
+        deployEnv: "cloud",
+        cloudAuthToken: relayToken,
+        smartRouter: false,
+      });
+      t.after(() => cloudWs.close());
+      cloudWs.store.ensureAdminBot();
+      const mobRelayBot = cloudWs.store.createSession({ title: "RelayUploadBot" });
+
+      let uploadDelayMs = 3400; // > slowRequestMs (2500ms) to verify slow warning & gate suppression
+      let failNextUpload = false;
+      const relayProxy = http.createServer((req, res) => {
+        const isAttachmentPost =
+          req.method === "POST" && (req.url || "").startsWith("/api/attachments");
+        const forward = () => {
+          if (isAttachmentPost && failNextUpload) {
+            failNextUpload = false;
+            const origin = req.headers.origin;
+            res.writeHead(500, {
+              "Content-Type": "application/json",
+              ...(origin ? { "Access-Control-Allow-Origin": origin } : {}),
+            });
+            res.end(JSON.stringify({ error: "simulated relay upload failure" }));
+            return;
+          }
+          const upstream = http.request(
+            `${cloudWs.baseUrl}${req.url || "/"}`,
+            { method: req.method, headers: { ...req.headers, host: `127.0.0.1:${cloudWs.port}` } },
+            (uRes) => {
+              res.writeHead(uRes.statusCode || 200, uRes.headers);
+              uRes.pipe(res);
+            }
+          );
+          upstream.on("error", () => {
+            if (!res.headersSent) res.writeHead(502);
+            res.end();
+          });
+          req.pipe(upstream);
+        };
+        if (isAttachmentPost && uploadDelayMs > 0) {
+          setTimeout(forward, uploadDelayMs);
+          return;
+        }
+        forward();
+      });
+      relayProxy.on("upgrade", (req, socket, head) => {
+        const upstreamSock = net.connect(cloudWs.port, "127.0.0.1", () => {
+          const hdrs = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
+          for (let i = 0; i < req.rawHeaders.length; i += 2) {
+            hdrs.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+          }
+          upstreamSock.write(hdrs.join("\r\n") + "\r\n\r\n");
+          if (head?.length) upstreamSock.write(head);
+          socket.pipe(upstreamSock);
+          upstreamSock.pipe(socket);
+        });
+        upstreamSock.on("error", () => {
+          try {
+            socket.destroy();
+          } catch {}
+        });
+        socket.on("error", () => {
+          try {
+            upstreamSock.destroy();
+          } catch {}
+        });
+      });
+      await new Promise<void>((r) => relayProxy.listen(0, "127.0.0.1", r));
+      const relayPort = (relayProxy.address() as net.AddressInfo).port;
+      const relayBaseUrl = `http://127.0.0.1:${relayPort}`;
+      t.after(
+        () =>
+          new Promise<void>((done) => {
+            try {
+              (relayProxy as any).closeAllConnections?.();
+            } catch {}
+            const tm = setTimeout(done, 1000);
+            relayProxy.close(() => {
+              clearTimeout(tm);
+              done();
+            });
+          })
+      );
+
+      const accountsJson = JSON.stringify({
+        activeAccountId: "cloud-relay-mob",
+        accounts: [
+          {
+            id: "cloud-relay-mob",
+            type: "cloud",
+            name: "Relay Test Node",
+            baseUrl: relayBaseUrl,
+            authToken: relayToken,
+          },
+        ],
+      });
+
+      const tab = await chrome!.openNewTab("about:blank");
+      t.after(() => tab.close());
+      await tab.setViewport({
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
+        touch: true,
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
+      });
+      await tab.addInitScript(`
+        window.Capacitor = {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: {
+            Preferences: {
+              _store: { "twinklebot.accounts.v2": ${JSON.stringify(accountsJson)} },
+              async get({ key }) { return { value: this._store[key] ?? null }; },
+              async set({ key, value }) { this._store[key] = value; },
+              async remove({ key }) { delete this._store[key]; },
+            },
+            App: {
+              async addListener() { return { remove: () => {} }; },
+              async minimizeApp() {},
+            },
+            LanDiscovery: {
+              async discover() { return { devices: [] }; },
+              async setScreenOrientation() { return { ok: true }; },
+            },
+          },
+        };
+        try { if (window === window.top) localStorage.setItem("twinklebot.accounts.v2", ${JSON.stringify(accountsJson)}); } catch {}
+      `);
+      await tab.navigate(mobSrv.origin);
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'list'`, 10_000);
+      await tab.waitFor(`document.documentElement.dataset.realtimeConnected === '1'`, 10_000);
+      await tab.waitFor(
+        `Array.from(document.querySelectorAll('#session-list .session-item')).some(x => x.textContent?.includes('RelayUploadBot'))`,
+        8000
+      );
+      await tab.evalJs(`(() => {
+        const el = Array.from(document.querySelectorAll('#session-list .session-item')).find(x => x.textContent?.includes('RelayUploadBot'));
+        el && el.click();
+      })()`);
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 6000);
+
+      // 1. Slow cloud-relay upload (PNG + txt) + visibilitychange resume -> uploading chip shows immediately, no weak banner / gate lock, then stages cleanly
+      const imgFile = path.join(cloudWs.tmpDir, "mob-relay-photo.png");
+      const txtFile = path.join(cloudWs.tmpDir, "mob-relay-doc.txt");
+      fs.writeFileSync(imgFile, SAMPLE_PNG_BUFFER);
+      fs.writeFileSync(txtFile, "mobile cloud relay attachment content", "utf8");
+
+      await tab.evalJs(`document.dispatchEvent(new Event('visibilitychange'))`);
+      await tab.setFileInputFiles("#attachment-file-input", [imgFile, txtFile]);
+      await tab.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip.is-uploading').length >= 1`,
+        4000
+      );
+      assert.equal(
+        await tab.evalJs<boolean>(`Boolean(document.querySelector('#account-disconnected-gate')?.open)`),
+        false,
+        "Slow relay upload must not open AccountDisconnectedGate"
+      );
+
+      // Wait for both delayed uploads to finish staging
+      await tab.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip:not(.is-uploading)').length === 2`,
+        15_000
+      );
+      await tab.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip.is-uploading').length === 0`,
+        4000
+      );
+      const previewOk = await tab.evalJs<boolean>(`(() => {
+        const img = document.querySelector('#composer-attachments-bar .attachment-chip.is-media img');
+        return Boolean(img && img.getAttribute('src')?.includes('token=${relayToken}') && img.complete && img.naturalWidth > 0);
+      })()`);
+      assert.equal(previewOk, true, "Staged image preview must load via authenticated cloud-relay URL");
+      assert.equal(
+        await tab.evalJs<string>(
+          `document.querySelector('[data-network-banner-placement="stage"] .network-status-banner')?.dataset?.networkStatus || ''`
+        ),
+        "",
+        "Slow attachment upload must suppress transient weak-network banner"
+      );
+
+      // Send message with staged attachments via cloud relay
+      cloudWs.mockLlm.setHandler(async () => ({ text: "云端中继附件已收到" }));
+      await tab.typeText("#message-input", "手机中继附件测试", { clear: true });
+      await tab.click("#send-btn");
+      await tab.waitFor(
+        `Array.from(document.querySelectorAll('.bot-bubble')).some(el => el.textContent?.includes('云端中继附件已收到'))`,
+        10_000
+      );
+      cloudWs.mockLlm.setHandler(undefined);
+
+      // 2. Upload error recovery: HTTP 500 clears uploading placeholder, shows toast, keeps gate closed, and allows subsequent retry
+      uploadDelayMs = 100;
+      failNextUpload = true;
+      await tab.setFileInputFiles("#attachment-file-input", [txtFile]);
+      await tab.waitFor(
+        `document.querySelector('#ui-toast')?.textContent?.includes('mob-relay-doc.txt')`,
+        6000
+      );
+      await tab.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip.is-uploading').length === 0`,
+        4000
+      );
+      assert.equal(
+        await tab.evalJs<boolean>(`Boolean(document.querySelector('#account-disconnected-gate')?.open)`),
+        false,
+        "Upload failure must not lock AccountDisconnectedGate"
+      );
+
+      // Retry succeeds cleanly without stuck input
+      await tab.setFileInputFiles("#attachment-file-input", [txtFile]);
+      await tab.waitFor(
+        `document.querySelectorAll('#composer-attachments-bar .attachment-chip:not(.is-uploading)').length === 1`,
+        6000
+      );
+    },
+    { getChrome: () => chrome }
+  );
+
+  // ---------- P1-MOB-09 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P1-MOB-09",
+      priority: "P1",
+      featureTier: "F2",
+      difficulty: "D2",
+      title: "移动端(390×844 dist-web)云端中继账号(:3231 __twinkleRelayIngress)跨源打开 Bot 电脑桌面(noVNC 子资源免 Cookie 401 + WebSocket 鉴权建连)",
+      module: "Mobile Cloud-Relay Bot Computer noVNC",
+    },
+    async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-e2e-relay-novnc-"));
+      t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+      const relayToken = "e2e-relay-novnc-tok-2026";
+      const store = createStore(tmpDir);
+      store.ensureAdminBot();
+      store.writeRelayAuth({
+        mode: "external",
+        enabled: true,
+        publicUrl: "https://bot.example.com",
+        accessToken: relayToken,
+        relayLocalPort: 0,
+        enforceAuthOnRelayPort: true,
+      });
+
+      const hits = { vncHtml: 0, css: 0, uiJs: 0, subJs: 0, wsUpgrades: 0 };
+      const mockNovncSrv = http.createServer((req, res) => {
+        const p = (req.url || "/").split("?")[0];
+        if (p === "/vnc.html") {
+          hits.vncHtml += 1;
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.end(
+            '<!doctype html><html><head><title>noVNC</title><link rel="stylesheet" href="app/styles/base.css"><script type="module" crossorigin="anonymous" src="app/ui.js"></script></head><body><div id="noVNC_control_bar">Bar</div><div id="vnc-boot-state">booting</div></body></html>'
+          );
+          return;
+        }
+        if (p === "/app/styles/base.css") {
+          hits.css += 1;
+          res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" });
+          res.end("body { margin: 0; background: #111; color: #fff; }");
+          return;
+        }
+        if (p === "/app/ui.js") {
+          hits.uiJs += 1;
+          res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+          res.end(`
+            import { VNC_SUB_OK } from "./sub.js";
+            const params = new URLSearchParams(window.location.search);
+            const wsPath = params.get("path") || "novnc/websockify";
+            const wsUrl = (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host + "/" + wsPath.replace(/^\\/+/, "");
+            const sock = new WebSocket(wsUrl);
+            sock.onopen = () => {
+              if (VNC_SUB_OK) {
+                const el = document.getElementById("vnc-boot-state");
+                if (el) el.textContent = "VNC_CONNECTED";
+                window.parent?.postMessage({ type: "e2e_novnc_connected" }, "*");
+              }
+            };
+          `);
+          return;
+        }
+        if (p === "/app/sub.js") {
+          hits.subJs += 1;
+          res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+          res.end("export const VNC_SUB_OK = true;");
+          return;
+        }
+        res.writeHead(404);
+        res.end("not found");
+      });
+      mockNovncSrv.on("upgrade", (req, socket) => {
+        hits.wsUpgrades += 1;
+        const key = String(req.headers["sec-websocket-key"] || "");
+        const accept = crypto
+          .createHash("sha1")
+          .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+          .digest("base64");
+        socket.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+        );
+      });
+      await new Promise<void>((r) => mockNovncSrv.listen(0, "127.0.0.1", r));
+      const mockNovncPort = (mockNovncSrv.address() as net.AddressInfo).port;
+      t.after(
+        () =>
+          new Promise<void>((done) => {
+            try {
+              (mockNovncSrv as any).closeAllConnections?.();
+            } catch {}
+            const tm = setTimeout(done, 1000);
+            mockNovncSrv.close(() => {
+              clearTimeout(tm);
+              done();
+            });
+          })
+      );
+
+      const srv = createServer({
+        store,
+        runner: {
+          status: () => ({ sessionId: null, state: "idle" }),
+          activeSessions: () => ({}),
+          subscribe: () => () => {},
+          stop: () => {},
+          broadcastGlobal: () => {},
+        },
+        executor: { health: async () => ({ ok: true }) },
+        probeBotComputerFn: async () => ({
+          state: "ready",
+          online: true,
+          provider: "orbstack",
+          platform: process.platform,
+          detail: "ready",
+        }),
+        config: {
+          port: 0,
+          relayListenPort: 0,
+          forceRelayListener: true,
+          novncUrl: `http://127.0.0.1:${mockNovncPort}/vnc.html`,
+          defaultModel: "gemini-4-argon",
+          models: ["gemini-4-argon"],
+          writeRoots: [tmpDir],
+        },
+      });
+      await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+      const mainPort = (srv.address() as net.AddressInfo).port;
+      t.after(
+        () =>
+          new Promise<void>((done) => {
+            try {
+              (srv as any).closeAllConnections?.();
+            } catch {}
+            const tm = setTimeout(done, 1000);
+            srv.close(() => {
+              clearTimeout(tm);
+              done();
+            });
+          })
+      );
+
+      let relayPort = 0;
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const st: any = await (await fetch(`http://127.0.0.1:${mainPort}/api/relay/status`)).json();
+        relayPort = Number(st?.runtime?.relayListeningPort || 0);
+        if (relayPort > 0) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(relayPort > 0, "Relay listener port must bind dynamically");
+      const relayBaseUrl = `http://127.0.0.1:${relayPort}`;
+
+      const accountsJson = JSON.stringify({
+        activeAccountId: "cloud-relay-novnc",
+        accounts: [
+          {
+            id: "cloud-relay-novnc",
+            type: "cloud",
+            name: "Relay Computer Node",
+            baseUrl: relayBaseUrl,
+            authToken: relayToken,
+          },
+        ],
+      });
+
+      const tab = await chrome!.openNewTab("about:blank");
+      t.after(() => tab.close());
+      await tab.setViewport({
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
+        touch: true,
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
+      });
+      await tab.addInitScript(`
+        window.__e2eNovncConnected = false;
+        window.addEventListener("message", (ev) => {
+          if (ev?.data?.type === "e2e_novnc_connected") {
+            window.__e2eNovncConnected = true;
+          }
+        });
+        window.Capacitor = {
+          isNativePlatform: () => true,
+          getPlatform: () => "android",
+          Plugins: {
+            Preferences: {
+              _store: { "twinklebot.accounts.v2": ${JSON.stringify(accountsJson)} },
+              async get({ key }) { return { value: this._store[key] ?? null }; },
+              async set({ key, value }) { this._store[key] = value; },
+              async remove({ key }) { delete this._store[key]; },
+            },
+            App: {
+              async addListener() { return { remove: () => {} }; },
+              async minimizeApp() {},
+            },
+            LanDiscovery: {
+              async discover() { return { devices: [] }; },
+              async setScreenOrientation() { return { ok: true }; },
+            },
+          },
+        };
+        try { if (window === window.top) localStorage.setItem("twinklebot.accounts.v2", ${JSON.stringify(accountsJson)}); } catch {}
+      `);
+      await tab.navigate(mobSrv.origin);
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'list'`, 10_000);
+      await tab.waitFor(`document.documentElement.dataset.realtimeConnected === '1'`, 10_000);
+      await tab.click("#pinned-primary-bot");
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 6000);
+
+      // Open Mobile Inspector -> open Bot Computer Desktop over cross-origin relay ingress
+      await tab.click("#header-bot-pill");
+      await tab.waitFor(`!document.querySelector('#mobile-inspector-sheet')?.hidden`, 5000);
+      await tab.click("#mobile-bot-computer-open-btn");
+      await tab.waitFor(`!document.querySelector('#bot-screen-overlay')?.hidden`, 6000);
+
+      // Verify cross-origin iframe loaded vnc.html + CSS + module scripts + transitive import + authenticated WS!
+      await tab.waitFor(`window.__e2eNovncConnected === true`, 10_000);
+      assert.ok(hits.vncHtml >= 1, "Relay must proxy /novnc/vnc.html");
+      assert.ok(hits.css >= 1, "Cross-origin noVNC CSS must load without 401");
+      assert.ok(hits.uiJs >= 1, "Cross-origin noVNC module app/ui.js must load without 401");
+      assert.ok(hits.subJs >= 1, "Transitive ES module import ./sub.js must load without 401");
+      assert.ok(hits.wsUpgrades >= 1, "Authenticated /novnc/websockify must connect over relay");
+
+      await tab.click("#exit-fullscreen-btn");
+      await tab.waitFor(`document.querySelector('#bot-screen-overlay')?.hidden`, 4000);
     },
     { getChrome: () => chrome }
   );

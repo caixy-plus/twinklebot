@@ -56,6 +56,7 @@ export function Composer({
   const replyTarget = useStore((s) => s.replyTarget);
   const pendingQuotes = useStore((s) => s.pendingQuotes);
   const pendingAttachments = useStore((s) => s.pendingAttachments);
+  const uploadingAttachments = useStore((s) => s.uploadingAttachments);
   const spellcheckEnabled = useStore((s) => s.spellcheckEnabled);
   const sessionStatus = useStore((s) => s.sessionStatus);
   const liveThinkingSummary = useStore((s) => s.liveThinkingSummary);
@@ -86,7 +87,7 @@ export function Composer({
 
   const hasReply = Boolean(replyTarget || replyQuote);
   const hasQuotes = pendingQuotes.length > 0;
-  const hasAtts = pendingAttachments.length > 0;
+  const hasAtts = pendingAttachments.length > 0 || uploadingAttachments.length > 0;
   const showTray = hasReply || hasQuotes || hasAtts;
 
   const replyText = replyTarget
@@ -200,7 +201,14 @@ export function Composer({
       return () => cancelAnimationFrame(raf);
     }
     return undefined;
-  }, [busy, liveThinkingSummary, pendingAttachments.length, pendingQuotes.length, queuedCount]);
+  }, [
+    busy,
+    liveThinkingSummary,
+    pendingAttachments.length,
+    uploadingAttachments.length,
+    pendingQuotes.length,
+    queuedCount,
+  ]);
 
   const showQueueBanner = queuedCount > 0 && busy;
   const waitHint =
@@ -292,9 +300,13 @@ export function Composer({
         multiple
         hidden
         onChange={async (e) => {
-          const files = [...(e.target.files || [])];
-          e.target.value = "";
-          await uploadAndStageFiles(files);
+          const inputEl = e.currentTarget;
+          const files = [...(inputEl.files || [])];
+          try {
+            await uploadAndStageFiles(files);
+          } finally {
+            inputEl.value = "";
+          }
         }}
       />
 
@@ -366,6 +378,18 @@ export function Composer({
             className="composer-attachments-bar"
             hidden={!hasAtts}
           >
+            {uploadingAttachments.map((item) => (
+              <div
+                key={item.id}
+                data-uploading-id={item.id}
+                className="attachment-chip is-file is-uploading"
+                title={item.name}
+                aria-label={`${item.name} ${t("chat.uploadingAttachment")}`}
+              >
+                <span className="attachment-chip-spinner" aria-hidden="true" />
+                <span className="attachment-chip-name">{item.name}</span>
+              </div>
+            ))}
             {pendingAttachments.map((att: any, idx: number) => {
               const extMatch = String(att.name || "").match(/\.([a-zA-Z0-9]{1,5})$/);
               const fileExt = extMatch ? extMatch[1].toUpperCase() : "FILE";

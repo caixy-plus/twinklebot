@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -207,6 +208,48 @@ test("dedicated relay listener enforces strict auth on HTTP/WS/noVNC, blocks con
     enforceAuthOnRelayPort: true,
   });
 
+  let lastUpstreamWsPath = "";
+  const mockNovncSrv = http.createServer((req, res) => {
+    const p = (req.url || "/").split("?")[0];
+    if (p === "/vnc.html" || p === "/vnc_auto.html") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        '<!doctype html><html><head><title>noVNC</title><link rel="stylesheet" href="app/styles/base.css"><script type="module" crossorigin="anonymous" src="app/ui.js"></script></head><body><div id="noVNC_control_bar">Bar</div></body></html>'
+      );
+      return;
+    }
+    if (p === "/app/ui.js") {
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+      res.end("export const novncReady = true;");
+      return;
+    }
+    if (p === "/app/styles/base.css") {
+      res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" });
+      res.end("body { margin: 0; }");
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  mockNovncSrv.on("upgrade", (req, socket) => {
+    lastUpstreamWsPath = req.url || "";
+    const key = String(req.headers["sec-websocket-key"] || "");
+    const accept = crypto
+      .createHash("sha1")
+      .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+      .digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    socket.end();
+  });
+  await new Promise<void>((r) => mockNovncSrv.listen(0, "127.0.0.1", r));
+  const mockNovncPort = (mockNovncSrv.address() as any).port;
+  t.after(async () => {
+    (mockNovncSrv as any).closeAllConnections?.();
+    await new Promise<void>((r) => mockNovncSrv.close(() => r()));
+  });
+
   const srv = createServer({
     store,
     runner: {
@@ -221,6 +264,7 @@ test("dedicated relay listener enforces strict auth on HTTP/WS/noVNC, blocks con
       port: 0,
       relayListenPort: 0,
       forceRelayListener: true,
+      novncUrl: `http://127.0.0.1:${mockNovncPort}/vnc.html`,
       defaultModel: "gemini-4-argon",
       models: ["gemini-4-argon"],
       writeRoots: [tmpDir],
@@ -245,33 +289,41 @@ test("dedicated relay listener enforces strict auth on HTTP/WS/noVNC, blocks con
 
   const relayUrl = `http://127.0.0.1:${relayPort}`;
 
-  // 1. No token on relay loopback MUST return 401 across API, ping, HTML, noVNC, and WS
-  for (const p of ["/api/sessions", "/api/relay/ping", "/", "/novnc/vnc.html"]) {
+  // 1. No token on relay loopback MUST return 401 across API, ping, HTML, noVNC entries, and WS
+  for (const p of ["/api/sessions", "/api/relay/ping", "/", "/novnc/vnc.html", "/novnc/vnc_auto.html"]) {
     const r = await fetch(`${relayUrl}${p}`, { redirect: "manual" });
     assert.equal(r.status, 401, `Relay port must reject unauthenticated ${p} even on 127.0.0.1`);
   }
 
-  const wsUnauthStatus = await new Promise<number>((resolve, reject) => {
-    const req = http.request(`${relayUrl}/ws`, {
-      headers: {
-        Connection: "Upgrade",
-        Upgrade: "websocket",
-        "Sec-WebSocket-Version": "13",
-        "Sec-WebSocket-Key": Buffer.from("1234567890123456").toString("base64"),
-      },
+  for (const wsPath of ["/ws", "/novnc/websockify"]) {
+    const wsUnauthStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(`${relayUrl}${wsPath}`, {
+        headers: {
+          Connection: "Upgrade",
+          Upgrade: "websocket",
+          "Sec-WebSocket-Version": "13",
+          "Sec-WebSocket-Key": Buffer.from("1234567890123456").toString("base64"),
+        },
+      });
+      req.on("response", (res) => {
+        res.resume();
+        resolve(res.statusCode || 0);
+      });
+      req.on("upgrade", (_res, socket) => {
+        socket.destroy();
+        resolve(101);
+      });
+      req.on("error", reject);
+      req.end();
     });
-    req.on("response", (res) => {
-      res.resume();
-      resolve(res.statusCode || 0);
-    });
-    req.on("upgrade", (_res, socket) => {
-      socket.destroy();
-      resolve(101);
-    });
-    req.on("error", reject);
-    req.end();
-  });
-  assert.equal(wsUnauthStatus, 401, "Relay /ws must refuse unauthenticated upgrade with 401");
+    assert.equal(wsUnauthStatus, 401, `Relay ${wsPath} must refuse unauthenticated upgrade with 401`);
+  }
+
+  // Static noVNC bundle assets load without cookies so cross-origin iframes never hit 401 on ES modules/CSS
+  for (const staticNovnc of ["/novnc/app/ui.js", "/novnc/app/styles/base.css"]) {
+    const r = await fetch(`${relayUrl}${staticNovnc}`);
+    assert.equal(r.status, 200, `Static noVNC asset ${staticNovnc} must return 200 on relay port`);
+  }
 
   // 2. /api/system/health remains readable on relay port with authoritative deployEnv + instanceId
   const healthRes: any = await (await fetch(`${relayUrl}/api/system/health`)).json();
@@ -318,6 +370,47 @@ test("dedicated relay listener enforces strict auth on HTTP/WS/noVNC, blocks con
   });
   assert.equal(novncPrefixed.status, 302);
   assert.equal(novncPrefixed.headers.get("location"), "/twinklebot/novnc/vnc.html?autoconnect=true");
+
+  // 4b. noVNC entry HTML sets cross-site iframe cookie under HTTPS and rewrites crossorigin="anonymous" -> "use-credentials"
+  const novncHtmlRes = await fetch(
+    `${relayUrl}/novnc/vnc.html?autoconnect=1&token=${encodeURIComponent(relayToken)}`,
+    { headers: { "X-Forwarded-Proto": "https" } }
+  );
+  assert.equal(novncHtmlRes.status, 200);
+  const novncCookie = novncHtmlRes.headers.get("set-cookie") || "";
+  assert.match(novncCookie, /SameSite=None/i);
+  assert.match(novncCookie, /Secure/i);
+  assert.match(novncCookie, /Partitioned/i);
+  const novncHtmlText = await novncHtmlRes.text();
+  assert.match(novncHtmlText, /crossorigin="use-credentials"/);
+  assert.equal(novncHtmlText.includes('crossorigin="anonymous"'), false);
+
+  // 4c. Authenticated /novnc/websockify upgrades cleanly (101) and strips relay token before forwarding upstream
+  const novncWsStatus = await new Promise<number>((resolve, reject) => {
+    const req = http.request(
+      `${relayUrl}/novnc/websockify?token=${encodeURIComponent(relayToken)}`,
+      {
+        headers: {
+          Connection: "Upgrade",
+          Upgrade: "websocket",
+          "Sec-WebSocket-Version": "13",
+          "Sec-WebSocket-Key": Buffer.from("1234567890123456").toString("base64"),
+        },
+      }
+    );
+    req.on("response", (res) => {
+      res.resume();
+      resolve(res.statusCode || 0);
+    });
+    req.on("upgrade", (_res, socket) => {
+      socket.destroy();
+      resolve(101);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(novncWsStatus, 101);
+  assert.equal(lastUpstreamWsPath.includes("token="), false, "Relay token must not leak upstream");
 
   // 5. Mutating relay config/rotate over relay ingress is strictly blocked (403)
   const mutateCfg = await fetch(`${relayUrl}/api/relay/config`, {

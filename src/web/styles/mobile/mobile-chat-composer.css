@@ -270,6 +270,10 @@
   justify-content: center;
 }
 
+.attachment-chip.is-file.is-uploading {
+  padding: 2px;
+}
+
 .attachment-chip-ext {
   display: inline-flex;
   align-items: center;

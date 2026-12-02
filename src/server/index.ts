@@ -707,7 +707,21 @@ export function createServer({
             pathname === "/api/channels/feishu/webhook")) ||
         (method === "GET" && pathname === "/api/providers/openai-oauth/callback");
 
-      if (relayIngress && !isExternalChannelWebhook) {
+      const isNovncEntryHtml =
+        pathname === "/novnc/vnc.html" ||
+        pathname === "/novnc/vnc_auto.html" ||
+        pathname === "/novnc/vnc_lite.html";
+      const isNovncStaticAsset =
+        (method === "GET" || method === "HEAD") &&
+        pathname.startsWith("/novnc/") &&
+        pathname !== "/novnc/" &&
+        !pathname.includes("..") &&
+        !isNovncEntryHtml &&
+        !pathname.endsWith(".html") &&
+        !pathname.endsWith(".htm") &&
+        !pathname.startsWith("/novnc/websockify");
+
+      if (relayIngress && !isExternalChannelWebhook && !isNovncStaticAsset) {
         const relayAuthorized = deviceAuth.isAuthorized(req, url, {
           allowLoopbackBypass: false,
           relayAccessToken: relayManager.getAccessToken(),
@@ -719,16 +733,18 @@ export function createServer({
         if (
           queryTok &&
           method === "GET" &&
-          (pathname === "/" || pathname === "/index.html" || pathname === "/novnc/vnc.html")
+          (pathname === "/" || pathname === "/index.html" || isNovncEntryHtml)
         ) {
           const isHttps =
             String(req.headers["x-forwarded-proto"] || "").toLowerCase() === "https";
-          res.setHeader(
-            "Set-Cookie",
-            `tb_relay_auth=${encodeURIComponent(queryTok)}; HttpOnly; SameSite=Strict; Path=/${
-              isHttps ? "; Secure" : ""
-            }`
-          );
+          const cookieValue = isNovncEntryHtml
+            ? `tb_relay_auth=${encodeURIComponent(queryTok)}; HttpOnly; Path=/${
+                isHttps ? "; SameSite=None; Secure; Partitioned" : "; SameSite=Lax"
+              }`
+            : `tb_relay_auth=${encodeURIComponent(queryTok)}; HttpOnly; SameSite=Strict; Path=/${
+                isHttps ? "; Secure" : ""
+              }`;
+          res.setHeader("Set-Cookie", cookieValue);
         }
       }
 

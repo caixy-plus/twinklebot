@@ -1241,29 +1241,125 @@ export function applySessionRewoundUI(
 }
 
 /* ==================== COMPOSER & ATTACHMENTS ==================== */
+const FILE_READ_TIMEOUT_MS = 30_000;
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    let settled = false;
+    const makeReadError = (msg: string) => {
+      const err: any = new Error(msg);
+      err.code = "FILE_READ_ERROR";
+      return err;
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        reader.abort();
+      } catch {}
+      reject(makeReadError("file read timed out"));
+    }, FILE_READ_TIMEOUT_MS);
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    reader.onload = () => {
+      finish(() => {
+        const result = typeof reader.result === "string" ? reader.result : "";
+        const commaIdx = result.indexOf(",");
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : "");
+      });
+    };
+    reader.onerror = () => {
+      finish(() => reject(makeReadError(reader.error?.message || "file read failed")));
+    };
+    reader.onabort = () => {
+      finish(() => reject(makeReadError("file read aborted")));
+    };
+    try {
+      reader.readAsDataURL(file);
+    } catch (err: any) {
+      finish(() => reject(makeReadError(err?.message || "file read failed")));
+    }
+  });
+}
+
 export async function uploadAndStageFiles(files: File[]) {
+  const startEpoch = getState().accountEpoch;
   for (const file of files) {
+    if (!file) continue;
+    const fileName = file.name || `paste_${Date.now()}.png`;
     if (file.size > 10 * 1024 * 1024) {
-      showToast(tr("actions.fileTooLarge", { name: file.name }));
+      showToast(tr("actions.fileTooLarge", { name: fileName }));
       continue;
     }
-    const base64 = await new Promise<string>((resolve) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result).split(",")[1] || "");
-      r.readAsDataURL(file);
-    });
-    const activeSessionId = getState().activeSessionId || "";
-    const uploaded = await apiJson("/api/attachments", {
-      method: "POST",
-      body: JSON.stringify({
-        name: file.name || `paste_${Date.now()}.png`,
-        dataBase64: base64,
-        ...(activeSessionId ? { sessionId: activeSessionId } : {}),
-      }),
-    });
+    if (file.size === 0) {
+      showToast(tr("actions.fileEmpty", { name: fileName }));
+      continue;
+    }
+
+    const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setState((prev) => ({
-      pendingAttachments: [...prev.pendingAttachments, uploaded],
+      uploadingAttachments: [...prev.uploadingAttachments, { id: uploadId, name: fileName }],
     }));
+
+    try {
+      const base64 = await readFileAsBase64(file);
+      if (getState().accountEpoch !== startEpoch) return;
+      if (!base64) {
+        showToast(tr("actions.fileReadFailed", { name: fileName }));
+        continue;
+      }
+      const activeSessionId = getState().activeSessionId || "";
+      const uploadTimeoutMs = Math.min(
+        180_000,
+        Math.max(60_000, Math.ceil(file.size / (32 * 1024)) * 1000 + 30_000)
+      );
+      const uploaded = await apiJson("/api/attachments", {
+        method: "POST",
+        timeoutMs: uploadTimeoutMs,
+        suppressSlowWarning: true,
+        skipOfflineEscalation: true,
+        body: JSON.stringify({
+          name: fileName,
+          dataBase64: base64,
+          ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+        }),
+      });
+      if (getState().accountEpoch !== startEpoch) return;
+      setState((prev) => ({
+        pendingAttachments: [...prev.pendingAttachments, uploaded],
+      }));
+    } catch (err: any) {
+      if (err?.code === "STALE_ACCOUNT_EPOCH" || getState().accountEpoch !== startEpoch) {
+        return;
+      }
+      if (err?.code === "FILE_READ_ERROR") {
+        showToast(tr("actions.fileReadFailed", { name: fileName }));
+      } else if (
+        err?.message === "REMOTE_TIMEOUT" ||
+        err?.message === "LAN_TIMEOUT" ||
+        err?.name === "AbortError"
+      ) {
+        showToast(tr("actions.uploadTimeout", { name: fileName }));
+      } else {
+        showToast(
+          tr("actions.uploadFailed", {
+            name: fileName,
+            error: err?.message || tr("actions.requestError"),
+          })
+        );
+      }
+    } finally {
+      setState((prev) => ({
+        uploadingAttachments: prev.uploadingAttachments.filter((u) => u.id !== uploadId),
+      }));
+    }
   }
 }
 
@@ -2997,6 +3093,8 @@ export async function switchAccount(accountId: string, opts: any = {}) {
         sessions: [],
         activeMap: {},
         activeSessionId: null,
+        pendingAttachments: [],
+        uploadingAttachments: [],
         diagnostics: null,
         onlineCloudHosts: [],
         selectedCloudHostId: null,
@@ -3027,6 +3125,8 @@ export async function switchAccount(accountId: string, opts: any = {}) {
     sessions: [],
     activeMap: {},
     activeSessionId: null,
+    pendingAttachments: [],
+    uploadingAttachments: [],
     sessionLoading: false,
     diagnostics: null,
     onlineCloudHosts: [],

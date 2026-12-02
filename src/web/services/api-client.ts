@@ -102,6 +102,8 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
     noTimeout,
     timeoutMs: customTimeoutMs,
     suppressLanOfflineModal,
+    suppressSlowWarning,
+    skipOfflineEscalation,
     ...fetchOptions
   } = options || {};
   const headers: Record<string, string> = { ...(fetchOptions.headers || {}) };
@@ -155,7 +157,7 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
     fetchOptions.signal = runtimeRefs.accountAbortController.signal;
   }
 
-  if (isRemote && !baseSignal?.aborted) {
+  if (isRemote && !suppressSlowWarning && !baseSignal?.aborted) {
     slowTimerId = setTimeout(() => {
       if (reqEpoch === getState().accountEpoch) {
         reportHttpSlowInFlight(accountType, Date.now() - startedAt);
@@ -215,6 +217,7 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
     reportHttpOutcome({
       ok: true,
       elapsedMs: Date.now() - startedAt,
+      suppressSlowWarning: Boolean(suppressSlowWarning),
       accountType,
     });
     return res;
@@ -230,7 +233,7 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
         !callerAborted &&
         (err instanceof TypeError || err?.name === "TypeError");
 
-      if (isTimeoutFailure || isNetworkFailure) {
+      if ((isTimeoutFailure || isNetworkFailure) && !skipOfflineEscalation) {
         reportHttpOutcome({
           ok: false,
           elapsedMs,

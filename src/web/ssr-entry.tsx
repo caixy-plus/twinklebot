@@ -21,6 +21,7 @@ import {
   retryActiveLanConnection,
   switchAccount,
   switchAccountFromGate,
+  uploadAndStageFiles,
 } from "./services/actions.js";
 import {
   apiFetch,
@@ -107,6 +108,7 @@ export {
   switchAccount,
   switchAccountFromGate,
   triggerLanUnreachableFallback,
+  uploadAndStageFiles,
 };
 
 export function renderAppToStaticMarkup(overrides?: Partial<AppState>): string {

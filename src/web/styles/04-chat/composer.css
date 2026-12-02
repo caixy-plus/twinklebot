@@ -64,6 +64,26 @@
   cursor: pointer;
 }
 
+.attachment-chip.is-uploading {
+  opacity: 0.84;
+}
+
+.attachment-chip-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--border-strong, rgba(128, 128, 138, 0.35));
+  border-top-color: var(--accent-blue, #1e86fc);
+  animation: tb-chip-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes tb-chip-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .reply-quote-bar {
   display: flex;
   align-items: center;

@@ -278,12 +278,14 @@ export function reportHttpOutcome({
   elapsedMs,
   timedOut = false,
   networkError = false,
+  suppressSlowWarning = false,
   accountType,
 }: {
   ok: boolean;
   elapsedMs: number;
   timedOut?: boolean;
   networkError?: boolean;
+  suppressSlowWarning?: boolean;
   accountType: ActiveAccountKind;
 }) {
   const thresholds = getNetworkThresholds();
@@ -309,9 +311,13 @@ export function reportHttpOutcome({
       }
       return;
     }
-    if (isRemoteAccountType(accountType) && elapsedMs >= thresholds.slowRequestMs) {
+    if (
+      isRemoteAccountType(accountType) &&
+      elapsedMs >= thresholds.slowRequestMs &&
+      !suppressSlowWarning
+    ) {
       enterWeakStatus(Math.round(elapsedMs), "slow_request", true);
-    } else {
+    } else if (!suppressSlowWarning) {
       settleWeakBackToOnline(Math.round(elapsedMs));
     }
     return;
@@ -341,7 +347,11 @@ export function reportHttpOutcome({
     enterWeakStatus(Math.round(elapsedMs), timedOut ? "timeout" : "network_error", true);
     return;
   }
-  if (timedOut && consecutiveHttpFailures < 2 && cur.status === "online") {
+  if (
+    timedOut &&
+    consecutiveHttpFailures < 2 &&
+    (cur.status === "online" || (cur.status === "weak" && cur.reason === "slow_request"))
+  ) {
     enterWeakStatus(Math.round(elapsedMs), "timeout", true);
     return;
   }
