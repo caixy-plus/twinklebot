@@ -14,6 +14,7 @@ import {
 } from "../services/actions.js";
 import { apiJson } from "../services/api-client.js";
 import { shouldShowAccountDisconnectedGate } from "../services/network-monitor.js";
+import { hasConnectedNodeCapability } from "../services/ota-updater.js";
 import { previewFrameRegistry } from "../state/helpers.js";
 import {
   getState,
@@ -24,6 +25,167 @@ import {
 
 export const DESKTOP_INSPECTOR_COLLAPSE_W = 920;
 export const DESKTOP_SIDEBAR_COMPACT_W = 720;
+
+export interface ShortcutKeyEventLike {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  preventDefault?: () => void;
+}
+
+export function handleGlobalShortcutKeyDown(
+  e: ShortcutKeyEventLike,
+  actions: {
+    openPaletteSearch: () => void;
+    toggleCompactSidebar: () => void;
+    toggleInspector: () => void;
+  }
+): boolean {
+  if (shouldShowAccountDisconnectedGate(getState())) {
+    if ((e.metaKey || e.ctrlKey) && ["k", ",", "\\", "i"].includes(e.key.toLowerCase())) {
+      e.preventDefault?.();
+    }
+    return true;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+    e.preventDefault?.();
+    const s = getState();
+    if (!hasConnectedNodeCapability("vault-inline-v1", { diagnostics: s.diagnostics })) {
+      return true;
+    }
+    if (s.openPopover === "vault") {
+      setState({ openPopover: null });
+      if (typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
+        requestAnimationFrame(() => {
+          (document.getElementById("message-input") as HTMLTextAreaElement | null)?.focus();
+        });
+      }
+    } else {
+      closeAllPopovers();
+      setState({ openPopover: "vault" });
+      if (typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
+        requestAnimationFrame(() => {
+          (document.getElementById("composer-vault-secret-input") as HTMLElement | null)?.focus();
+        });
+      }
+    }
+    return true;
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+    e.preventDefault?.();
+    actions.openPaletteSearch();
+    return true;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+    e.preventDefault?.();
+    openSettingsModal("general");
+    return true;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+    e.preventDefault?.();
+    actions.toggleCompactSidebar();
+    return true;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i" && typeof document !== "undefined") {
+    const activeEl = document.activeElement as HTMLElement | null;
+    const tag = activeEl?.tagName;
+    if (tag !== "INPUT" && tag !== "TEXTAREA" && !activeEl?.isContentEditable) {
+      e.preventDefault?.();
+      actions.toggleInspector();
+      return true;
+    }
+  }
+
+  if (e.key === "Escape") {
+    const s = getState();
+    if (s.imageLightbox.open) {
+      setState({ imageLightbox: { open: false, url: "", alt: "" } });
+      return true;
+    }
+    if (s.traceDrawerOpen) {
+      setState({ traceDrawerOpen: false });
+      return true;
+    }
+    if (s.openPopover === "vault") {
+      closeAllPopovers();
+      if (typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
+        requestAnimationFrame(() => {
+          (document.getElementById("message-input") as HTMLTextAreaElement | null)?.focus();
+        });
+      }
+      return true;
+    }
+    // If there is an active pending approval card, Esc denies it once!
+    const pendingApproval = s.streamItems.find(
+      (item) => item.kind === "approval" && !item.resolved
+    );
+    if (pendingApproval && pendingApproval.kind === "approval" && s.activeSessionId) {
+      setState((prev) => ({
+        streamItems: prev.streamItems.map((it) =>
+          it.kind === "approval" && it.callId === pendingApproval.callId
+            ? {
+                ...it,
+                resolved: true,
+                receiptText: resolveApprovalItemSummary(
+                  pendingApproval.name,
+                  pendingApproval.args,
+                  "deny"
+                ),
+              }
+            : it
+        ),
+      }));
+      apiJson(`/api/approvals/${pendingApproval.callId}`, {
+        method: "POST",
+        body: JSON.stringify({ allow: false }),
+      }).catch(() => {});
+      return true;
+    }
+
+    if (s.replyTarget || s.replyQuote || s.pendingQuotes.length > 0) {
+      setState({
+        replyTarget: null,
+        replyQuote: null,
+        pendingQuotes: [],
+      });
+    }
+    closeAllPopovers();
+    if (s.newChatBarOpen) closeNewChatBar();
+    if (s.botExchangeSheet.open) {
+      setState((prev) => ({
+        botExchangeSheet: { ...prev.botExchangeSheet, open: false },
+      }));
+    }
+    if (s.screenOverlayOpen) closeBotScreenOverlay();
+    if (s.searchModalOpen) setState({ searchModalOpen: false });
+    if (s.appsModalOpen) closeAppsModal();
+    if (s.settingsModal.open) closeSettingsModal();
+    if (s.scheduleModalOpen) setState({ scheduleModalOpen: false, editingScheduleId: null });
+    if (s.botMemoryModal.open) {
+      setState((prev) => ({
+        botMemoryModal: { ...prev.botMemoryModal, open: false },
+      }));
+    }
+    if (s.cloudAccountModal.open) {
+      setState((prev) => ({
+        cloudAccountModal: { ...prev.cloudAccountModal, open: false },
+      }));
+    }
+    if (
+      typeof window !== "undefined" &&
+      !isMobileViewport() &&
+      window.innerWidth < DESKTOP_INSPECTOR_COLLAPSE_W &&
+      s.inspectorOpen
+    ) {
+      setState({ inspectorOpen: false });
+    }
+    return true;
+  }
+
+  return false;
+}
 
 export function useGlobalShortcuts() {
   const preferredSidebarCompactRef = useRef<boolean>(getState().sidebarCompact);
@@ -121,111 +283,13 @@ export function useGlobalShortcuts() {
     };
 
     const handleDocumentKeyDown = (e: KeyboardEvent) => {
-      if (shouldShowAccountDisconnectedGate(getState())) {
-        if ((e.metaKey || e.ctrlKey) && ["k", ",", "\\", "i"].includes(e.key.toLowerCase())) {
-          e.preventDefault();
-        }
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        openPaletteSearch();
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
-        e.preventDefault();
-        openSettingsModal("general");
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
-        e.preventDefault();
-        toggleCompactSidebar();
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i") {
-        const activeEl = document.activeElement as HTMLElement | null;
-        const tag = activeEl?.tagName;
-        if (tag !== "INPUT" && tag !== "TEXTAREA" && !activeEl?.isContentEditable) {
-          e.preventDefault();
-          toggleInspector();
-          return;
-        }
-      }
-
-      if (e.key === "Escape") {
-        const s = getState();
-        if (s.imageLightbox.open) {
-          setState({ imageLightbox: { open: false, url: "", alt: "" } });
-          return;
-        }
-        if (s.traceDrawerOpen) {
-          setState({ traceDrawerOpen: false });
-          return;
-        }
-        // If there is an active pending approval card, Esc denies it once!
-        const pendingApproval = s.streamItems.find(
-          (item) => item.kind === "approval" && !item.resolved
-        );
-        if (pendingApproval && pendingApproval.kind === "approval" && s.activeSessionId) {
-          const sid = s.activeSessionId;
-          setState((prev) => ({
-            streamItems: prev.streamItems.map((it) =>
-              it.kind === "approval" && it.callId === pendingApproval.callId
-                ? {
-                    ...it,
-                    resolved: true,
-                    receiptText: resolveApprovalItemSummary(
-                      pendingApproval.name,
-                      pendingApproval.args,
-                      "deny"
-                    ),
-                  }
-                : it
-            ),
-          }));
-          apiJson(`/api/approvals/${pendingApproval.callId}`, {
-            method: "POST",
-            body: JSON.stringify({ allow: false }),
-          }).catch(() => {});
-          return;
-        }
-
-        if (s.replyTarget || s.replyQuote || s.pendingQuotes.length > 0) {
-          setState({
-            replyTarget: null,
-            replyQuote: null,
-            pendingQuotes: [],
-          });
-        }
-        closeAllPopovers();
-        if (s.newChatBarOpen) closeNewChatBar();
-        if (s.botExchangeSheet.open) {
-          setState((prev) => ({
-            botExchangeSheet: { ...prev.botExchangeSheet, open: false },
-          }));
-        }
-        if (s.screenOverlayOpen) closeBotScreenOverlay();
-        if (s.searchModalOpen) setState({ searchModalOpen: false });
-        if (s.appsModalOpen) closeAppsModal();
-        if (s.settingsModal.open) closeSettingsModal();
-        if (s.scheduleModalOpen) setState({ scheduleModalOpen: false, editingScheduleId: null });
-        if (s.botMemoryModal.open) {
-          setState((prev) => ({
-            botMemoryModal: { ...prev.botMemoryModal, open: false },
-          }));
-        }
-        if (s.cloudAccountModal.open) {
-          setState((prev) => ({
-            cloudAccountModal: { ...prev.cloudAccountModal, open: false },
-          }));
-        }
-        if (
-          !isMobileViewport() &&
-          window.innerWidth < DESKTOP_INSPECTOR_COLLAPSE_W &&
-          s.inspectorOpen
-        ) {
-          setState({ inspectorOpen: false });
-        }
+      if (
+        handleGlobalShortcutKeyDown(e, {
+          openPaletteSearch,
+          toggleCompactSidebar,
+          toggleInspector,
+        })
+      ) {
         return;
       }
 

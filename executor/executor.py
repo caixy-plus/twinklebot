@@ -4,14 +4,17 @@ import getpass
 import hashlib
 import hmac
 import http.server
+import inspect
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -182,8 +185,176 @@ def desktop_env(display: str = None, cdp_port: int = None, profile_dir: str = No
     return env
 
 
-def default_run(argv, input=None, timeout=None, display: str = None, cdp_port: int = None, profile_dir: str = None, cwd: str = None):
+_ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+_DANGEROUS_ENV_VARS = frozenset(
+    {
+        "PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONSTARTUP",
+        "RUBYOPT",
+        "PERL5OPT",
+        "HOME",
+        "USERPROFILE",
+        "SHELL",
+        "COMSPEC",
+        "IFS",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "CDPATH",
+        "PROMPT_COMMAND",
+        "GIT_SSH_COMMAND",
+        "WSLENV",
+        "PATHEXT",
+        "WINDIR",
+        "SYSTEMROOT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+    }
+)
+_DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_", "BASH_FUNC_")
+_REDACTED_SECRET = "[REDACTED_SECRET]"
+_SCRUB_SKIP_BLOB_KEYS = frozenset({"png_base64", "image_base64", "screenshot_base64"})
+
+
+def validate_env_var_name(name) -> str:
+    if not isinstance(name, str) or not _ENV_NAME_RE.match(name):
+        raise ValueError(
+            f"invalid env var name {name!r}: must match ^[A-Z_][A-Z0-9_]{{0,63}}$"
+        )
+    if name in _DANGEROUS_ENV_VARS or any(name.startswith(p) for p in _DANGEROUS_ENV_PREFIXES):
+        raise ValueError(f"dangerous env var name not allowed: {name}")
+    return name
+
+
+def _html_json_escape(val: str) -> str:
+    return val.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def _amp_json_escape(val: str) -> str:
+    return val.replace("&", "\\u0026")
+
+
+def _lower_pct_escape(val: str) -> str:
+    return re.sub(r"%[0-9A-Fa-f]{2}", lambda m: m.group(0).lower(), val)
+
+
+def _build_secret_scrub_pattern(secrets, exact_secrets=None):
+    if not secrets and not exact_secrets:
+        return None
+    variants = set()
+    for s in secrets or ():
+        if not isinstance(s, str) or len(s) < 6:
+            continue
+        raw_bytes = s.encode("utf-8")
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        b64u = base64.urlsafe_b64encode(raw_bytes).decode("ascii")
+        q_strict = urllib.parse.quote(s, safe="")
+        q_default = urllib.parse.quote(s)
+        q_plus = urllib.parse.quote_plus(s)
+        json_ascii = json.dumps(s)[1:-1]
+        json_utf8 = json.dumps(s, ensure_ascii=False)[1:-1]
+        candidates = (
+            s,
+            b64,
+            b64.rstrip("="),
+            b64u,
+            b64u.rstrip("="),
+            q_strict,
+            _lower_pct_escape(q_strict),
+            q_default,
+            _lower_pct_escape(q_default),
+            q_plus,
+            _lower_pct_escape(q_plus),
+            json_ascii,
+            _amp_json_escape(json_ascii),
+            _html_json_escape(json_ascii),
+            json_utf8,
+            _amp_json_escape(json_utf8),
+            _html_json_escape(json_utf8),
+        )
+        for v in candidates:
+            if v and len(v) >= 6:
+                variants.add(v)
+        if "\n" in s:
+            for line in s.splitlines():
+                trimmed_line = line.strip()
+                if len(trimmed_line) >= 16 and not trimmed_line.startswith("-----"):
+                    variants.add(trimmed_line)
+    for s in exact_secrets or ():
+        if isinstance(s, str) and len(s) >= 3:
+            variants.add(s)
+    if not variants:
+        return None
+    ordered = sorted(variants, key=len, reverse=True)
+    return re.compile("|".join(re.escape(v) for v in ordered))
+
+
+def _scrub_secrets_text(text: str, secrets, exact_secrets=None) -> str:
+    if not isinstance(text, str) or not text:
+        return text
+    pattern = _build_secret_scrub_pattern(secrets, exact_secrets=exact_secrets)
+    if pattern is None:
+        return text
+    return pattern.sub(lambda _m: _REDACTED_SECRET, text)
+
+
+def _scrub_secrets_deep_with_pattern(obj, pattern):
+    if isinstance(obj, str):
+        return pattern.sub(lambda _m: _REDACTED_SECRET, obj) if obj else obj
+    if isinstance(obj, dict):
+        return {
+            k: (
+                v
+                if (k in _SCRUB_SKIP_BLOB_KEYS and isinstance(v, str))
+                else _scrub_secrets_deep_with_pattern(v, pattern)
+            )
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_scrub_secrets_deep_with_pattern(v, pattern) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_scrub_secrets_deep_with_pattern(v, pattern) for v in obj)
+    return obj
+
+
+def _scrub_secrets_deep(obj, secrets, exact_secrets=None):
+    pattern = _build_secret_scrub_pattern(secrets, exact_secrets=exact_secrets)
+    if pattern is None:
+        return obj
+    return _scrub_secrets_deep_with_pattern(obj, pattern)
+
+
+def default_run(
+    argv,
+    input=None,
+    timeout=None,
+    display: str = None,
+    cdp_port: int = None,
+    profile_dir: str = None,
+    cwd: str = None,
+    extra_env: dict = None,
+):
     env = desktop_env(display=display, cdp_port=cdp_port, profile_dir=profile_dir)
+    if extra_env:
+        if not isinstance(extra_env, dict):
+            raise ValueError("extra_env must be an object")
+        for k, v in extra_env.items():
+            validate_env_var_name(k)
+            if not isinstance(v, str):
+                raise ValueError(f"extra_env[{k}] must be a string")
+            env[k] = v
     run_cwd = cwd if (cwd and os.path.isdir(cwd)) else None
     if input is not None:
         return subprocess.run(
@@ -2442,14 +2613,18 @@ function collectGbSnapshot(maxElements, maxText) {
 
     const tag = c.tag;
     const role = el.getAttribute('role') || c.inpType || tag;
+    const isSens = (c.inpType === 'password') || Boolean(
+      (el.dataset && (el.dataset.tbSensitive === '1' || el.dataset.gbSensitive === '1')) ||
+      (el.getAttribute && (el.getAttribute('data-tb-sensitive') === '1' || el.getAttribute('data-gb-sensitive') === '1'))
+    );
     const rawName = (
-      el.innerText ||
+      (isSens ? '' : el.innerText) ||
       el.getAttribute('aria-label') ||
       el.getAttribute('placeholder') ||
       el.getAttribute('title') ||
       el.getAttribute('alt') ||
       el.getAttribute('name') ||
-      el.value ||
+      (isSens ? '' : el.value) ||
       ''
     ).replace(/\s+/g, ' ').trim().slice(0, 80);
 
@@ -2479,7 +2654,7 @@ function collectGbSnapshot(maxElements, maxText) {
     }
 
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      item.value = c.inpType === 'password' ? (el.value ? '***' : '') : String(el.value || '').slice(0, 80);
+      item.value = isSens ? (el.value ? '***' : '') : String(el.value || '').slice(0, 80);
       const ph = el.getAttribute('placeholder');
       if (ph) item.placeholder = String(ph).slice(0, 60);
     }
@@ -2545,13 +2720,18 @@ function collectGbSnapshot(maxElements, maxText) {
     }
     if (ae && ae !== docBody && ae !== docEl) {
       const ftag = (ae.tagName || '').toLowerCase();
+      const ftype = ftag === 'input' ? String((ae.getAttribute && ae.getAttribute('type')) || '').toLowerCase() : '';
+      const aeSens = (ftype === 'password') || Boolean(
+        (ae.dataset && (ae.dataset.tbSensitive === '1' || ae.dataset.gbSensitive === '1')) ||
+        (ae.getAttribute && (ae.getAttribute('data-tb-sensitive') === '1' || ae.getAttribute('data-gb-sensitive') === '1'))
+      );
       focused = {
         ref: ae.getAttribute ? (ae.getAttribute('data-gb-ref') || null) : null,
         tag: ftag,
         role: (ae.getAttribute && ae.getAttribute('role')) || ftag,
         name: String(
           (ae.getAttribute && (ae.getAttribute('aria-label') || ae.getAttribute('placeholder') || ae.getAttribute('name'))) ||
-          ae.innerText ||
+          (aeSens ? '' : ae.innerText) ||
           ''
         ).replace(/\s+/g, ' ').trim().slice(0, 60),
       };
@@ -2877,33 +3057,115 @@ class Actions:
         self.run(["wmctrl", "-i", "-a", str(win_id)])
         return {"ok": True}
 
-    def shell(self, command, timeout=120):
+    def shell(self, command, timeout=120, extra_env=None, extra_files=None):
         if not isinstance(command, str):
             raise TypeError("command must be a string")
-        if not isinstance(timeout, (int, float)) or timeout <= 0:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
             raise ValueError("timeout must be a positive number")
 
+        merged_extra_env = {}
+        secret_values = []
+        validated_files = []
+
+        if extra_env is not None:
+            if not isinstance(extra_env, dict):
+                raise ValueError("extra_env must be an object")
+            for k, v in extra_env.items():
+                validate_env_var_name(k)
+                if not isinstance(v, str):
+                    raise ValueError(f"extra_env[{k}] must be a string")
+                merged_extra_env[k] = v
+                if v:
+                    secret_values.append(v)
+
+        if extra_files is not None:
+            if not isinstance(extra_files, list):
+                raise ValueError("extra_files must be a list")
+            for item in extra_files:
+                if not isinstance(item, dict):
+                    raise ValueError("each extra_files entry must be an object")
+                env_var = item.get("env_var") if "env_var" in item else item.get("envVar")
+                validate_env_var_name(env_var)
+                content = item.get("content")
+                if not isinstance(content, str):
+                    raise ValueError(f"extra_files content for {env_var} must be a string")
+                raw_hint = item.get("filename_hint") if "filename_hint" in item else item.get("filenameHint")
+                base_hint = os.path.basename(str(raw_hint or "secret")).strip()
+                safe_hint = re.sub(r"[^A-Za-z0-9._-]", "_", base_hint).lstrip(".") or "secret"
+                safe_hint = safe_hint[:64]
+                validated_files.append((env_var, content, safe_hint))
+                if content:
+                    secret_values.append(content)
+
+        tmp_dir = None
         try:
-            proc = self.run(["bash", "-lc", command], timeout=timeout)
-            stdout = (
-                proc.stdout.decode("utf-8", errors="replace")
-                if isinstance(proc.stdout, bytes)
-                else str(proc.stdout or "")
-            )
-            stderr = (
-                proc.stderr.decode("utf-8", errors="replace")
-                if isinstance(proc.stderr, bytes)
-                else str(proc.stderr or "")
-            )
-            returncode = proc.returncode
-        except subprocess.TimeoutExpired as e:
-            stdout = e.stdout or ""
-            if isinstance(stdout, bytes):
-                stdout = stdout.decode("utf-8", errors="replace")
-            else:
-                stdout = str(stdout)
-            stderr = f"timed out after {timeout}s"
-            returncode = 124
+            if validated_files:
+                tmp_dir = tempfile.mkdtemp(prefix="twinklebot-secret-")
+                os.chmod(tmp_dir, 0o700)
+                for idx, (env_var, content, safe_hint) in enumerate(validated_files):
+                    fpath = os.path.join(tmp_dir, f"{idx:02d}_{safe_hint}")
+                    fd = os.open(fpath, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        os.chmod(fpath, 0o600)
+                        data = content.encode("utf-8")
+                        view = memoryview(data)
+                        written = 0
+                        while written < len(data):
+                            written += os.write(fd, view[written:])
+                    finally:
+                        os.close(fd)
+                    merged_extra_env[env_var] = fpath
+
+            argv = ["bash", "-lc", command]
+            try:
+                if self._custom_run is None:
+                    proc = default_run(
+                        argv,
+                        timeout=timeout,
+                        display=self.display,
+                        cdp_port=self.cdp_port,
+                        profile_dir=self.profile_dir,
+                        cwd=self.cwd,
+                        extra_env=(merged_extra_env or None),
+                    )
+                else:
+                    run_kwargs = {"timeout": timeout}
+                    if merged_extra_env:
+                        try:
+                            params = inspect.signature(self.run).parameters
+                            if "extra_env" in params or any(
+                                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                            ):
+                                run_kwargs["extra_env"] = merged_extra_env
+                        except (TypeError, ValueError):
+                            pass
+                    proc = self.run(argv, **run_kwargs)
+                stdout = (
+                    proc.stdout.decode("utf-8", errors="replace")
+                    if isinstance(proc.stdout, bytes)
+                    else str(proc.stdout or "")
+                )
+                stderr = (
+                    proc.stderr.decode("utf-8", errors="replace")
+                    if isinstance(proc.stderr, bytes)
+                    else str(proc.stderr or "")
+                )
+                returncode = proc.returncode
+            except subprocess.TimeoutExpired as e:
+                stdout = e.stdout or ""
+                if isinstance(stdout, bytes):
+                    stdout = stdout.decode("utf-8", errors="replace")
+                else:
+                    stdout = str(stdout)
+                stderr = f"timed out after {timeout}s"
+                returncode = 124
+        finally:
+            if tmp_dir:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        if secret_values:
+            stdout = _scrub_secrets_text(stdout, secret_values)
+            stderr = _scrub_secrets_text(stderr, secret_values)
 
         truncated = (len(stdout) > MAX_SHELL_OUTPUT) or (len(stderr) > MAX_SHELL_OUTPUT)
         return {
@@ -3533,7 +3795,7 @@ return snap;
             raise RuntimeError("Failed to execute browser_click")
         return res
 
-    def browser_type(self, ref, text, submit=False, clear=True):
+    def browser_type(self, ref, text, submit=False, clear=True, sensitive=False):
         norm_ref = normalize_element_ref(ref)
         if not isinstance(text, str):
             raise TypeError("text must be a string")
@@ -3541,6 +3803,33 @@ return snap;
             raise ValueError("submit must be a boolean")
         if not isinstance(clear, bool):
             raise ValueError("clear must be a boolean")
+        if not isinstance(sensitive, bool):
+            raise ValueError("sensitive must be a boolean")
+
+        exact_secrets = [text] if (sensitive and len(text) >= 3) else None
+
+        def _maybe_scrub(payload):
+            if sensitive and text:
+                is_error_payload = isinstance(payload, dict) and (
+                    payload.get("ok") is False or bool(payload.get("error"))
+                )
+                return _scrub_secrets_deep(
+                    payload,
+                    [text],
+                    exact_secrets=(exact_secrets if is_error_payload else None),
+                )
+            return payload
+
+        def _scrubbed_exception(exc):
+            if sensitive and text:
+                orig_msg = str(exc)
+                scrubbed_msg = _scrub_secrets_text(orig_msg, [text], exact_secrets=exact_secrets)
+                if scrubbed_msg != orig_msg:
+                    try:
+                        return type(exc)(scrubbed_msg)
+                    except Exception:
+                        return RuntimeError(scrubbed_msg)
+            return None
 
         if self.cdp_eval is default_cdp_eval:
             def run_type(call):
@@ -3569,6 +3858,10 @@ if (!editable) {{
     ok: false,
     error: 'element ' + ref + ' (<' + tag + '>) is not an editable input field; call browser_snapshot and pick an input ref'
   }};
+}}
+if ({json.dumps(sensitive)}) {{
+  try {{ el.dataset.tbSensitive = '1'; }} catch (e) {{}}
+  try {{ el.setAttribute('data-tb-sensitive', '1'); }} catch (e) {{}}
 }}
 const inputType = tag === 'input' ? String(el.type || 'text').toLowerCase() : '';
 const isNativeValueInput = tag === 'input' && ['date', 'time', 'month', 'week', 'datetime-local', 'color', 'range'].includes(inputType);
@@ -3624,9 +3917,11 @@ return {{ ok: true, actual_value: String(el.value ?? ''), input_type: String(el.
                         or (input_type in ("date", "time", "month", "week", "datetime-local") and clear and actual_value != text_trimmed)
                         or (input_type == "color" and actual_value.lower() != text_trimmed.lower())
                     ):
+                        disp_text = "[REDACTED_SECRET]" if sensitive else repr(text_str)
+                        disp_actual = "[REDACTED_SECRET]" if sensitive else repr(actual_value)
                         return {
                             "ok": False,
-                            "error": f'browser_type failed to set <input type="{input_type}"> value to {text_str!r} (actual value: {actual_value!r}); verify required format (e.g. YYYY-MM-DD for date)',
+                            "error": f'browser_type failed to set <input type="{input_type}"> value to {disp_text} (actual value: {disp_actual}); verify required format (e.g. YYYY-MM-DD for date)',
                         }
                 else:
                     if info.get("visible"):
@@ -3703,24 +3998,34 @@ return collectGbSnapshot(80, 3000);
                 before_url = info.get("before_url") or ""
                 if submit and before_url and snap.get("url") and snap.get("url") != before_url and snap.get("element_count", 0) == 0:
                     return {"_navigated_retry": True}
-                snap["typed"] = {"ref": norm_ref, "submit": submit, **({"value": actual_value} if actual_value is not None else {})}
+                snap["typed"] = {
+                    "ref": norm_ref,
+                    "submit": submit,
+                    **({"value": actual_value} if (actual_value is not None and not sensitive) else {}),
+                }
                 return snap
 
-            res = self.cdp_session(run_type)
-            if isinstance(res, dict) and res.get("_delegate_select"):
-                return self.browser_select(norm_ref, value=text, label=text)
-            if isinstance(res, dict) and res.get("_navigated_retry"):
-                self._wait_for_page_settle(max_polls=20, poll_sec=0.25, require_content=True)
-                snap_expr = f"""(function() {{
+            try:
+                res = self.cdp_session(run_type)
+                if isinstance(res, dict) and res.get("_delegate_select"):
+                    return _maybe_scrub(self.browser_select(norm_ref, value=text, label=text))
+                if isinstance(res, dict) and res.get("_navigated_retry"):
+                    self._wait_for_page_settle(max_polls=20, poll_sec=0.25, require_content=True)
+                    snap_expr = f"""(function() {{
 {_JS_SNAPSHOT_HELPER}
 return collectGbSnapshot(80, 3000);
 }})()"""
-                snap = self.cdp_session(lambda call: _eval_on_session(call, snap_expr))
-                if not isinstance(snap, dict):
-                    raise RuntimeError("Failed to collect browser snapshot after type navigation")
-                snap["typed"] = {"ref": norm_ref, "submit": submit}
-                return self._attach_snapshot_meta(snap)
-            return res
+                    snap = self.cdp_session(lambda call: _eval_on_session(call, snap_expr))
+                    if not isinstance(snap, dict):
+                        raise RuntimeError("Failed to collect browser snapshot after type navigation")
+                    snap["typed"] = {"ref": norm_ref, "submit": submit}
+                    return _maybe_scrub(self._attach_snapshot_meta(snap))
+                return _maybe_scrub(res)
+            except Exception as exc:
+                scrubbed_exc = _scrubbed_exception(exc)
+                if scrubbed_exc is not None:
+                    raise scrubbed_exc from None
+                raise
 
         expr = f"""(async function() {{
 {_JS_SNAPSHOT_HELPER}
@@ -3728,6 +4033,7 @@ const ref = {json.dumps(norm_ref)};
 const text = {json.dumps(text)};
 const submit = {json.dumps(submit)};
 const clear = {json.dumps(clear)};
+const sensitive = {json.dumps(sensitive)};
 const hit = findGbRef(ref);
 if (!hit || !hit.el) {{
   return {{
@@ -3736,6 +4042,10 @@ if (!hit || !hit.el) {{
   }};
 }}
 const el = hit.el;
+if (sensitive) {{
+  try {{ el.dataset.tbSensitive = '1'; }} catch (e) {{}}
+  try {{ el.setAttribute('data-tb-sensitive', '1'); }} catch (e) {{}}
+}}
 el.scrollIntoView({{ block: 'center', inline: 'center', behavior: 'instant' }});
 try {{ el.focus(); }} catch (e) {{}}
 const tag = (el.tagName || '').toLowerCase();
@@ -3777,7 +4087,7 @@ if (isNativeValueInput && text.length > 0 && clear) {{
   if ((['date', 'time', 'month', 'week', 'datetime-local'].includes(inputType) && actualValue !== trimmed) || (inputType === 'color' && actualValue.toLowerCase() !== trimmed.toLowerCase())) {{
     return {{
       ok: false,
-      error: 'browser_type failed to set <input type="' + inputType + '"> value to ' + JSON.stringify(text) + ' (actual value: ' + JSON.stringify(actualValue) + '; verify required format)'
+      error: 'browser_type failed to set <input type="' + inputType + '"> value to ' + (sensitive ? '"[REDACTED_SECRET]"' : JSON.stringify(text)) + ' (actual value: ' + (sensitive ? '"[REDACTED_SECRET]"' : JSON.stringify(actualValue)) + '; verify required format)'
     }};
   }}
 }}
@@ -3805,10 +4115,16 @@ const snap = collectGbSnapshot(80, 3000);
 snap.typed = {{ ref: ref, submit: submit }};
 return snap;
 }})()"""
-        res = self.cdp_eval(expr)
-        if not isinstance(res, dict):
-            raise RuntimeError("Failed to execute browser_type")
-        return res
+        try:
+            res = self.cdp_eval(expr)
+            if not isinstance(res, dict):
+                raise RuntimeError("Failed to execute browser_type")
+            return _maybe_scrub(res)
+        except Exception as exc:
+            scrubbed_exc = _scrubbed_exception(exc)
+            if scrubbed_exc is not None:
+                raise scrubbed_exc from None
+            raise
 
     def browser_scroll(self, direction="down", amount=600, ref=None):
         dir_norm = str(direction or "down").strip().lower()
@@ -4243,6 +4559,35 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
             or ""
         ).strip()
 
+    @staticmethod
+    def _collect_request_secrets(body) -> list:
+        secrets = []
+        if not isinstance(body, dict):
+            return secrets
+        extra_env = body.get("extra_env")
+        if isinstance(extra_env, dict):
+            for v in extra_env.values():
+                if isinstance(v, str) and v:
+                    secrets.append(v)
+        extra_files = body.get("extra_files")
+        if isinstance(extra_files, list):
+            for item in extra_files:
+                if isinstance(item, dict):
+                    c = item.get("content")
+                    if isinstance(c, str) and c:
+                        secrets.append(c)
+        if body.get("sensitive") is True and isinstance(body.get("text"), str) and body.get("text"):
+            secrets.append(body["text"])
+        return secrets
+
+    @staticmethod
+    def _collect_request_exact_secrets(body) -> list:
+        if not isinstance(body, dict):
+            return []
+        if body.get("sensitive") is True and isinstance(body.get("text"), str) and len(body["text"]) >= 3:
+            return [body["text"]]
+        return []
+
     def do_POST(self):
         if not self.check_auth():
             self.send_json(401, {"error": "unauthorized"})
@@ -4250,6 +4595,7 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
 
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        body = None
 
         try:
             body = self.parse_body()
@@ -4379,7 +4725,20 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
                     if "command" not in body:
                         raise ValueError("missing command")
                     timeout = body.get("timeout", 120)
-                    res = actions.shell(body["command"], timeout=timeout)
+                    extra_env = body.get("extra_env")
+                    extra_files = body.get("extra_files")
+                    shell_kwargs = {"timeout": timeout}
+                    if extra_env is not None:
+                        if not isinstance(extra_env, dict):
+                            raise ValueError("extra_env must be an object")
+                        if extra_env:
+                            shell_kwargs["extra_env"] = extra_env
+                    if extra_files is not None:
+                        if not isinstance(extra_files, list):
+                            raise ValueError("extra_files must be a list")
+                        if extra_files:
+                            shell_kwargs["extra_files"] = extra_files
+                    res = actions.shell(body["command"], **shell_kwargs)
                 elif path == "/read":
                     if "path" not in body:
                         raise ValueError("missing path")
@@ -4434,12 +4793,27 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
                         raise ValueError("missing ref or text")
                     submit = body.get("submit", False)
                     clear = body.get("clear", True)
-                    res = actions.browser_type(
-                        ref=body["ref"],
-                        text=body["text"],
-                        submit=submit,
-                        clear=clear,
-                    )
+                    raw_sensitive = body.get("sensitive", False)
+                    if raw_sensitive is None:
+                        raw_sensitive = False
+                    if not isinstance(raw_sensitive, bool):
+                        raise ValueError("sensitive must be a boolean")
+                    type_kwargs = {
+                        "ref": body["ref"],
+                        "text": body["text"],
+                        "submit": submit,
+                        "clear": clear,
+                    }
+                    if raw_sensitive:
+                        try:
+                            params = inspect.signature(actions.browser_type).parameters
+                            if "sensitive" in params or any(
+                                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                            ):
+                                type_kwargs["sensitive"] = True
+                        except (TypeError, ValueError):
+                            type_kwargs["sensitive"] = True
+                    res = actions.browser_type(**type_kwargs)
                 elif path == "/browser/tabs":
                     action = body.get("action", "list")
                     url = body.get("url")
@@ -4531,11 +4905,20 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json(200, res)
 
         except (ValueError, TypeError, KeyError) as e:
-            self.send_json(400, {"error": str(e)})
+            secrets = self._collect_request_secrets(body)
+            exact_secrets = self._collect_request_exact_secrets(body)
+            msg = _scrub_secrets_text(str(e), secrets, exact_secrets=exact_secrets) if (secrets or exact_secrets) else str(e)
+            self.send_json(400, {"error": msg})
         except PermissionError as e:
-            self.send_json(403, {"error": str(e)})
+            secrets = self._collect_request_secrets(body)
+            exact_secrets = self._collect_request_exact_secrets(body)
+            msg = _scrub_secrets_text(str(e), secrets, exact_secrets=exact_secrets) if (secrets or exact_secrets) else str(e)
+            self.send_json(403, {"error": msg})
         except Exception as e:
-            self.send_json(500, {"error": str(e)})
+            secrets = self._collect_request_secrets(body)
+            exact_secrets = self._collect_request_exact_secrets(body)
+            msg = _scrub_secrets_text(str(e), secrets, exact_secrets=exact_secrets) if (secrets or exact_secrets) else str(e)
+            self.send_json(500, {"error": msg})
 
 
 class ExecutorServer(http.server.ThreadingHTTPServer):

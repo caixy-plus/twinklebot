@@ -22,9 +22,59 @@ export interface SsrTestModule {
     clientOnly?: boolean
   ) => void;
   handleRealtimePayload: (payload: any) => void;
+  applySessionRedactedToState: (prev: any, sessionId: string, payload?: any) => any;
+  applySessionRedactedUI: (sessionId: string, payload?: any) => Promise<void>;
+  handleGlobalShortcutKeyDown: (e: any, actions: any) => boolean;
+  handleComposerEscapeKey: (e?: { preventDefault?: () => void; stopPropagation?: () => void }) => boolean;
+  shouldSubmitComposerVaultOnEnter: (
+    e: {
+      key: string;
+      shiftKey?: boolean;
+      keyCode?: number;
+      timeStamp?: number;
+      nativeEvent?: { isComposing?: boolean; keyCode?: number };
+    },
+    kind: string,
+    lastCompEndAt?: number | null
+  ) => boolean;
+  resolveVaultDeepLinkTransition: (opts: {
+    open: boolean;
+    activeTab: string;
+    selectedVaultItemId: string | null;
+    handledVaultItemId: string | null;
+    vaultItems: any[];
+    vaultTab: string;
+    vaultKindFilter: string;
+  }) => {
+    resetHandled: boolean;
+    nextHandledId: string | null;
+    target: any | null;
+    statePatch: Record<string, any> | null;
+  };
+  revealVaultSecretForEditor: (opts: {
+    editingVaultId: string | null;
+    vaultPasswordTouched: boolean;
+    revealFn?: (id: string) => Promise<any>;
+    setVaultPassword: (val: string) => void;
+    setVaultPasswordVisible: (visible: boolean) => void;
+    setVaultExtraFields: (rows: Array<{ key: string; value: string }>) => void;
+    setVaultExtraFieldsRevealed: (revealed: boolean) => void;
+    setVaultRevealing: (revealing: boolean) => void;
+    onError: (err: any) => void;
+  }) => Promise<boolean>;
+  spliceTextAtRange: (current: string, token: string, range?: { start: number; end: number } | null) => { nextText: string; nextCursor: number };
+  insertTextAtComposerCursor: (token: string, range?: { start: number; end: number }) => { nextText: string; nextCursor: number };
+  stageVaultItem: (payload: any) => Promise<any>;
+  createActiveVaultItemFromComposer: (payload: any) => Promise<any>;
+  promoteVaultItem: (id: string, patch?: any) => Promise<any>;
+  clearStagingVaultItems: () => Promise<any>;
+  openVaultItemInSettings: (vaultId: string) => void;
+  tokenizeInlineMarkdown: (input?: string, depth?: number) => any[];
   markLanReachable: () => void;
   retryActiveLanConnection: (epoch?: number) => Promise<boolean>;
   reloadWorkspaceForActiveAccount: (epoch?: number) => Promise<void>;
+  disconnectRealtimeTransport: () => void;
+  clearNetworkMonitorTimers: () => void;
   renderEmptyState: () => void;
   switchAccount: (accountId: string, opts?: any) => Promise<void>;
   reduceSessionEvent: (

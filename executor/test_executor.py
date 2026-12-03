@@ -1,7 +1,9 @@
 import base64
+import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -11,6 +13,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -20,17 +23,21 @@ try:
         DisplayManager,
         ExecutorHandler,
         ExecutorServer,
+        MAX_SHELL_OUTPUT,
         MAX_TRANSFER_CHUNK_BYTES,
         TabManager,
         _JS_SNAPSHOT_HELPER,
         _default_tcp_open,
         _read_proc_listening_ports,
+        _scrub_secrets_deep,
+        _scrub_secrets_text,
         cdp_ws_call,
         close_redundant_blank_tabs,
         display_resources,
         make_server,
         normalize_element_ref,
         select_cdp_page_target,
+        validate_env_var_name,
     )
 except ImportError:
     from executor.executor import (
@@ -39,17 +46,21 @@ except ImportError:
         DisplayManager,
         ExecutorHandler,
         ExecutorServer,
+        MAX_SHELL_OUTPUT,
         MAX_TRANSFER_CHUNK_BYTES,
         TabManager,
         _JS_SNAPSHOT_HELPER,
         _default_tcp_open,
         _read_proc_listening_ports,
+        _scrub_secrets_deep,
+        _scrub_secrets_text,
         cdp_ws_call,
         close_redundant_blank_tabs,
         display_resources,
         make_server,
         normalize_element_ref,
         select_cdp_page_target,
+        validate_env_var_name,
     )
 
 
@@ -2129,6 +2140,645 @@ class TestAutomationUpgrades(unittest.TestCase):
             self.assertIn("stale-999", res["error"])
             self.assertEqual(res["tab_count"], 2)
             self.assertEqual([t["target_id"] for t in res["tabs"]], ["tab-1", "tab-2"])
+
+
+class TestSecretIsolation(unittest.TestCase):
+    @staticmethod
+    def _post_json(port, path, body, token="secret-tok"):
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=data,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    def test_validate_env_var_name_whitelist_and_blocklist(self):
+        for ok_name in ("OPENAI_API_KEY", "_PRIVATE_1", "A", "K_" + "X" * 62):
+            self.assertEqual(validate_env_var_name(ok_name), ok_name)
+
+        invalid_names = [
+            "",
+            "lowercase_key",
+            "1STARTS_WITH_DIGIT",
+            "BAD-DASH",
+            "BAD SPACE",
+            "A" * 65,
+            None,
+            123,
+        ]
+        for bad in invalid_names:
+            with self.assertRaises(ValueError):
+                validate_env_var_name(bad)
+
+        dangerous_names = [
+            "PATH",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "LD_AUDIT",
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_LIBRARY_PATH",
+            "DYLD_FRAMEWORK_PATH",
+            "NODE_OPTIONS",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONSTARTUP",
+            "RUBYOPT",
+            "PERL5OPT",
+            "HOME",
+            "SHELL",
+            "IFS",
+            "ENV",
+            "BASH_ENV",
+            "BASH_FUNC_myfunc",
+            "ZDOTDIR",
+            "CDPATH",
+            "PROMPT_COMMAND",
+            "GIT_SSH_COMMAND",
+            "WSLENV",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "COMSPEC",
+            "PATHEXT",
+            "WINDIR",
+            "SYSTEMROOT",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+        ]
+        for dangerous in dangerous_names:
+            with self.assertRaises(ValueError):
+                validate_env_var_name(dangerous)
+            with self.assertRaises(ValueError):
+                Actions(FakeRun()).shell("echo hi", extra_env={dangerous: "val"})
+
+    def test_multi_encoding_scrubbing_helpers(self):
+        # Includes '/', '+', '=', '&', '"', '\n', and non-6-char padding to exercise all variants
+        secret = 'sk-prod/test+key=abc&123"line\nend'
+        b64_padded = base64.b64encode(secret.encode("utf-8")).decode("ascii")
+        b64_unpadded = b64_padded.rstrip("=")
+        b64u_padded = base64.urlsafe_b64encode(secret.encode("utf-8")).decode("ascii")
+        b64u_unpadded = b64u_padded.rstrip("=")
+        url_strict = urllib.parse.quote(secret, safe="")
+        url_default = urllib.parse.quote(secret)
+        url_plus = urllib.parse.quote_plus(secret)
+        json_esc = json.dumps(secret)[1:-1]
+
+        sample = " | ".join(
+            [
+                f"raw={secret}",
+                f"b64p={b64_padded}",
+                f"b64u={b64_unpadded}",
+                f"b64up={b64u_padded}",
+                f"b64uu={b64u_unpadded}",
+                f"qs={url_strict}",
+                f"qd={url_default}",
+                f"qp={url_plus}",
+                f"je={json_esc}",
+            ]
+        )
+        scrubbed = _scrub_secrets_text(sample, [secret])
+        self.assertNotIn(secret, scrubbed)
+        self.assertNotIn(b64_padded, scrubbed)
+        self.assertNotIn(b64_unpadded, scrubbed)
+        self.assertNotIn(b64u_padded, scrubbed)
+        self.assertNotIn(b64u_unpadded, scrubbed)
+        self.assertNotIn(url_strict, scrubbed)
+        self.assertNotIn(url_default, scrubbed)
+        self.assertNotIn(url_plus, scrubbed)
+        self.assertNotIn(json_esc, scrubbed)
+        self.assertEqual(scrubbed.count("[REDACTED_SECRET]"), 9)
+        self.assertNotIn("==", scrubbed)
+
+        # HTML-safe JSON unicode escapes (\u0026 / \u003c / \u003e) and lowercase percent-encoding (%2b / %2f)
+        html_secret = '?>?<sk+test/key="1\\2&3\nline2'
+        html_json_amp_only = json.dumps(html_secret)[1:-1].replace("&", "\\u0026")
+        html_json_full = (
+            json.dumps(html_secret)[1:-1]
+            .replace("&", "\\u0026")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+        )
+        url_strict_lower = re.sub(
+            r"%[0-9A-Fa-f]{2}",
+            lambda m: m.group(0).lower(),
+            urllib.parse.quote(html_secret, safe=""),
+        )
+        url_plus_lower = re.sub(
+            r"%[0-9A-Fa-f]{2}",
+            lambda m: m.group(0).lower(),
+            urllib.parse.quote_plus(html_secret),
+        )
+        html_sample = " | ".join(
+            [
+                f"amp={html_json_amp_only}",
+                f"full={html_json_full}",
+                f"ul={url_strict_lower}",
+                f"upl={url_plus_lower}",
+            ]
+        )
+        html_scrubbed = _scrub_secrets_text(html_sample, [html_secret])
+        self.assertNotIn(html_json_amp_only, html_scrubbed)
+        self.assertNotIn(html_json_full, html_scrubbed)
+        self.assertNotIn(url_strict_lower, html_scrubbed)
+        self.assertNotIn(url_plus_lower, html_scrubbed)
+        self.assertEqual(html_scrubbed.count("[REDACTED_SECRET]"), 4)
+
+        # Actions.shell also scrubs HTML-safe JSON and lowercase percent-encoded variants
+        class FakeShellOutRun:
+            def __call__(self, argv, input=None, timeout=30, extra_env=None):
+                out = f"{html_json_amp_only} {html_json_full} {url_strict_lower}".encode("utf-8")
+                return subprocess.CompletedProcess(argv, 0, out, url_plus_lower.encode("utf-8"))
+
+        shell_scrubbed = Actions(FakeShellOutRun()).shell("echo test", extra_env={"API_SECRET": html_secret})
+        self.assertEqual(
+            shell_scrubbed["stdout"],
+            "[REDACTED_SECRET] [REDACTED_SECRET] [REDACTED_SECRET]",
+        )
+        self.assertEqual(shell_scrubbed["stderr"], "[REDACTED_SECRET]")
+
+        # Short secrets (< 6 chars) are ignored by multi-encoding scrubber; large png_base64 blobs are skipped
+        deep_in = {
+            "msg": f"leaked {b64_padded} and short=ok",
+            "nested": [{"url": url_strict}, ("tup", json_esc)],
+            "png_base64": b64_padded,
+        }
+        deep_out = _scrub_secrets_deep(deep_in, [secret, "ok"])
+        self.assertEqual(deep_out["msg"], "leaked [REDACTED_SECRET] and short=ok")
+        self.assertEqual(deep_out["nested"][0]["url"], "[REDACTED_SECRET]")
+        self.assertEqual(deep_out["nested"][1], ("tup", "[REDACTED_SECRET]"))
+        self.assertEqual(deep_out["png_base64"], b64_padded)
+
+    def test_shell_extra_env_and_extra_files_0600_cleanup_and_http_400(self):
+        act = Actions()
+        server = ExecutorServer(("127.0.0.1", 0), ExecutorHandler, act, "secret-tok")
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+
+        api_secret = "sk-live-secret-alpha+beta/998877"
+        ssh_secret = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc123secretKeyLine\n-----END OPENSSH PRIVATE KEY-----\n"
+        expected_api_hash = hashlib.sha256(api_secret.encode("utf-8")).hexdigest()
+        expected_ssh_hash = hashlib.sha256(ssh_secret.encode("utf-8")).hexdigest()
+
+        tmp_root = tempfile.gettempdir()
+        before_dirs = set(glob.glob(os.path.join(tmp_root, "twinklebot-secret-*")))
+
+        try:
+            # 1. Dangerous / invalid env names rejected with 400
+            for bad_env in (
+                "PATH",
+                "LD_PRELOAD",
+                "NODE_OPTIONS",
+                "BASH_FUNC_x",
+                "bad_lower",
+                "GIT_SSH_COMMAND",
+                "WSLENV",
+                "TMPDIR",
+                "TEMP",
+                "TMP",
+            ):
+                st, err = self._post_json(
+                    port,
+                    "/shell",
+                    {"command": "echo hi", "extra_env": {bad_env: api_secret}},
+                )
+                self.assertEqual(st, 400, f"expected 400 for {bad_env}, got {st}: {err}")
+                self.assertNotIn(api_secret, json.dumps(err))
+
+            # 2. Valid extra_env + extra_files (including path traversal filename_hint) via real subprocess
+            cmd = (
+                "python3 -c 'import hashlib, os, stat; "
+                "p = os.environ[\"SSH_KEY_FILE\"]; "
+                "st = os.stat(p); "
+                "dst = os.stat(os.path.dirname(p)); "
+                "data = open(p, \"rb\").read(); "
+                "print(stat.S_IMODE(st.st_mode), stat.S_IMODE(dst.st_mode), os.path.basename(p), "
+                "hashlib.sha256(os.environ[\"TEST_API_KEY\"].encode()).hexdigest(), "
+                "hashlib.sha256(data).hexdigest())'"
+            )
+            st, res = self._post_json(
+                port,
+                "/shell",
+                {
+                    "command": cmd,
+                    "extra_env": {"TEST_API_KEY": api_secret},
+                    "extra_files": [
+                        {
+                            "env_var": "SSH_KEY_FILE",
+                            "content": ssh_secret,
+                            "filename_hint": "../../etc/id_ed25519",
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(st, 200, f"unexpected status {st}: {res}")
+            self.assertEqual(res["exit_code"], 0, res)
+            parts = res["stdout"].strip().split()
+            self.assertEqual(len(parts), 5, res["stdout"])
+            self.assertEqual(int(parts[0]), 0o600)
+            self.assertEqual(int(parts[1]), 0o700)
+            self.assertTrue(parts[2].endswith("id_ed25519"))
+            self.assertNotIn("..", parts[2])
+            self.assertEqual(parts[3], expected_api_hash)
+            self.assertEqual(parts[4], expected_ssh_hash)
+            self.assertNotIn("TEST_API_KEY", os.environ)
+
+            after_dirs = set(glob.glob(os.path.join(tmp_root, "twinklebot-secret-*")))
+            self.assertEqual(after_dirs, before_dirs, f"temp secret dir leaked: {after_dirs - before_dirs}")
+
+            # 3. Temp dir is still cleaned up on TimeoutExpired
+            st_to, res_to = self._post_json(
+                port,
+                "/shell",
+                {
+                    "command": (
+                        "python3 -c 'import os, sys, time; "
+                        "sys.stdout.write(os.environ[\"TEST_API_KEY\"] + \"\\n\"); "
+                        "sys.stdout.flush(); time.sleep(2)'"
+                    ),
+                    "timeout": 0.25,
+                    "extra_env": {"TEST_API_KEY": api_secret},
+                    "extra_files": [{"envVar": "KEY_PATH", "content": ssh_secret, "filenameHint": "key.pem"}],
+                },
+            )
+            self.assertEqual(st_to, 200)
+            self.assertEqual(res_to["exit_code"], 124)
+            self.assertNotIn(api_secret, res_to["stdout"])
+            self.assertIn("[REDACTED_SECRET]", res_to["stdout"])
+            self.assertEqual(set(glob.glob(os.path.join(tmp_root, "twinklebot-secret-*"))), before_dirs)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_shell_scrubs_before_truncation_and_on_exceptions(self):
+        secret = "sk-boundary-secret-xyz/123+456="
+        b64 = base64.b64encode(secret.encode("utf-8")).decode("ascii")
+
+        # Secret straddling byte MAX_SHELL_OUTPUT (20000) must be scrubbed BEFORE [:MAX_SHELL_OUTPUT]
+        prefix = "A" * (MAX_SHELL_OUTPUT - 20)
+        payload = (prefix + secret + "Z" * 100 + "\n" + b64).encode("utf-8")
+
+        class FakeRunWithEnv:
+            def __init__(self, stdout=b"", stderr=b""):
+                self.stdout = stdout
+                self.stderr = stderr
+                self.seen_extra_env = None
+
+            def __call__(self, argv, input=None, timeout=30, extra_env=None):
+                self.seen_extra_env = extra_env
+                return subprocess.CompletedProcess(argv, 1, self.stdout, self.stderr)
+
+        fr = FakeRunWithEnv(
+            stdout=payload,
+            stderr=f"err raw={secret} url={urllib.parse.quote(secret, safe='')}".encode("utf-8"),
+        )
+        res = Actions(fr).shell("echo test", extra_env={"MY_SECRET": secret})
+        self.assertEqual(fr.seen_extra_env, {"MY_SECRET": secret})
+        self.assertTrue(res["truncated"])
+        self.assertEqual(len(res["stdout"]), MAX_SHELL_OUTPUT)
+        self.assertNotIn(secret[:6], res["stdout"])
+        self.assertIn("[REDACTED_SECRET]", res["stdout"][MAX_SHELL_OUTPUT - 30 :])
+        self.assertNotIn(secret, res["stderr"])
+        self.assertNotIn(urllib.parse.quote(secret, safe=""), res["stderr"])
+        self.assertEqual(res["stderr"].count("[REDACTED_SECRET]"), 2)
+
+        # TimeoutExpired with FakeRun (without extra_env parameter) still scrubs stdout & cleans temp dir
+        tmp_root = tempfile.gettempdir()
+        before_dirs = set(glob.glob(os.path.join(tmp_root, "twinklebot-secret-*")))
+
+        def timeout_run_with_secret(argv, input=None, timeout=30):
+            raise subprocess.TimeoutExpired(argv, timeout, output=f"partial={b64}".encode("utf-8"))
+
+        res_to = Actions(timeout_run_with_secret).shell(
+            "sleep 5",
+            timeout=1,
+            extra_files=[{"env_var": "SSH_KEY_FILE", "content": secret}],
+        )
+        self.assertEqual(res_to["exit_code"], 124)
+        self.assertEqual(res_to["stdout"], "partial=[REDACTED_SECRET]")
+        self.assertEqual(set(glob.glob(os.path.join(tmp_root, "twinklebot-secret-*"))), before_dirs)
+
+        # Error raised during self.run still cleans up extra_files temp dir and scrubs do_POST 500 error
+        def exploding_run(argv, input=None, timeout=30):
+            raise RuntimeError(f"boom inside run with {secret}")
+
+        with self.assertRaises(RuntimeError):
+            Actions(exploding_run).shell(
+                "echo x",
+                extra_files=[{"env_var": "SSH_KEY_FILE", "content": secret}],
+            )
+        self.assertEqual(set(glob.glob(os.path.join(tmp_root, "twinklebot-secret-*"))), before_dirs)
+
+        class ExplodingActions(Actions):
+            def shell(self, command, timeout=120, extra_env=None, extra_files=None):
+                raise RuntimeError(f"boom leaking {secret} and {b64}")
+
+        server = ExecutorServer(("127.0.0.1", 0), ExecutorHandler, ExplodingActions(), "secret-tok")
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            st, err = self._post_json(
+                port,
+                "/shell",
+                {"command": "echo x", "extra_env": {"API_KEY": secret}},
+            )
+            self.assertEqual(st, 500)
+            self.assertNotIn(secret, err["error"])
+            self.assertNotIn(b64, err["error"])
+            self.assertEqual(err["error"].count("[REDACTED_SECRET]"), 2)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_browser_type_sensitive_suppresses_leaks_and_snapshot_values(self):
+        # 1. cdp_session native date input failure with sensitive=True (even short <6 char text!)
+        captured_js = []
+
+        def fail_native_session(fn):
+            def fake_call(method, params=None):
+                if method == "Runtime.evaluate":
+                    expr = str((params or {}).get("expression") or "")
+                    captured_js.append(expr)
+                    if "is_native_value_input" in expr:
+                        return {
+                            "result": {
+                                "value": {
+                                    "ok": True,
+                                    "visible": False,
+                                    "before_url": "https://form.test",
+                                    "x": 0,
+                                    "y": 0,
+                                    "tag": "input",
+                                    "input_type": "date",
+                                    "is_native_value_input": True,
+                                }
+                            }
+                        }
+                    if "HTMLInputElement.prototype" in expr:
+                        return {"result": {"value": {"ok": True, "actual_value": "bad-actual", "input_type": "date"}}}
+                return {}
+
+            return fn(fake_call)
+
+        act_fail = Actions(FakeRun(), cdp_session=fail_native_session)
+        res_fail = act_fail.browser_type("e1", "1234", sensitive=True)
+        self.assertFalse(res_fail["ok"])
+        self.assertNotIn("1234", res_fail["error"])
+        self.assertNotIn("bad-actual", res_fail["error"])
+        self.assertIn("[REDACTED_SECRET]", res_fail["error"])
+        self.assertTrue(any("tbSensitive" in expr for expr in captured_js))
+
+        # 2. cdp_session success with sensitive=True omits typed.value and scrubs any echo in snapshot
+        secret_val = "sk-browser-secret-998877"
+        b64_val = base64.b64encode(secret_val.encode("utf-8")).decode("ascii")
+
+        def ok_text_session(fn):
+            def fake_call(method, params=None):
+                if method == "Runtime.evaluate":
+                    expr = str((params or {}).get("expression") or "")
+                    if "is_native_value_input" in expr:
+                        return {
+                            "result": {
+                                "value": {
+                                    "ok": True,
+                                    "visible": True,
+                                    "before_url": "https://login.test",
+                                    "x": 50,
+                                    "y": 60,
+                                    "tag": "input",
+                                    "input_type": "text",
+                                    "is_native_value_input": False,
+                                }
+                            }
+                        }
+                    if "const current =" in expr:
+                        return {"result": {"value": {"checked": True, "actual_value": secret_val}}}
+                    if "collectGbSnapshot" in expr:
+                        return {
+                            "result": {
+                                "value": {
+                                    "ok": True,
+                                    "url": "https://login.test",
+                                    "title": "Login",
+                                    "element_count": 1,
+                                    "elements": [{"ref": "e1", "tag": "input", "value": "***"}],
+                                    "text_excerpt": f"debug echo {b64_val}",
+                                }
+                            }
+                        }
+                return {}
+
+            return fn(fake_call)
+
+        act_ok = Actions(FakeRun(), cdp_session=ok_text_session)
+        res_ok = act_ok.browser_type("e1", secret_val, sensitive=True)
+        self.assertTrue(res_ok["ok"])
+        self.assertNotIn("value", res_ok["typed"])
+        self.assertNotIn(secret_val, json.dumps(res_ok))
+        self.assertNotIn(b64_val, json.dumps(res_ok))
+        self.assertIn("[REDACTED_SECRET]", res_ok["text_excerpt"])
+
+        # 3. cdp_eval fallback path sets tbSensitive and masks native error echo
+        eval_calls = []
+
+        def fake_cdp_eval(expr):
+            eval_calls.append(expr)
+            return {"ok": False, "error": f"echo {secret_val}"}
+
+        res_eval = Actions(FakeRun(), cdp_eval=fake_cdp_eval).browser_type("e2", secret_val, sensitive=True)
+        self.assertTrue(any("const sensitive = true;" in e and "tbSensitive" in e for e in eval_calls))
+        self.assertNotIn(secret_val, res_eval["error"])
+        self.assertIn("[REDACTED_SECRET]", res_eval["error"])
+
+        # 4. POST /browser/type routes sensitive=True and scrubs exceptions on do_POST
+        class SensitiveHttpActions(Actions):
+            def browser_type(self, ref, text, submit=False, clear=True, sensitive=False):
+                if ref == "e9":
+                    raise RuntimeError(f"boom for {text}")
+                return super().browser_type(ref, text, submit=submit, clear=clear, sensitive=sensitive)
+
+        server = ExecutorServer(
+            ("127.0.0.1", 0),
+            ExecutorHandler,
+            SensitiveHttpActions(FakeRun(), cdp_session=ok_text_session),
+            "secret-tok",
+        )
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            st, res_http = self._post_json(
+                port,
+                "/browser/type",
+                {"ref": "e1", "text": secret_val, "sensitive": True},
+            )
+            self.assertEqual(st, 200)
+            self.assertNotIn("value", res_http["typed"])
+            self.assertNotIn(secret_val, json.dumps(res_http))
+
+            st_bad_flag, err_flag = self._post_json(
+                port,
+                "/browser/type",
+                {"ref": "e1", "text": secret_val, "sensitive": "yes"},
+            )
+            self.assertEqual(st_bad_flag, 400)
+            self.assertIn("boolean", err_flag["error"])
+
+            st_err, err_boom = self._post_json(
+                port,
+                "/browser/type",
+                {"ref": "e9", "text": secret_val, "sensitive": True},
+            )
+            self.assertEqual(st_err, 500)
+            self.assertNotIn(secret_val, err_boom["error"])
+            self.assertIn("[REDACTED_SECRET]", err_boom["error"])
+
+            # Short <6 char sensitive=True text ("1234") scrubbed in do_POST 500 error responses
+            st_pin_err, err_pin = self._post_json(
+                port,
+                "/browser/type",
+                {"ref": "e9", "text": "1234", "sensitive": True},
+            )
+            self.assertEqual(st_pin_err, 500)
+            self.assertNotIn("1234", err_pin["error"])
+            self.assertEqual(err_pin["error"], "boom for [REDACTED_SECRET]")
+
+            # Very short <3 char text ("12") must NOT mangle generic error text like "e12"
+            st_tiny_err, err_tiny = self._post_json(
+                port,
+                "/browser/type",
+                {"ref": "e9", "text": "12", "sensitive": True},
+            )
+            self.assertEqual(st_tiny_err, 500)
+            self.assertEqual(err_tiny["error"], "boom for 12")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # Direct Actions.browser_type(..., sensitive=True) scrubs short 4-char PIN on exception and ok:False
+        def exploding_cdp_session(_fn):
+            raise RuntimeError("CDP exploded typing 1234!")
+
+        with self.assertRaises(RuntimeError) as ctx_pin:
+            Actions(FakeRun(), cdp_session=exploding_cdp_session).browser_type("e1", "1234", sensitive=True)
+        self.assertEqual(str(ctx_pin.exception), "CDP exploded typing [REDACTED_SECRET]!")
+
+        res_eval_short = Actions(
+            FakeRun(),
+            cdp_eval=lambda _expr: {"ok": False, "error": "echo 1234 failed"},
+        ).browser_type("e2", "1234", sensitive=True)
+        self.assertEqual(res_eval_short["error"], "echo [REDACTED_SECRET] failed")
+
+        # 5. _JS_SNAPSHOT_HELPER masks elements marked data-tb-sensitive="1" (input and contenteditable)
+        node_bin = shutil.which("node")
+        if node_bin:
+            snapshot_fn_body = json.dumps(_JS_SNAPSHOT_HELPER + "\nreturn collectGbSnapshot(80, 3000);")
+            js_test = f"""
+const assert = require('assert');
+function makeEl(opts) {{
+  const attrs = Object.assign({{}}, opts.attrs || {{}});
+  return {{
+    tagName: opts.tagName,
+    type: opts.type || 'text',
+    value: opts.value || '',
+    innerText: opts.innerText || '',
+    isContentEditable: Boolean(opts.isContentEditable),
+    dataset: Object.assign({{}}, opts.dataset || {{}}),
+    disabled: false,
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; }},
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    removeAttribute(k) {{ delete attrs[k]; }},
+    hasAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k); }},
+    getBoundingClientRect() {{ return {{ left: 10, top: 10, right: 210, bottom: 40, width: 200, height: 30 }}; }},
+  }};
+}}
+const inpEl = makeEl({{
+  tagName: 'INPUT',
+  type: 'text',
+  value: 'my-super-secret-key-123',
+  dataset: {{ tbSensitive: '1' }},
+  attrs: {{ type: 'text', 'data-tb-sensitive': '1' }},
+}});
+const ceEl = makeEl({{
+  tagName: 'DIV',
+  isContentEditable: true,
+  innerText: 'ce-super-secret-token-456',
+  dataset: {{ tbSensitive: '1' }},
+  attrs: {{ contenteditable: 'true', 'data-tb-sensitive': '1' }},
+}});
+const elements = [inpEl, ceEl];
+global.WeakSet = WeakSet;
+global.NodeFilter = {{ SHOW_TEXT: 4 }};
+global.window = {{
+  innerWidth: 1440,
+  innerHeight: 900,
+  scrollX: 0,
+  scrollY: 0,
+  getComputedStyle() {{ return {{ display: 'block', visibility: 'visible', opacity: '1' }}; }},
+}};
+global.document = {{
+  title: 'Test',
+  documentElement: {{ scrollHeight: 900 }},
+  body: {{ innerText: '' }},
+  activeElement: ceEl,
+  querySelectorAll(sel) {{
+    if (sel === '[data-gb-ref]') return [];
+    if (sel === '*') return [];
+    return elements;
+  }},
+  querySelector() {{ return null; }},
+}};
+global.location = {{ href: 'https://app.test' }};
+const fn = new Function({snapshot_fn_body});
+const snap = fn();
+assert.strictEqual(snap.elements[0].value, '***');
+assert.strictEqual(snap.elements[0].name, '');
+assert.strictEqual(snap.elements[1].name, '');
+assert.strictEqual(snap.focused.name, '');
+"""
+            proc = subprocess.run([node_bin, "-e", js_test], capture_output=True, text=True, timeout=5)
+            self.assertEqual(proc.returncode, 0, f"JS snapshot sensitive test failed: {proc.stderr}")
+
+    def test_multiline_secret_line_scrubbing(self):
+        ssh_key = (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
+            "QyNTUxOQAAACBTestBodyLineSecretMaterial1234567890\n"
+            "-----END OPENSSH PRIVATE KEY-----"
+        )
+        scrubbed = _scrub_secrets_text(
+            "hdr=-----BEGIN OPENSSH PRIVATE KEY----- "
+            "l1=b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW "
+            "l2=QyNTUxOQAAACBTestBodyLineSecretMaterial1234567890",
+            [ssh_key],
+        )
+        self.assertIn("hdr=-----BEGIN OPENSSH PRIVATE KEY-----", scrubbed)
+        self.assertEqual(
+            scrubbed,
+            "hdr=-----BEGIN OPENSSH PRIVATE KEY----- l1=[REDACTED_SECRET] l2=[REDACTED_SECRET]",
+        )
+
+        class FakeHeadRun:
+            def __call__(self, argv, input=None, timeout=30, extra_env=None):
+                out = b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
+                return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        shell_out = Actions(FakeHeadRun()).shell(
+            'head -n 2 "$SSH_KEY"',
+            extra_files=[{"env_var": "SSH_KEY", "content": ssh_key, "filename_hint": "id_ed25519"}],
+        )
+        self.assertNotIn("b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ", shell_out["stdout"])
+        self.assertIn("[REDACTED_SECRET]", shell_out["stdout"])
 
 
 if __name__ == "__main__":

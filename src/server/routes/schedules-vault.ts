@@ -5,7 +5,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import type { ServerContext } from "../context.js";
-import { stripVaultItemSecret } from "../../store/index.js";
+import type { VaultItemKind, VaultItemOrigin, VaultItemStatus } from "../../shared/entities.js";
+import { normalizeVaultItem, stripVaultItemSecret } from "../../store/index.js";
+import { validateEnvVarName } from "../../agent/secret-resolver.js";
 import {
   DEFAULT_POLICY,
   DEFAULT_PRIVATE_SKILLS,
@@ -23,6 +25,54 @@ import {
 import { computeInitialNextRun, rescheduledOnceLabel } from "../../agent/scheduler.js";
 import { optimizeScheduleContrastive } from "../../agent/schedule-optimizer.js";
 import { describeCronExpression, resolveScheduleCronConfig } from "../../shared/cron.js";
+
+const VALID_VAULT_KINDS = new Set<VaultItemKind>([
+  "api_key",
+  "token",
+  "login",
+  "ssh_key",
+  "env_secret",
+  "contact",
+  "note",
+]);
+
+const VALID_VAULT_ORIGINS = new Set<VaultItemOrigin>([
+  "manual",
+  "composer_inline",
+  "chat_auto_capture",
+  "credential_card",
+]);
+
+function broadcastVaultUpdated(ctx: ServerContext) {
+  if (typeof ctx.broadcastEvent === "function") {
+    ctx.broadcastEvent({ type: "vault_updated" });
+  } else {
+    ctx.runner?.broadcastGlobal?.({ type: "vault_updated" });
+  }
+}
+
+function sanitizeExtraFieldsInput(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entries: Array<[string, string]> = [];
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || "").trim();
+    if (key && typeof v === "string" && v.length > 0) {
+      entries.push([key, v]);
+    }
+  }
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function deriveEnvVarNameFromTitle(title: string): string | undefined {
+  const ascii = title
+    .replace(/[^A-Za-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toUpperCase()
+    .slice(0, 64);
+  if (!ascii) return undefined;
+  const check = validateEnvVarName(ascii);
+  return check.ok ? check.name : undefined;
+}
 
 export async function handleSchedulesVaultRoutes(
   req: http.IncomingMessage,
@@ -326,16 +376,20 @@ export async function handleSchedulesVaultRoutes(
           });
         }
 
-        // GET / POST / DELETE /api/vault
+        // GET / POST /api/vault
         if (pathname === "/api/vault") {
           if (method === "GET") {
-            const items =
+            let items =
               ctx.store?.readVaultPublic?.() ||
               (ctx.store?.readVault?.() || []).map(stripVaultItemSecret);
+            const statusFilter = url.searchParams.get("status");
+            if (statusFilter === "staging" || statusFilter === "active") {
+              items = items.filter((x: any) => x.status === statusFilter);
+            }
             return sendJson(res, 200, { items });
           }
           if (method === "POST") {
-            let body;
+            let body: Record<string, any>;
             try {
               body = await parseJsonBody(req);
             } catch {
@@ -344,21 +398,49 @@ export async function handleSchedulesVaultRoutes(
             if (!body?.title) {
               return sendJson(res, 400, { error: "title is required" });
             }
+            if (
+              body.envVarName !== undefined &&
+              body.envVarName !== null &&
+              typeof body.envVarName !== "string"
+            ) {
+              return sendJson(res, 400, { error: "envVarName must be a string" });
+            }
+            if (typeof body.envVarName === "string" && body.envVarName.trim()) {
+              const envCheck = validateEnvVarName(body.envVarName.trim());
+              if (!envCheck.ok) {
+                return sendJson(res, 400, { error: envCheck.error });
+              }
+            }
+
             const items = ctx.store?.readVault?.() || [];
             const incomingId = typeof body.id === "string" ? body.id.trim() : "";
-            const hasIncomingPassword = body.password !== undefined;
-            const normalizedPassword =
-              body.password === null || body.password === ""
+            const hasIncomingSecret =
+              body.secretValue !== undefined || body.password !== undefined;
+            const rawSecretInput =
+              body.secretValue !== undefined ? body.secretValue : body.password;
+            const normalizedSecret =
+              rawSecretInput === null || rawSecretInput === ""
                 ? undefined
-                : typeof body.password === "string"
-                  ? body.password
+                : typeof rawSecretInput === "string"
+                  ? rawSecretInput
                   : undefined;
+            const incomingExtraFields =
+              body.extraFields !== undefined
+                ? sanitizeExtraFieldsInput(body.extraFields)
+                : undefined;
 
             if (incomingId) {
               const idx = items.findIndex((x: any) => x.id === incomingId);
               if (idx !== -1) {
                 const updated: Record<string, any> = {
                   ...items[idx],
+                  ...(typeof body.kind === "string" &&
+                  VALID_VAULT_KINDS.has(body.kind as VaultItemKind)
+                    ? { kind: body.kind }
+                    : {}),
+                  ...(body.status === "staging" || body.status === "active"
+                    ? { status: body.status }
+                    : {}),
                   category: body.category || items[idx].category || "contact",
                   title: String(body.title).trim(),
                   subtitle:
@@ -369,31 +451,258 @@ export async function handleSchedulesVaultRoutes(
                     body.notes !== undefined
                       ? String(body.notes || "").trim()
                       : items[idx].notes || "",
+                  updatedAt: new Date().toISOString(),
                 };
-                if (hasIncomingPassword) {
-                  if (normalizedPassword) {
-                    updated.password = normalizedPassword;
+                if (body.envVarName !== undefined) {
+                  const trimmedEnv = String(body.envVarName || "").trim();
+                  if (trimmedEnv) {
+                    updated.envVarName = trimmedEnv;
                   } else {
+                    delete updated.envVarName;
+                  }
+                }
+                if (hasIncomingSecret) {
+                  if (normalizedSecret) {
+                    updated.secretValue = normalizedSecret;
+                    updated.password = normalizedSecret;
+                  } else {
+                    delete updated.secretValue;
                     delete updated.password;
                   }
                 }
-                items[idx] = updated;
+                if (body.extraFields !== undefined) {
+                  if (incomingExtraFields) {
+                    updated.extraFields = incomingExtraFields;
+                  } else {
+                    delete updated.extraFields;
+                  }
+                }
+                const normUpdated = normalizeVaultItem(updated) || updated;
+                items[idx] = normUpdated;
                 ctx.store?.writeVault?.(items);
-                return sendJson(res, 200, stripVaultItemSecret(updated));
+                broadcastVaultUpdated(ctx);
+                return sendJson(res, 200, stripVaultItemSecret(normUpdated));
               }
             }
-            const created: Record<string, any> = {
-              id: crypto.randomUUID(),
-              category: body.category || "contact",
+
+            const nowIso = new Date().toISOString();
+            const rawCreated: Record<string, any> = {
+              id: incomingId || `sec_${crypto.randomBytes(6).toString("hex")}`,
+              ...(typeof body.kind === "string" &&
+              VALID_VAULT_KINDS.has(body.kind as VaultItemKind)
+                ? { kind: body.kind }
+                : {}),
+              category:
+                typeof body.category === "string" && body.category.trim()
+                  ? body.category.trim()
+                  : undefined,
+              status: body.status === "staging" ? "staging" : "active",
+              origin:
+                typeof body.origin === "string" &&
+                VALID_VAULT_ORIGINS.has(body.origin as VaultItemOrigin)
+                  ? body.origin
+                  : "manual",
+              ...(typeof body.sourceSessionId === "string" && body.sourceSessionId.trim()
+                ? { sourceSessionId: body.sourceSessionId.trim() }
+                : {}),
               title: String(body.title).trim(),
               subtitle: String(body.subtitle || "").trim(),
+              ...(typeof body.envVarName === "string" && body.envVarName.trim()
+                ? { envVarName: body.envVarName.trim() }
+                : {}),
               notes: String(body.notes || "").trim(),
-              ...(normalizedPassword ? { password: normalizedPassword } : {}),
+              ...(normalizedSecret
+                ? { secretValue: normalizedSecret, password: normalizedSecret }
+                : {}),
+              ...(incomingExtraFields ? { extraFields: incomingExtraFields } : {}),
+              createdAt: nowIso,
+              updatedAt: nowIso,
             };
+            const created = normalizeVaultItem(rawCreated) || rawCreated;
             items.unshift(created);
             ctx.store?.writeVault?.(items);
+            broadcastVaultUpdated(ctx);
             return sendJson(res, 201, stripVaultItemSecret(created));
           }
+        }
+
+        // POST /api/vault/stage (MUST precede /api/vault/:id)
+        if (method === "POST" && pathname === "/api/vault/stage") {
+          let body: Record<string, any>;
+          try {
+            body = await parseJsonBody(req);
+          } catch {
+            return sendJson(res, 400, { error: "invalid json" });
+          }
+
+          const rawSecret =
+            typeof body?.secretValue === "string" && body.secretValue.length > 0
+              ? body.secretValue
+              : typeof body?.password === "string" && body.password.length > 0
+                ? body.password
+                : "";
+          const extraFields = sanitizeExtraFieldsInput(body?.extraFields);
+          if (!rawSecret && !extraFields) {
+            return sendJson(res, 400, {
+              error: "secretValue or extraFields is required",
+            });
+          }
+
+          if (
+            body?.envVarName !== undefined &&
+            body.envVarName !== null &&
+            typeof body.envVarName !== "string"
+          ) {
+            return sendJson(res, 400, { error: "envVarName must be a string" });
+          }
+
+          let envVarName: string | undefined;
+          if (typeof body?.envVarName === "string" && body.envVarName.trim()) {
+            const envCheck = validateEnvVarName(body.envVarName.trim());
+            if (!envCheck.ok) {
+              return sendJson(res, 400, { error: envCheck.error });
+            }
+            envVarName = envCheck.name;
+          }
+
+          const items = ctx.store?.readVault?.() || [];
+          const stagingCount = items.filter((x: any) => x?.status === "staging").length;
+          const title =
+            String(body?.title || "").trim() || `临时密钥 #${stagingCount + 1}`;
+          if (!envVarName && typeof body?.title === "string" && body.title.trim()) {
+            envVarName = deriveEnvVarNameFromTitle(body.title.trim());
+          }
+
+          const kind: VaultItemKind =
+            typeof body?.kind === "string" &&
+            VALID_VAULT_KINDS.has(body.kind as VaultItemKind)
+              ? (body.kind as VaultItemKind)
+              : "api_key";
+          const status: VaultItemStatus =
+            body?.status === "active" ? "active" : "staging";
+          const origin: VaultItemOrigin =
+            typeof body?.origin === "string" &&
+            VALID_VAULT_ORIGINS.has(body.origin as VaultItemOrigin)
+              ? (body.origin as VaultItemOrigin)
+              : "composer_inline";
+
+          const nowIso = new Date().toISOString();
+          const id = `sec_${crypto.randomBytes(6).toString("hex")}`;
+          const created = normalizeVaultItem({
+            id,
+            kind,
+            ...(typeof body?.category === "string" && body.category.trim()
+              ? { category: body.category.trim() }
+              : {}),
+            status,
+            origin,
+            ...(typeof body?.sourceSessionId === "string" && body.sourceSessionId.trim()
+              ? { sourceSessionId: body.sourceSessionId.trim() }
+              : {}),
+            title,
+            subtitle: String(body?.subtitle || "").trim(),
+            ...(envVarName ? { envVarName } : {}),
+            notes: String(body?.notes || "").trim(),
+            ...(rawSecret ? { secretValue: rawSecret, password: rawSecret } : {}),
+            ...(extraFields ? { extraFields } : {}),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          if (!created) {
+            return sendJson(res, 400, { error: "invalid vault item" });
+          }
+          items.unshift(created);
+          ctx.store?.writeVault?.(items);
+          broadcastVaultUpdated(ctx);
+
+          const publicItem = stripVaultItemSecret(created);
+          return sendJson(res, 201, {
+            ...publicItem,
+            item: publicItem,
+            token: `{{vault:${publicItem.id}}}`,
+            id: publicItem.id,
+            envVarName: publicItem.envVarName,
+            envVar: publicItem.envVarName,
+          });
+        }
+
+        // DELETE /api/vault/staging (MUST precede /api/vault/:id)
+        if (method === "DELETE" && pathname === "/api/vault/staging") {
+          const items = ctx.store?.readVault?.() || [];
+          const remaining = items.filter((x: any) => x?.status !== "staging");
+          const removedCount = items.length - remaining.length;
+          ctx.store?.writeVault?.(remaining);
+          broadcastVaultUpdated(ctx);
+          return sendJson(res, 200, { ok: true, removedCount });
+        }
+
+        // POST /api/vault/:id/promote
+        const vaultPromoteMatch = pathname.match(/^\/api\/vault\/([^/]+)\/promote$/);
+        if (method === "POST" && vaultPromoteMatch) {
+          const vid = decodeURIComponent(vaultPromoteMatch[1]);
+          let body: Record<string, any> = {};
+          try {
+            body = await parseJsonBody(req);
+          } catch {
+            body = {};
+          }
+          const items = ctx.store?.readVault?.() || [];
+          const idx = items.findIndex((x: any) => x.id === vid);
+          if (idx === -1) {
+            return sendJson(res, 404, { error: "vault item not found" });
+          }
+
+          if (
+            body?.envVarName !== undefined &&
+            body.envVarName !== null &&
+            typeof body.envVarName !== "string"
+          ) {
+            return sendJson(res, 400, { error: "envVarName must be a string" });
+          }
+          if (body?.envVarName !== undefined && String(body.envVarName || "").trim()) {
+            const envCheck = validateEnvVarName(String(body.envVarName).trim());
+            if (!envCheck.ok) {
+              return sendJson(res, 400, { error: envCheck.error });
+            }
+          }
+
+          const prev = items[idx];
+          const nextCandidate: Record<string, any> = {
+            ...prev,
+            status: "active",
+            ...(typeof body?.kind === "string" &&
+            VALID_VAULT_KINDS.has(body.kind as VaultItemKind)
+              ? { kind: body.kind }
+              : {}),
+            ...(typeof body?.category === "string" && body.category.trim()
+              ? { category: body.category.trim() }
+              : {}),
+            ...(body?.title !== undefined && String(body.title).trim()
+              ? { title: String(body.title).trim() }
+              : {}),
+            ...(body?.subtitle !== undefined
+              ? { subtitle: String(body.subtitle || "").trim() }
+              : {}),
+            ...(body?.notes !== undefined
+              ? { notes: String(body.notes || "").trim() }
+              : {}),
+            updatedAt: new Date().toISOString(),
+          };
+          if (body?.envVarName !== undefined) {
+            const trimmedEnv = String(body.envVarName || "").trim();
+            if (trimmedEnv) nextCandidate.envVarName = trimmedEnv;
+            else delete nextCandidate.envVarName;
+          }
+          const updated = normalizeVaultItem(nextCandidate) || nextCandidate;
+          items[idx] = updated;
+          ctx.store?.writeVault?.(items);
+          broadcastVaultUpdated(ctx);
+
+          const publicItem = stripVaultItemSecret(updated);
+          return sendJson(res, 200, {
+            ...publicItem,
+            item: publicItem,
+          });
         }
 
         const vaultRevealMatch = pathname.match(/^\/api\/vault\/([^/]+)\/reveal$/);
@@ -404,18 +713,34 @@ export async function handleSchedulesVaultRoutes(
           if (!found) {
             return sendJson(res, 404, { error: "vault item not found" });
           }
-          const password = typeof found.password === "string" ? found.password : "";
+          const secretValue =
+            typeof found.secretValue === "string" && found.secretValue.length > 0
+              ? found.secretValue
+              : typeof found.password === "string"
+                ? found.password
+                : "";
+          const extraFields =
+            found.extraFields &&
+            typeof found.extraFields === "object" &&
+            Object.keys(found.extraFields).length > 0
+              ? found.extraFields
+              : undefined;
+          const hasPassword = secretValue.length > 0;
+          const hasSecret = hasPassword || Boolean(extraFields);
           return sendJson(res, 200, {
             id: found.id,
-            hasPassword: password.length > 0,
-            password,
+            hasPassword,
+            hasSecret,
+            password: secretValue,
+            secretValue,
+            ...(extraFields ? { extraFields } : {}),
           });
         }
 
         const vaultIdMatch = pathname.match(/^\/api\/vault\/([^/]+)$/);
         if (method === "PATCH" && vaultIdMatch) {
           const vid = decodeURIComponent(vaultIdMatch[1]);
-          let body;
+          let body: Record<string, any>;
           try {
             body = await parseJsonBody(req);
           } catch {
@@ -431,8 +756,29 @@ export async function handleSchedulesVaultRoutes(
           if (!nextTitle) {
             return sendJson(res, 400, { error: "title is required" });
           }
+          if (
+            body?.envVarName !== undefined &&
+            body.envVarName !== null &&
+            typeof body.envVarName !== "string"
+          ) {
+            return sendJson(res, 400, { error: "envVarName must be a string" });
+          }
+          if (typeof body?.envVarName === "string" && body.envVarName.trim()) {
+            const envCheck = validateEnvVarName(body.envVarName.trim());
+            if (!envCheck.ok) {
+              return sendJson(res, 400, { error: envCheck.error });
+            }
+          }
+
           const updated: Record<string, any> = {
             ...items[idx],
+            ...(typeof body?.kind === "string" &&
+            VALID_VAULT_KINDS.has(body.kind as VaultItemKind)
+              ? { kind: body.kind }
+              : {}),
+            ...(body?.status === "staging" || body?.status === "active"
+              ? { status: body.status }
+              : {}),
             category: body?.category || items[idx].category || "contact",
             title: nextTitle,
             subtitle:
@@ -443,23 +789,49 @@ export async function handleSchedulesVaultRoutes(
               body?.notes !== undefined
                 ? String(body.notes || "").trim()
                 : items[idx].notes || "",
+            updatedAt: new Date().toISOString(),
           };
-          if (body?.password !== undefined) {
-            if (typeof body.password === "string" && body.password.length > 0) {
-              updated.password = body.password;
+          if (body?.envVarName !== undefined) {
+            const trimmedEnv = String(body.envVarName || "").trim();
+            if (trimmedEnv) {
+              updated.envVarName = trimmedEnv;
             } else {
+              delete updated.envVarName;
+            }
+          }
+          const hasIncomingSecret =
+            body?.secretValue !== undefined || body?.password !== undefined;
+          if (hasIncomingSecret) {
+            const rawSecret =
+              body?.secretValue !== undefined ? body.secretValue : body?.password;
+            if (typeof rawSecret === "string" && rawSecret.length > 0) {
+              updated.secretValue = rawSecret;
+              updated.password = rawSecret;
+            } else {
+              delete updated.secretValue;
               delete updated.password;
             }
           }
-          items[idx] = updated;
+          if (body?.extraFields !== undefined) {
+            const cleanExtra = sanitizeExtraFieldsInput(body.extraFields);
+            if (cleanExtra) {
+              updated.extraFields = cleanExtra;
+            } else {
+              delete updated.extraFields;
+            }
+          }
+          const normUpdated = normalizeVaultItem(updated) || updated;
+          items[idx] = normUpdated;
           ctx.store?.writeVault?.(items);
-          return sendJson(res, 200, stripVaultItemSecret(updated));
+          broadcastVaultUpdated(ctx);
+          return sendJson(res, 200, stripVaultItemSecret(normUpdated));
         }
 
         if (method === "DELETE" && vaultIdMatch) {
           const vid = decodeURIComponent(vaultIdMatch[1]);
           const items = (ctx.store?.readVault?.() || []).filter((x: any) => x.id !== vid);
           ctx.store?.writeVault?.(items);
+          broadcastVaultUpdated(ctx);
           return sendJson(res, 200, { ok: true });
         }
 

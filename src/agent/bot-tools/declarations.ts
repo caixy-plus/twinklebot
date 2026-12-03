@@ -1159,19 +1159,25 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "vault_manage",
     description:
-      "Manage the user's Encrypted Local Vault (`vault.json`, shown in 设置 → 保险箱): list saved contacts/accounts/credentials (`action: 'list'`, includes `hasPassword` flag, never plaintext), obtain an opaque `secret_ref` handle (`{{secret:cred_...}}`) for a saved credential's encrypted password (`action: 'get_secret'`) to inject via `browser_type` or `type_text`, save or update non-secret metadata (`action: 'save'`), or remove an entry (`action: 'remove'`). Never returns plaintext passwords.",
+      "Manage the user's Encrypted Local Vault (`vault.json`, shown in 设置 → 保险箱): list saved contacts/accounts/credentials (`action: 'list'`, metadata only, never plaintext), obtain opaque handles (`action: 'get_secret'`, returning `vault_ref` `{{vault:...}}` and `secret_ref` `{{secret:cred_...}}`) to inject into `run_shell`/`host_run_shell` (`secret_refs`) or `browser_type`/`type_text`, capture and encrypt plaintext keys/tokens/passwords sent by the user into Staging (`action: 'capture_secret'`, auto-redacting chat history to `{{vault:sec_xxxx}}`), promote a staging entry to active (`action: 'promote'`), save or update metadata (`action: 'save'`), or remove an entry (`action: 'remove'`). Never returns plaintext secrets.",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["list", "get_secret", "save", "remove"],
+          enum: ["list", "get_secret", "save", "remove", "capture_secret", "promote"],
           description: "Operation to perform on the Vault.",
         },
         item: {
           type: "string",
           description:
-            "Selector for an existing vault item (ID, title, or email/subtitle substring) when retrieving a secret handle, updating, or removing.",
+            "Selector for an existing vault item (ID, title, or email/subtitle substring) when retrieving a secret handle, promoting, updating, or removing.",
+        },
+        kind: {
+          type: "string",
+          enum: ["api_key", "token", "login", "ssh_key", "env_secret", "contact", "note"],
+          description:
+            "Item kind when action is 'capture_secret', 'save', or 'promote' (default: 'api_key' for capture_secret, inferred for save).",
         },
         category: {
           type: "string",
@@ -1181,17 +1187,39 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
         title: {
           type: "string",
           description:
-            "Display title when action is 'save' (e.g. '博客读者反馈邮箱', '王总').",
+            "Display title when action is 'capture_secret', 'save', or 'promote' (e.g. 'OpenAI API Key', '博客读者反馈邮箱', '王总').",
         },
         subtitle: {
           type: "string",
           description:
-            "Email address, handle, or identifier when action is 'save' (e.g. 'you@example.com').",
+            "Email address, handle, or identifier when action is 'capture_secret', 'save', or 'promote' (e.g. 'you@example.com').",
+        },
+        env_var_name: {
+          type: "string",
+          description:
+            "Optional uppercase environment variable name (e.g. 'OPENAI_API_KEY') for secret_refs shell injection.",
+        },
+        secret_value: {
+          type: "string",
+          description:
+            "Plaintext secret value sent by the user when action is 'capture_secret' (or optionally 'save'). Encrypted immediately into vault.json and auto-redacted from chat history to {{vault:sec_xxxx}}.",
+        },
+        extra_fields: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description:
+            "Optional map of secondary secret fields (e.g. { \"org_id\": \"...\" }) when action is 'capture_secret' or 'save'.",
+        },
+        status: {
+          type: "string",
+          enum: ["staging", "active"],
+          description:
+            "Optional vault entry lifecycle status ('staging' for newly captured keys awaiting user confirmation, or 'active').",
         },
         notes: {
           type: "string",
           description:
-            "Optional role or context notes when action is 'save' (e.g. '每日博客日报默认收件人').",
+            "Optional role or context notes when action is 'capture_secret', 'save', or 'promote' (e.g. '每日博客日报默认收件人').",
         },
       },
       required: ["action"],
@@ -1447,6 +1475,27 @@ export function redactToolArgsForDisplay(name: string, args: any) {
     for (const secretKey of ["auth_token", "invite_uri", "relay_token"]) {
       if (secretKey in out && out[secretKey]) {
         out[secretKey] = "••••••••";
+      }
+    }
+    return out;
+  }
+  if (name === "vault_manage") {
+    const out: Record<string, any> = { ...args };
+    for (const secretKey of ["secret_value", "secretValue", "password"]) {
+      if (secretKey in out && out[secretKey]) {
+        out[secretKey] = "••••••••";
+      }
+    }
+    for (const extraKey of ["extra_fields", "extraFields"]) {
+      const rawExtra = out[extraKey];
+      if (rawExtra && typeof rawExtra === "object" && !Array.isArray(rawExtra)) {
+        const maskedExtra: Record<string, any> = {};
+        for (const [k, v] of Object.entries(rawExtra)) {
+          maskedExtra[k] = typeof v === "string" ? (v.length > 0 ? "••••••••" : v) : v ? "••••••••" : v;
+        }
+        out[extraKey] = maskedExtra;
+      } else if (typeof rawExtra === "string" && rawExtra.length > 0) {
+        out[extraKey] = "••••••••";
       }
     }
     return out;

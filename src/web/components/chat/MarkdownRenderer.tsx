@@ -11,10 +11,12 @@ import {
 import {
   openImageLightbox,
   openLocalFile,
+  openVaultItemInSettings,
   showToast,
 } from "../../services/actions.js";
 import { apiFetch, apiUrl } from "../../services/api-client.js";
 import { useI18n } from "../../services/i18n.js";
+import { useStore } from "../../state/store.js";
 import {
   describeFileExtension,
   formatFileBuildTime,
@@ -22,6 +24,44 @@ import {
 } from "../../state/helpers.js";
 import { UiIcon } from "../common/Icon.js";
 import { MarkupPreviewCard } from "./MarkupPreviewCard.js";
+
+function VaultCapsuleToken({
+  tok,
+}: {
+  tok: { vaultId: string; field?: string; raw?: string };
+}) {
+  const { t } = useI18n();
+  const vaultItems = useStore((s) => s.vaultItems);
+  const item = vaultItems.find((v: any) => v && v.id === tok.vaultId);
+  const isStaging = item?.status === "staging";
+  const isMissing = !item;
+  const titleText = item?.title
+    ? String(item.title)
+    : `${t("vault.capsuleMissingTitle")} (${tok.vaultId})`;
+  const statusLabel = isStaging ? t("vault.statusStaging") : t("vault.statusActive");
+  return (
+    <button
+      type="button"
+      className={`vault-capsule-pill${isStaging ? " is-staging" : " is-active"}${isMissing ? " is-missing" : ""}`}
+      data-vault-id={tok.vaultId}
+      data-vault-field={tok.field || undefined}
+      title={t("vault.capsuleClickTitle", {
+        title: item?.title ? String(item.title) : tok.vaultId,
+      })}
+      onClick={(e) => {
+        e.stopPropagation();
+        openVaultItemInSettings(tok.vaultId);
+      }}
+    >
+      <span className="vault-capsule-icon" aria-hidden="true">
+        <UiIcon name="lock" size={12} />
+      </span>
+      <span className="vault-capsule-title">{titleText}</span>
+      {tok.field ? <span className="vault-capsule-field">.{tok.field}</span> : null}
+      {!isMissing && <span className="vault-capsule-badge">{statusLabel}</span>}
+    </button>
+  );
+}
 
 function InlineTokens({ tokens }: { tokens: any[] }) {
   const { t } = useI18n();
@@ -31,6 +71,9 @@ function InlineTokens({ tokens }: { tokens: any[] }) {
         if (!tok) return null;
         if (tok.type === "code") {
           return <code key={idx}>{tok.text}</code>;
+        }
+        if (tok.type === "vault_capsule" && tok.vaultId) {
+          return <VaultCapsuleToken key={idx} tok={tok} />;
         }
         if (tok.type === "strong") {
           return (

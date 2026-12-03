@@ -17,7 +17,9 @@ import {
   applyMemoryPatchOps,
   validateConsolidatedMemoryListWithReport,
 } from "../memory-consolidator.js";
-import { normalizeMemorySettings } from "../../shared/entities.js";
+import { normalizeMemorySettings, type VaultItemKind, type VaultItemStatus } from "../../shared/entities.js";
+import { normalizeVaultItem } from "../../store/index.js";
+import { validateEnvVarName } from "../secret-resolver.js";
 import { computeInitialNextRun, rescheduledOnceLabel } from "../scheduler.js";
 import { describeCronExpression, resolveScheduleCronConfig } from "../../shared/cron.js";
 import { buildSessionCostSummary } from "../pricing.js";
@@ -107,6 +109,7 @@ export async function handleSystemBotTool(
     callId,
     emit,
     broadcastGlobal,
+    onSecretCaptured,
     onDispatchBotTurn,
     onDispatchGroupTurn,
     provisionComputerFn = provisionBotComputer,
@@ -1167,14 +1170,99 @@ export async function handleSystemBotTool(
         ? [...store.readVault()]
         : [];
 
-      const slimVaultItem = (v: any) => ({
-        id: v.id,
-        category: v.category || "contact",
-        title: v.title || "",
-        subtitle: v.subtitle || "",
-        notes: v.notes || "",
-        hasPassword: typeof v.password === "string" && v.password.length > 0,
-      });
+      const VALID_KINDS = new Set<VaultItemKind>([
+        "api_key",
+        "token",
+        "login",
+        "ssh_key",
+        "env_secret",
+        "contact",
+        "note",
+      ]);
+
+      const deriveEnvVarFromTitle = (titleStr: string): string | undefined => {
+        const cleaned = titleStr
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9]+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .replace(/^[0-9]+/, "");
+        if (!cleaned) return undefined;
+        const check = validateEnvVarName(cleaned);
+        return check.ok ? check.name : undefined;
+      };
+
+      const parseOptionalEnvVarName = (
+        rawArg: unknown
+      ): { ok: true; value?: string } | { ok: false; error: string } => {
+        if (rawArg === undefined || rawArg === null) return { ok: true, value: undefined };
+        if (typeof rawArg !== "string") {
+          return { ok: false, error: "env_var_name must be a string" };
+        }
+        const trimmed = rawArg.trim();
+        if (!trimmed) return { ok: true, value: "" };
+        const check = validateEnvVarName(trimmed);
+        if (!check.ok) return { ok: false, error: check.error };
+        return { ok: true, value: check.name };
+      };
+
+      const sanitizeExtraFields = (
+        raw: unknown
+      ): { ok: true; fields?: Record<string, string> } | { ok: false; error: string } => {
+        if (raw === undefined || raw === null) return { ok: true, fields: undefined };
+        if (typeof raw !== "object" || Array.isArray(raw)) {
+          return { ok: false, error: "extra_fields must be a key-value object of strings" };
+        }
+        const clean: Record<string, string> = {};
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          const key = String(k || "").trim();
+          if (!key) continue;
+          if (typeof v !== "string") {
+            return { ok: false, error: `extra_fields["${key}"] must be a string` };
+          }
+          if (v.length > 0) clean[key] = v;
+        }
+        return {
+          ok: true,
+          fields: Object.keys(clean).length > 0 ? clean : undefined,
+        };
+      };
+
+      const slimVaultItem = (v: any) => {
+        const normalized = normalizeVaultItem(v) || v || {};
+        const primarySecret =
+          typeof normalized.secretValue === "string" && normalized.secretValue.length > 0
+            ? normalized.secretValue
+            : typeof normalized.password === "string" && normalized.password.length > 0
+              ? normalized.password
+              : "";
+        const extraFieldKeys =
+          normalized.extraFields && typeof normalized.extraFields === "object"
+            ? Object.keys(normalized.extraFields).filter(
+                (k) =>
+                  typeof normalized.extraFields[k] === "string" &&
+                  normalized.extraFields[k].length > 0
+              )
+            : [];
+        const hasPassword = primarySecret.length > 0;
+        const hasSecret = hasPassword || extraFieldKeys.length > 0;
+        const itemId = normalized.id || v?.id;
+        return {
+          id: itemId,
+          kind: normalized.kind || "contact",
+          category: normalized.category || "contact",
+          status: normalized.status || "active",
+          ...(normalized.origin ? { origin: normalized.origin } : {}),
+          ...(normalized.envVarName ? { envVarName: normalized.envVarName } : {}),
+          title: normalized.title || "",
+          subtitle: normalized.subtitle || "",
+          notes: normalized.notes || "",
+          hasPassword,
+          hasSecret,
+          ...(extraFieldKeys.length > 0 ? { extraFieldKeys } : {}),
+          ...(itemId ? { vault_ref: `{{vault:${itemId}}}` } : {}),
+        };
+      };
 
       const findVaultIdx = (selector: string) => {
         const needle = String(selector || "").trim().toLowerCase();
@@ -1186,7 +1274,7 @@ export async function handleSystemBotTool(
         );
         if (exactTitle >= 0) return exactTitle;
         return items.findIndex((v) => {
-          const hay = `${v.title || ""} ${v.subtitle || ""} ${v.notes || ""}`.toLowerCase();
+          const hay = `${v.title || ""} ${v.subtitle || ""} ${v.notes || ""} ${v.envVarName || ""}`.toLowerCase();
           return hay.includes(needle);
         });
       };
@@ -1217,21 +1305,209 @@ export async function handleSystemBotTool(
           };
         }
         const entry = items[idx];
-        if (typeof entry.password !== "string" || entry.password.length === 0) {
+        const primarySecret =
+          typeof entry.secretValue === "string" && entry.secretValue.length > 0
+            ? entry.secretValue
+            : typeof entry.password === "string" && entry.password.length > 0
+              ? entry.password
+              : "";
+        if (!primarySecret) {
           return {
             ok: false,
             error: `保险箱条目「${entry.title || entry.id}」未保存密码；如需用户输入请调用 request_credential`,
             item: slimVaultItem(entry),
           };
         }
-        const secretRef = registerEphemeralSecret(entry.password);
+        const secretRef = registerEphemeralSecret(primarySecret);
+        const vaultRef = `{{vault:${entry.id}}}`;
         return {
           ok: true,
           action: "get_secret",
           item: slimVaultItem(entry),
           secret_ref: secretRef,
+          vault_ref: vaultRef,
           usage_hint:
-            "Pass secret_ref directly as the `text` argument of `browser_type` or OS-level `type_text` ONLY. Never pass it to `run_shell`, `key`, URLs, or echo it.",
+            "Use `vault_ref` (`{{vault:...}}`) in `run_shell`/`host_run_shell` (`secret_refs`) or pass `secret_ref` / `vault_ref` directly as the `text` argument of `browser_type` or OS-level `type_text` ONLY. Never pass handles to unsupported tools, URLs, or echo secrets.",
+        };
+      }
+
+      if (action === "capture_secret") {
+        const rawSecretArg =
+          args.secret_value !== undefined
+            ? args.secret_value
+            : args.secretValue !== undefined
+              ? args.secretValue
+              : args.password;
+        if (rawSecretArg !== undefined && rawSecretArg !== null && typeof rawSecretArg !== "string") {
+          return { ok: false, error: "secret_value must be a string" };
+        }
+        const rawSecret = typeof rawSecretArg === "string" ? rawSecretArg : "";
+        const hasPrimarySecret = rawSecret.trim().length > 0;
+
+        const extraRes = sanitizeExtraFields(
+          args.extra_fields !== undefined ? args.extra_fields : args.extraFields
+        );
+        if (!extraRes.ok) {
+          return { ok: false, error: extraRes.error };
+        }
+        const extraFields = extraRes.fields;
+
+        if (!hasPrimarySecret && !extraFields) {
+          return {
+            ok: false,
+            error: "capture_secret requires a non-empty secret_value or extra_fields",
+          };
+        }
+
+        const envRes = parseOptionalEnvVarName(
+          args.env_var_name !== undefined ? args.env_var_name : args.envVarName
+        );
+        if (!envRes.ok) {
+          return { ok: false, error: envRes.error };
+        }
+
+        const rawKind = typeof args.kind === "string" ? args.kind.trim() : "";
+        const kind: VaultItemKind = VALID_KINDS.has(rawKind as VaultItemKind)
+          ? (rawKind as VaultItemKind)
+          : hasPrimarySecret && rawSecret.trim().startsWith("-----BEGIN ")
+            ? "ssh_key"
+            : "api_key";
+        const status: VaultItemStatus = args.status === "active" ? "active" : "staging";
+        const rawTitle = typeof args.title === "string" ? args.title.trim() : "";
+        const rawSubtitle = typeof args.subtitle === "string" ? args.subtitle.trim() : "";
+        const rawNotes = typeof args.notes === "string" ? args.notes.trim() : "";
+        const stagingCount = items.filter((v) => v?.status === "staging").length;
+        const effectiveTitle = rawTitle || `临时密钥 #${stagingCount + 1}`;
+        const effectiveEnvVarName =
+          envRes.value && envRes.value.length > 0
+            ? envRes.value
+            : envRes.value === ""
+              ? undefined
+              : deriveEnvVarFromTitle(rawTitle);
+
+        const id = `sec_${crypto.randomBytes(6).toString("hex")}`;
+        const now = new Date().toISOString();
+        const created = normalizeVaultItem({
+          id,
+          kind,
+          status,
+          origin: "chat_auto_capture",
+          sourceSessionId: senderSessionId || senderBot?.id || undefined,
+          title: effectiveTitle,
+          subtitle: rawSubtitle,
+          ...(effectiveEnvVarName ? { envVarName: effectiveEnvVarName } : {}),
+          notes: rawNotes,
+          ...(hasPrimarySecret ? { secretValue: rawSecret, password: rawSecret } : {}),
+          ...(extraFields ? { extraFields } : {}),
+          createdAt: now,
+          updatedAt: now,
+        })!;
+
+        items.unshift(created);
+        persistVault(items);
+
+        const vaultRef = `{{vault:${created.id}}}`;
+        const secretsToRedact: Array<{ value: string; replacement: string }> = [];
+        const seenValues = new Set<string>();
+        const pushSecretRedact = (val: string, replacement: string) => {
+          if (!val || seenValues.has(val)) return;
+          seenValues.add(val);
+          secretsToRedact.push({ value: val, replacement });
+        };
+        if (hasPrimarySecret) {
+          pushSecretRedact(rawSecret, vaultRef);
+          const trimmed = rawSecret.trim();
+          if (trimmed && trimmed !== rawSecret) {
+            pushSecretRedact(trimmed, vaultRef);
+          }
+        }
+        if (extraFields) {
+          for (const [k, v] of Object.entries(extraFields)) {
+            pushSecretRedact(v, `{{vault:${created.id}.${k}}}`);
+          }
+        }
+        secretsToRedact.sort((a, b) => b.value.length - a.value.length);
+
+        if (typeof onSecretCaptured === "function") {
+          await onSecretCaptured({
+            vaultItem: slimVaultItem(created),
+            vaultRef,
+            secretsToRedact,
+            sessionId: senderSessionId,
+          });
+        }
+
+        return {
+          ok: true,
+          action: "capture_secret",
+          id: created.id,
+          kind: created.kind,
+          status: created.status,
+          title: created.title,
+          ...(created.envVarName ? { envVarName: created.envVarName } : {}),
+          vault_ref: vaultRef,
+          item: slimVaultItem(created),
+          usage_hint:
+            "Secret encrypted & staged in Vault and redacted from session history. Pass `vault_ref` (`{{vault:...}}`) to `run_shell`/`host_run_shell` (`secret_refs`) or `browser_type`/`type_text`, and call `vault_manage(action: 'promote', item)` when promoting to active.",
+        };
+      }
+
+      if (action === "promote") {
+        const selector = args.item || args.title || args.subtitle || "";
+        const idx = findVaultIdx(selector);
+        if (idx < 0) {
+          return {
+            ok: false,
+            error: selector
+              ? `未找到匹配的保险箱条目「${selector}」`
+              : "请通过 item 指定要转正的保险箱条目（ID、标题或账号）",
+          };
+        }
+        const envRes = parseOptionalEnvVarName(
+          args.env_var_name !== undefined ? args.env_var_name : args.envVarName
+        );
+        if (!envRes.ok) {
+          return { ok: false, error: envRes.error };
+        }
+        const prev = items[idx];
+        const rawKind = typeof args.kind === "string" ? args.kind.trim() : "";
+        const nextKind: VaultItemKind | undefined = VALID_KINDS.has(rawKind as VaultItemKind)
+          ? (rawKind as VaultItemKind)
+          : prev.kind;
+        const nextTitle =
+          typeof args.title === "string" && args.title.trim() ? args.title.trim() : prev.title;
+        const nextSubtitle =
+          args.subtitle !== undefined ? String(args.subtitle || "").trim() : prev.subtitle;
+        const nextNotes =
+          args.notes !== undefined ? String(args.notes || "").trim() : prev.notes;
+        const nextEnvVarName =
+          envRes.value === undefined
+            ? prev.envVarName
+            : envRes.value === ""
+              ? undefined
+              : envRes.value;
+
+        const updated = normalizeVaultItem({
+          ...prev,
+          kind: nextKind,
+          status: "active",
+          title: nextTitle,
+          subtitle: nextSubtitle,
+          notes: nextNotes,
+          envVarName: nextEnvVarName,
+          updatedAt: new Date().toISOString(),
+        })!;
+        items[idx] = updated;
+        persistVault(items);
+        return {
+          ok: true,
+          action: "promote",
+          id: updated.id,
+          kind: updated.kind,
+          status: "active",
+          ...(updated.envVarName ? { envVarName: updated.envVarName } : {}),
+          vault_ref: `{{vault:${updated.id}}}`,
+          item: slimVaultItem(updated),
         };
       }
 
@@ -1239,12 +1515,37 @@ export async function handleSystemBotTool(
         const rawTitle = String(args.title || "").trim();
         const rawSubtitle = String(args.subtitle || "").trim();
         const rawNotes = String(args.notes || "").trim();
-        if (!rawTitle && !rawSubtitle) {
+        if (!rawTitle && !rawSubtitle && !args.item) {
           return {
             ok: false,
             error: "save 需要提供 title（名称）或 subtitle（邮箱/账号标识）",
           };
         }
+        const envRes = parseOptionalEnvVarName(
+          args.env_var_name !== undefined ? args.env_var_name : args.envVarName
+        );
+        if (!envRes.ok) {
+          return { ok: false, error: envRes.error };
+        }
+        const extraRes = sanitizeExtraFields(
+          args.extra_fields !== undefined ? args.extra_fields : args.extraFields
+        );
+        if (!extraRes.ok) {
+          return { ok: false, error: extraRes.error };
+        }
+        const rawSecretArg =
+          args.secret_value !== undefined
+            ? args.secret_value
+            : args.secretValue !== undefined
+              ? args.secretValue
+              : args.password;
+        if (rawSecretArg !== undefined && rawSecretArg !== null && typeof rawSecretArg !== "string") {
+          return { ok: false, error: "secret_value must be a string" };
+        }
+        const rawKind = typeof args.kind === "string" ? args.kind.trim() : "";
+        const validKind = VALID_KINDS.has(rawKind as VaultItemKind)
+          ? (rawKind as VaultItemKind)
+          : undefined;
         const category = ["contact", "account", "credential", "login", "note"].includes(
           args.category
         )
@@ -1262,32 +1563,102 @@ export async function handleSystemBotTool(
 
         let saved;
         let created = false;
+        const now = new Date().toISOString();
         if (hitIdx >= 0) {
           const prev = items[hitIdx];
-          saved = {
+          const nextEnvVarName =
+            envRes.value === undefined
+              ? prev.envVarName
+              : envRes.value === ""
+                ? undefined
+                : envRes.value;
+          saved = normalizeVaultItem({
             ...prev,
+            ...(validKind ? { kind: validKind } : {}),
+            ...(args.status === "staging" || args.status === "active"
+              ? { status: args.status }
+              : {}),
             category: args.category ? category : prev.category || "contact",
             title: rawTitle || prev.title,
             subtitle: rawSubtitle || prev.subtitle || "",
             notes: args.notes !== undefined ? rawNotes : prev.notes || "",
-          };
+            envVarName: nextEnvVarName,
+            ...(typeof rawSecretArg === "string" && rawSecretArg.length > 0
+              ? { secretValue: rawSecretArg, password: rawSecretArg }
+              : {}),
+            ...(extraRes.fields
+              ? { extraFields: { ...(prev.extraFields || {}), ...extraRes.fields } }
+              : {}),
+            updatedAt: now,
+          })!;
           items[hitIdx] = saved;
         } else {
+          if (!rawTitle && !rawSubtitle) {
+            return {
+              ok: false,
+              error: "save 需要提供 title（名称）或 subtitle（邮箱/账号标识）",
+            };
+          }
           created = true;
-          saved = {
+          saved = normalizeVaultItem({
             id: `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            ...(validKind ? { kind: validKind } : {}),
+            status: args.status === "staging" ? "staging" : "active",
             category,
             title: rawTitle || rawSubtitle,
             subtitle: rawSubtitle,
             notes: rawNotes,
-          };
+            ...(envRes.value ? { envVarName: envRes.value } : {}),
+            ...(typeof rawSecretArg === "string" && rawSecretArg.length > 0
+              ? { secretValue: rawSecretArg, password: rawSecretArg }
+              : {}),
+            ...(extraRes.fields ? { extraFields: extraRes.fields } : {}),
+            createdAt: now,
+            updatedAt: now,
+          })!;
           items.unshift(saved);
         }
         persistVault(items);
+
+        const vaultRef = `{{vault:${saved.id}}}`;
+        const rawSecret = typeof rawSecretArg === "string" ? rawSecretArg : "";
+        const hasPrimarySecret = rawSecret.length > 0;
+        if (hasPrimarySecret || extraRes.fields) {
+          const secretsToRedact: Array<{ value: string; replacement: string }> = [];
+          const seenValues = new Set<string>();
+          const pushSecretRedact = (val: string, replacement: string) => {
+            if (!val || seenValues.has(val)) return;
+            seenValues.add(val);
+            secretsToRedact.push({ value: val, replacement });
+          };
+          if (hasPrimarySecret) {
+            pushSecretRedact(rawSecret, vaultRef);
+            const trimmed = rawSecret.trim();
+            if (trimmed && trimmed !== rawSecret) {
+              pushSecretRedact(trimmed, vaultRef);
+            }
+          }
+          if (extraRes.fields) {
+            for (const [k, v] of Object.entries(extraRes.fields)) {
+              pushSecretRedact(v, `{{vault:${saved.id}.${k}}}`);
+            }
+          }
+          secretsToRedact.sort((a, b) => b.value.length - a.value.length);
+          if (secretsToRedact.length > 0 && typeof onSecretCaptured === "function") {
+            await onSecretCaptured({
+              vaultItem: slimVaultItem(saved),
+              vaultRef,
+              secretsToRedact,
+              sessionId: senderSessionId,
+            });
+          }
+        }
+
         return {
           ok: true,
           action: "save",
           created,
+          vault_ref: vaultRef,
           item: slimVaultItem(saved),
           totalCount: items.length,
         };

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { VaultItemKind } from "/shared/entities.js";
 import { resolveEffectiveLocale, type ResolvedLocale } from "/shared/i18n.js";
 import { isMobileAppTarget } from "../mobile-bridge.js";
 import {
@@ -429,7 +430,8 @@ export interface AppState {
     | "mobile-more"
     | "avatar-editor"
     | "sidebar-context"
-    | "mention";
+    | "mention"
+    | "vault";
   sidebarContextMenu: { x: number; y: number; sessionId: string | null };
   selectionToolbar: { open: boolean; x: number; y: number; snippet: string };
   mobileActionsOpenSeq: number | null;
@@ -477,7 +479,9 @@ export interface AppState {
   libraryExpanded: boolean;
   schedules: any[];
   vaultItems: any[];
-  vaultTab: "all" | "login" | "contact";
+  vaultTab: "all" | "staging" | "login" | "api_key" | "contact";
+  vaultKindFilter: "all" | VaultItemKind;
+  selectedVaultItemId: string | null;
   vaultSearch: string;
 
   // Skills Store & Custom Skills & Mail & MCP
@@ -653,6 +657,8 @@ export function createInitialState(): AppState {
       privateSkills: [],
       globalMemories: [],
       customSkills: [],
+      installedPromptSkills: [],
+      promptStoreSkills: [],
       providers: [],
       routing: {
         smartRouter: true,
@@ -804,6 +810,8 @@ export function createInitialState(): AppState {
     schedules: [],
     vaultItems: [],
     vaultTab: "all",
+    vaultKindFilter: "all",
+    selectedVaultItemId: null,
     vaultSearch: "",
 
     appsModalOpen: false,
@@ -1788,6 +1796,90 @@ export function reduceSessionEvent(
       autoScrollPinned,
     },
     effects,
+  };
+}
+
+export function applySessionRedactedToState(
+  prev: AppState,
+  sessionId: string,
+  payload?: { events?: any[]; session?: any } | null
+): AppState {
+  if (!sessionId) return prev;
+  let nextSessions = prev.sessions;
+  if (payload?.session && typeof payload.session === "object" && payload.session.id) {
+    const incoming = payload.session;
+    const exists = prev.sessions.some((s: any) => s?.id === incoming.id);
+    nextSessions = exists
+      ? prev.sessions.map((s: any) => (s?.id === incoming.id ? { ...s, ...incoming } : s))
+      : prev.sessions;
+  }
+
+  if (prev.activeSessionId !== sessionId || !Array.isArray(payload?.events)) {
+    return nextSessions === prev.sessions ? prev : { ...prev, sessions: nextSessions };
+  }
+
+  const eventsBySeq = new Map<number, any>();
+  for (const ev of payload.events) {
+    if (ev && typeof ev === "object" && ev.seq !== undefined) {
+      eventsBySeq.set(Number(ev.seq), ev);
+    }
+  }
+
+  let changedStream = false;
+  const nextStreamItems = prev.streamItems.map((item) => {
+    if (item.kind !== "message" || item.seq === undefined) return item;
+    const matched = eventsBySeq.get(Number(item.seq));
+    if (!matched) return item;
+    const nextText = typeof matched.text === "string" ? matched.text : item.text;
+    const nextQuotes = Array.isArray(matched.quotes) ? matched.quotes : item.quotes;
+    const nextAttachments =
+      Array.isArray(matched.attachments) && matched.attachments.length > 0
+        ? matched.attachments
+        : item.attachments;
+    const nextReplyTo =
+      matched.replyTo !== undefined ? matched.replyTo || null : item.replyTo;
+    if (
+      nextText === item.text &&
+      nextQuotes === item.quotes &&
+      nextAttachments === item.attachments &&
+      nextReplyTo === item.replyTo
+    ) {
+      return item;
+    }
+    changedStream = true;
+    return {
+      ...item,
+      text: nextText,
+      quotes: nextQuotes,
+      attachments: nextAttachments,
+      replyTo: nextReplyTo,
+    };
+  });
+
+  let nextLastAssistantText = prev.lastAssistantText;
+  for (let i = nextStreamItems.length - 1; i >= 0; i -= 1) {
+    const it = nextStreamItems[i];
+    if (it.kind === "message" && !it.isUser && !it.interim) {
+      nextLastAssistantText = it.text || "";
+      break;
+    }
+  }
+
+  if (
+    !changedStream &&
+    nextSessions === prev.sessions &&
+    nextLastAssistantText === prev.lastAssistantText
+  ) {
+    return prev;
+  }
+
+  // Strictly preserve running turn state (sessionStatus, activeMap, liveThinkingSummary,
+  // traceItems, queuedCount, renderedSeqs, and non-message interactive cards).
+  return {
+    ...prev,
+    sessions: nextSessions,
+    streamItems: changedStream ? nextStreamItems : prev.streamItems,
+    lastAssistantText: nextLastAssistantText,
   };
 }
 

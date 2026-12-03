@@ -46,6 +46,7 @@ import {
 } from "./bot-tools.js";
 import { assessToolCall } from "./policy.js";
 import { buildSystemInstruction } from "./prompt.js";
+import { listOfficialPromptStoreSkills } from "./prompt-registry.js";
 import { userStep, toolResultSteps } from "./model.js";
 import {
   DEFAULT_KEEP_SCREENSHOTS,
@@ -120,8 +121,85 @@ import {
 } from "./experience-reflector.js";
 import { createTurnHookState, runPreToolHooks, runPostToolHooks } from "./hooks.js";
 import { USD_TO_CNY } from "./pricing.js";
+import { stripVaultItemSecret } from "../store/index.js";
+import {
+  SECRET_HANDLE_EXACT_RE,
+  VAULT_HANDLE_EXACT_RE,
+  VAULT_HANDLE_RE,
+  createSecretPairReplacer,
+  scrubSecretValuesDeep,
+  validateToolCallSecretHandles,
+  type SecretRedactionPair,
+} from "./secret-resolver.js";
 
 const MAX_SESSION_TOKEN_SCALES = 256;
+
+const SKIP_SECRET_REDACT_KEYS = new Set([
+  "createdAt",
+  "updatedAt",
+  "sentAt",
+  "at",
+  "lastTurnCompletedAt",
+  "lastUsedAt",
+  "id",
+  "callId",
+  "sessionId",
+  "botId",
+  "type",
+  "name",
+  "status",
+  "role",
+  "interimKind",
+  "routeTier",
+]);
+
+function replaceSecretDeepInMemory<T>(
+  val: T,
+  pairsOrSecret: SecretRedactionPair[] | string,
+  replacement?: string
+): T {
+  if (val === null || val === undefined) return val;
+  const pairs: SecretRedactionPair[] = Array.isArray(pairsOrSecret)
+    ? pairsOrSecret
+    : typeof pairsOrSecret === "string" && pairsOrSecret.length > 0
+      ? [{ value: pairsOrSecret, replacement: String(replacement ?? "[REDACTED_SECRET]") }]
+      : [];
+  const replacer = createSecretPairReplacer(pairs);
+  if (!replacer.hasPairs) return val;
+  return replacer.replaceDeep(val, SKIP_SECRET_REDACT_KEYS).value;
+}
+
+function collectVaultSecretStrings(store: any, config: any): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (v: unknown) => {
+    if (typeof v === "string" && v.length > 0 && !seen.has(v)) {
+      seen.add(v);
+      out.push(v);
+    }
+  };
+  let items: any[] = [];
+  try {
+    const fromStore = store?.readVault?.();
+    if (Array.isArray(fromStore)) items = fromStore;
+  } catch {
+    // ignore
+  }
+  if (items.length === 0 && Array.isArray(config?.vaultItems)) {
+    items = config.vaultItems;
+  }
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    push(item.secretValue);
+    push(item.password);
+    if (item.extraFields && typeof item.extraFields === "object") {
+      for (const val of Object.values(item.extraFields)) {
+        push(val);
+      }
+    }
+  }
+  return out;
+}
 const sessionTokenScaleMap = new Map<string, number>();
 
 const MAX_SESSION_HOT_CACHE = 256;
@@ -872,6 +950,39 @@ async function runTaskInner({
   });
 
   let latestUserText = userText;
+  let currentUserText = userText;
+  const turnCapturedSecrets: SecretRedactionPair[] = [];
+  function buildTurnAndVaultRedactionPairs(): SecretRedactionPair[] {
+    const pairs: SecretRedactionPair[] = [];
+    const seen = new Set<string>();
+    for (const pair of turnCapturedSecrets) {
+      if (!pair?.value || seen.has(pair.value)) continue;
+      seen.add(pair.value);
+      pairs.push(pair);
+    }
+    for (const secret of collectVaultSecretStrings(store, config)) {
+      if (typeof secret !== "string" || secret.length < 6 || seen.has(secret)) continue;
+      seen.add(secret);
+      pairs.push({ value: secret, replacement: "[REDACTED_SECRET]" });
+    }
+    return pairs;
+  }
+  function scrubDeepWithTurnAndVaultSecrets<T>(val: T): T {
+    if (val === null || val === undefined) return val;
+    const pairs = buildTurnAndVaultRedactionPairs();
+    if (pairs.length === 0) return val;
+    return replaceSecretDeepInMemory(val, pairs);
+  }
+  function scrubTurnSecretsInText(text: string): string {
+    let out = String(text || "");
+    if (out) {
+      const pairs = buildTurnAndVaultRedactionPairs();
+      if (pairs.length > 0) {
+        out = createSecretPairReplacer(pairs).replaceText(out).value;
+      }
+    }
+    return redactSensitiveTokensInText(out);
+  }
   let memoryManagedInTurn = false;
   let runEnded = false;
   let activeSummaryCtrl: AbortController | null = null;
@@ -949,10 +1060,11 @@ async function runTaskInner({
   }
 
   function emitProgressChat(text: string) {
-    visibleProgress.add(text);
-    lastVisibleText = text;
+    const cleanText = scrubTurnSecretsInText(text);
+    visibleProgress.add(cleanText);
+    lastVisibleText = cleanText;
     lastVisibleProgressAtMs = Date.now();
-    emitTagged({ type: "assistant_text", text, interim: true, interimKind: "progress_update" });
+    emitTagged({ type: "assistant_text", text: cleanText, interim: true, interimKind: "progress_update" });
   }
 
   async function reportPendingSummaries(controller: AbortController) {
@@ -962,15 +1074,26 @@ async function runTaskInner({
         const step = pendingSummary;
         pendingSummary = undefined;
         const routing = normalizeRoutingSettings(store?.readSettings?.()?.routing);
+        const scrubbedSummaryCalls = (Array.isArray(step.calls) ? step.calls : []).map((c: any) =>
+          c && typeof c === "object"
+            ? {
+                ...c,
+                args: redactToolArgsForDisplay(
+                  c.name,
+                  scrubDeepWithTurnAndVaultSecrets(c.args)
+                ),
+              }
+            : c
+        );
         const res = await summarizeThinkingProgress({
           model,
-          userText: redactSensitiveTokensInText(latestUserText),
-          candidate: step.candidate,
+          userText: scrubTurnSecretsInText(latestUserText),
+          candidate: scrubTurnSecretsInText(step.candidate),
           markedMilestone: step.markedMilestone,
-          calls: step.calls,
+          calls: scrubbedSummaryCalls,
           stepNo: step.stepNo,
           visibleCount: visibleProgress.size,
-          previousChat: lastVisibleText,
+          previousChat: scrubTurnSecretsInText(lastVisibleText),
           sinceLastVisibleMs: Math.max(0, Date.now() - lastVisibleProgressAtMs),
           cache: thinkingSummaryCache,
           config: { ...config, routing },
@@ -989,7 +1112,7 @@ async function runTaskInner({
         if (signal.aborted || runEnded || ctrl.stopped || ctrl.hasSteeredMessages()) return;
         if (ctrl.isPaused?.() || lastSummaryKey !== step.key || res.source !== "model") continue;
 
-        emitTagged({ type: "thinking_summary", text: res.text, model: res.usedModel, source: res.source });
+        emitTagged({ type: "thinking_summary", text: scrubTurnSecretsInText(res.text), model: res.usedModel, source: res.source });
         if (!res.chat || visibleProgress.has(res.chat)) continue;
         if (visibleProgress.size && Date.now() - lastVisibleProgressAtMs < 15_000) continue;
         emitProgressChat(res.chat);
@@ -1002,7 +1125,7 @@ async function runTaskInner({
   function scheduleThinkingSummary(calls: any[], stepNo: number, interimText: string) {
     if (ctrl.stopped || runEnded || ctrl.hasSteeredMessages()) return;
     const fallback = fallbackThinkingSummary(calls, stepNo);
-    const text = redactSensitiveTokensInText(interimText.replace(MILESTONE_PREFIX, ""));
+    const text = scrubTurnSecretsInText(interimText.replace(MILESTONE_PREFIX, ""));
     const isOpening = visibleProgress.size === 0;
     if (isOpening) emitProgressChat(openingProgressText(text, fallback));
     const markedMilestone = !isOpening && MILESTONE_PREFIX.test(interimText);
@@ -1105,6 +1228,66 @@ async function runTaskInner({
       }
       if (prefixParts.length > 0) {
         out = out ? `${prefixParts.join("\n")}\n\n${out}` : prefixParts.join("\n");
+      }
+      if (rawText.includes("{{vault:")) {
+        const vaultRe = new RegExp(VAULT_HANDLE_RE.source, "g");
+        const refs: Array<{ full: string; id: string; field?: string }> = [];
+        const seenRefs = new Set<string>();
+        for (const m of rawText.matchAll(vaultRe)) {
+          const full = m[0];
+          if (seenRefs.has(full)) continue;
+          seenRefs.add(full);
+          refs.push({ full, id: m[1], field: m[2] });
+        }
+        if (refs.length > 0) {
+          const publicVault: any[] =
+            store?.readVaultPublic?.() ||
+            (Array.isArray(store?.readVault?.())
+              ? store.readVault().map((v: any) =>
+                  v && typeof v === "object" ? stripVaultItemSecret(v) : v
+                )
+              : null) ||
+            (Array.isArray(config?.vaultItems)
+              ? config.vaultItems.map((v: any) => {
+                  if (!v || typeof v !== "object") return v;
+                  if ("password" in v || "secretValue" in v || "extraFields" in v) {
+                    return stripVaultItemSecret(v);
+                  }
+                  return v;
+                })
+              : []);
+          const metaLines = refs.map(({ full, id, field }) => {
+            const found = publicVault.find((it: any) => it && String(it.id || "") === id);
+            if (!found) {
+              return `- ${full} -> not found in Vault`;
+            }
+            const parts: string[] = [
+              `id: ${id}`,
+              `title: "${String(found.title || id)}"`,
+              `kind: ${String(found.kind || found.category || "env_secret")}`,
+              `status: ${String(found.status || "active")}`,
+            ];
+            if (found.envVarName) {
+              parts.push(`envVarName: ${String(found.envVarName)}`);
+            }
+            if (found.subtitle) {
+              parts.push(`subtitle: "${String(found.subtitle)}"`);
+            }
+            if (Array.isArray(found.extraFieldKeys) && found.extraFieldKeys.length > 0) {
+              parts.push(`extraFieldKeys: [${found.extraFieldKeys.join(", ")}]`);
+            }
+            if (found.notes) {
+              const noteStr = String(found.notes).trim();
+              parts.push(`notes: "${noteStr.length > 100 ? `${noteStr.slice(0, 99)}…` : noteStr}"`);
+            }
+            if (field) {
+              parts.push(`requestedField: "${field}"`);
+            }
+            return `- ${full} -> ${parts.join(", ")}`;
+          });
+          const block = `[Vault Reference Metadata (non-secret)]\n${metaLines.join("\n")}`;
+          out = out ? `${out}\n\n${block}` : block;
+        }
       }
       return out;
     }
@@ -1789,9 +1972,9 @@ async function runTaskInner({
       ) {
         return {
           ...rawResult,
-          ...(postHook.hint ? { _hook_hint: redactSensitiveTokensInText(postHook.hint) } : {}),
+          ...(postHook.hint ? { _hook_hint: scrubTurnSecretsInText(postHook.hint) } : {}),
           ...(postHook.verifyWarning
-            ? { _hook_warning: redactSensitiveTokensInText(postHook.verifyWarning) }
+            ? { _hook_warning: scrubTurnSecretsInText(postHook.verifyWarning) }
             : {}),
         };
       }
@@ -2069,16 +2252,33 @@ async function runTaskInner({
         vaultItems:
           store?.readVaultPublic?.() ||
           (Array.isArray(store?.readVault?.())
-            ? store.readVault().map((v: any) => {
-                if (!v || typeof v !== "object") return v;
-                const { password, ...rest } = v;
-                return { ...rest, hasPassword: Boolean(password) };
-              })
+            ? store.readVault().map((v: any) =>
+                v && typeof v === "object" ? stripVaultItemSecret(v) : v
+              )
             : null) ||
-          config.vaultItems ||
-          [],
+          (Array.isArray(config.vaultItems)
+            ? config.vaultItems.map((v: any) => {
+                if (!v || typeof v !== "object") return v;
+                if ("password" in v || "secretValue" in v || "extraFields" in v) {
+                  return stripVaultItemSecret(v);
+                }
+                return v;
+              })
+            : []),
         installedSkills,
         customSkills: store?.listCustomSkills?.({ enabledOnly: true }) || config.customSkills || [],
+        promptStoreSkills: (() => {
+          const rawIds = settings?.installedPromptSkills;
+          if (Array.isArray(rawIds)) {
+            const installedPromptSet = new Set(
+              rawIds.map((id: any) => String(id || "").trim()).filter(Boolean)
+            );
+            return installedPromptSet.size > 0
+              ? listOfficialPromptStoreSkills().filter((s) => installedPromptSet.has(s.id))
+              : [];
+          }
+          return Array.isArray(config.promptStoreSkills) ? config.promptStoreSkills : [];
+        })(),
         skillsSummary: OFFICE_SKILLS.filter((s) => installedSkills.includes(s.id)).map((s) => ({
           id: s.id,
           name: s.name,
@@ -2278,12 +2478,13 @@ async function runTaskInner({
           continue;
         }
         if (!skipHistorySave) {
+          const safeErrMsg = scrubTurnSecretsInText(err?.message || "unknown error");
           history.push({
             type: "model_output",
             content: [
               {
                 type: "text",
-                text: `[System Notice: This turn was interrupted or timed out (${err?.message || "unknown error"}) without producing a valid reply.]`,
+                text: `[System Notice: This turn was interrupted or timed out (${safeErrMsg}) without producing a valid reply.]`,
               },
             ],
           });
@@ -2292,9 +2493,9 @@ async function runTaskInner({
         if (smart?.runtime) {
           smart.runtime.errorsTotal = (smart.runtime.errorsTotal || 0) + 1;
         }
-        emitTagged({ type: "error", message: redactSensitiveTokensInText(err.message) });
+        emitTagged({ type: "error", message: scrubTurnSecretsInText(err.message) });
         setStatus("error");
-        return { status: "error", text: redactSensitiveTokensInText(err.message) };
+        return { status: "error", text: scrubTurnSecretsInText(err.message) };
       } finally {
         ctrl.setStepAbort(null);
       }
@@ -2369,7 +2570,7 @@ async function runTaskInner({
           if (thought && typeof thought === "string" && thought.trim()) {
             emitTagged({
               type: "thought",
-              text: redactSensitiveTokensInText(thought),
+              text: scrubTurnSecretsInText(thought),
               ...(autoRoute
                 ? {
                     routeTier: stepRoute.tier,
@@ -2429,7 +2630,11 @@ async function runTaskInner({
       }
 
       if (Array.isArray(turn?.outputSteps)) {
-        history.push(...turn.outputSteps);
+        let stepsToPush = turn.outputSteps;
+        if (turnCapturedSecrets.length > 0) {
+          stepsToPush = replaceSecretDeepInMemory(stepsToPush, turnCapturedSecrets);
+        }
+        history.push(...stepsToPush);
       }
 
       if (!turn?.calls || turn.calls.length === 0) {
@@ -2438,7 +2643,7 @@ async function runTaskInner({
           if (typeof turn?.text === "string" && turn.text.trim()) {
             emitTagged({
               type: "assistant_text",
-              text: turn.text.trim(),
+              text: scrubTurnSecretsInText(turn.text.trim()),
               interim: true,
               interimKind: "partial_answer",
             });
@@ -2613,11 +2818,11 @@ async function runTaskInner({
             ? {
                 seq: emittedUserSeq,
                 author: "你",
-                snippet: String(userText || "").replace(/\s+/g, " ").slice(0, 72),
+                snippet: scrubTurnSecretsInText(String(currentUserText || "")).replace(/\s+/g, " ").slice(0, 72),
               }
             : null);
         resetProgress();
-        const redactedAnswer = redactSensitiveTokensInText(answerText);
+        const redactedAnswer = scrubTurnSecretsInText(answerText);
         emitTagged({
           type: "answer",
           text: redactedAnswer,
@@ -2738,7 +2943,8 @@ async function runTaskInner({
         "key",
       ]);
       let abortRemainingGuiBatch = false;
-      for (const call of turn.calls) {
+      for (let callIdx = 0; callIdx < turn.calls.length; callIdx++) {
+        const call = turn.calls[callIdx];
         if (ctrl.stopped) {
           setStatus("stopped");
           return { status: "stopped", text: "" };
@@ -2783,11 +2989,12 @@ async function runTaskInner({
           continue;
         }
 
+        const actionDisplayArgs = scrubDeepWithTurnAndVaultSecrets(call.args);
         emitTagged({
           type: "action",
           callId: call.id,
           name: call.name,
-          args: redactToolArgsForDisplay(call.name, call.args),
+          args: redactToolArgsForDisplay(call.name, actionDisplayArgs),
         });
 
         if (isTruncatedTurn || call.parseError) {
@@ -2825,6 +3032,33 @@ async function runTaskInner({
             result: escResult,
           });
           history.push(...toolResultSteps(call, escResult, null));
+          continue;
+        }
+
+        const handleGuard = validateToolCallSecretHandles(call.name, call.args || {});
+        if (!handleGuard.ok) {
+          const guardErrResult = { ok: false, error: handleGuard.error };
+          consecutiveErrors += 1;
+          if (smart) {
+            recordToolOutcome(smart.runtime, {
+              name: call.name,
+              args: call.args,
+              result: guardErrResult,
+            });
+          }
+          const modelGuardResult = attachPostHookDiagnostics(
+            stepNo,
+            call.name,
+            call.args,
+            guardErrResult
+          );
+          emitTagged({
+            type: "result",
+            callId: call.id,
+            name: call.name,
+            result: truncateForDisplay(modelGuardResult),
+          });
+          history.push(...toolResultSteps(call, modelGuardResult, null));
           continue;
         }
 
@@ -2867,6 +3101,11 @@ async function runTaskInner({
           ) {
             memoryManagedInTurn = true;
           }
+          const capturedInCall: Array<{
+            vaultItem: any;
+            vaultRef: string;
+            secretsToRedact: Array<{ value: string; replacement: string }>;
+          }> = [];
           const collabResult: any = await runBotCollabTool(call.name, call.args, {
             store,
             model,
@@ -2889,6 +3128,14 @@ async function runTaskInner({
             control: ctrl,
             callId: call.id,
             emit: emitTagged,
+            onSecretCaptured: (payload: {
+              vaultItem: any;
+              vaultRef: string;
+              secretsToRedact: Array<{ value: string; replacement: string }>;
+              sessionId?: string;
+            }) => {
+              if (payload) capturedInCall.push(payload);
+            },
             onUsage: (info: { model: string; providerId?: string | null; usage: any }) => {
               if (info?.usage) {
                 if (smart?.budget && info?.model) {
@@ -2911,6 +3158,117 @@ async function runTaskInner({
             onDispatchBotTurn,
             onDispatchGroupTurn,
           });
+          if (capturedInCall.length > 0) {
+            const allPairs: SecretRedactionPair[] = [];
+            const seenSecretVals = new Set<string>();
+            for (const cap of capturedInCall) {
+              for (const pair of cap.secretsToRedact || []) {
+                if (!pair?.value || seenSecretVals.has(pair.value)) continue;
+                seenSecretVals.add(pair.value);
+                allPairs.push(pair);
+              }
+            }
+            allPairs.sort((a, b) => b.value.length - a.value.length);
+
+            const priorReplacer =
+              turnCapturedSecrets.length > 0
+                ? createSecretPairReplacer(turnCapturedSecrets)
+                : null;
+            const effectivePairs: SecretRedactionPair[] = [];
+            const seenEffectiveVals = new Set<string>();
+            const pushEffectivePair = (val: string, replacement: string) => {
+              if (!val || seenEffectiveVals.has(val)) return;
+              seenEffectiveVals.add(val);
+              effectivePairs.push({ value: val, replacement });
+            };
+            for (const pair of allPairs) {
+              pushEffectivePair(pair.value, pair.replacement);
+              if (priorReplacer) {
+                const candidates: string[] = [pair.value];
+                if (pair.value.length >= 6) {
+                  try {
+                    const urlEnc = encodeURIComponent(pair.value);
+                    if (urlEnc && urlEnc !== pair.value) candidates.push(urlEnc);
+                  } catch {
+                    // ignore
+                  }
+                  const jsonEsc = JSON.stringify(pair.value).slice(1, -1);
+                  if (jsonEsc && jsonEsc !== pair.value) candidates.push(jsonEsc);
+                }
+                for (const candidate of candidates) {
+                  const mangled = priorReplacer.replaceText(candidate).value;
+                  if (
+                    mangled !== candidate &&
+                    !VAULT_HANDLE_EXACT_RE.test(mangled) &&
+                    !SECRET_HANDLE_EXACT_RE.test(mangled)
+                  ) {
+                    pushEffectivePair(mangled, pair.replacement);
+                  }
+                }
+              }
+            }
+            effectivePairs.sort((a, b) => b.value.length - a.value.length);
+
+            for (const pair of effectivePairs) {
+              if (!turnCapturedSecrets.some((t) => t.value === pair.value)) {
+                turnCapturedSecrets.push(pair);
+              }
+            }
+            if (effectivePairs.length > 0) {
+              history = replaceSecretDeepInMemory(history, effectivePairs);
+              latestUserText = replaceSecretDeepInMemory(latestUserText, effectivePairs);
+              effectiveInputText = replaceSecretDeepInMemory(effectiveInputText, effectivePairs);
+              currentUserText = replaceSecretDeepInMemory(currentUserText, effectivePairs);
+              lastVisibleText = replaceSecretDeepInMemory(lastVisibleText, effectivePairs);
+              for (let i = 0; i < steerTexts.length; i++) {
+                steerTexts[i] = replaceSecretDeepInMemory(steerTexts[i], effectivePairs);
+              }
+              for (let tcIdx = 0; tcIdx < turn.calls.length; tcIdx++) {
+                const tc = turn.calls[tcIdx];
+                if (!tc || typeof tc.args !== "object" || tc.args === null) continue;
+                const isPendingVaultCapture =
+                  tcIdx > callIdx &&
+                  tc.name === "vault_manage" &&
+                  (tc.args.action === "capture_secret" || tc.args.action === "save");
+                if (isPendingVaultCapture) continue;
+                tc.args = replaceSecretDeepInMemory(tc.args, effectivePairs);
+              }
+              if (pendingSummary) {
+                pendingSummary = {
+                  ...pendingSummary,
+                  candidate: replaceSecretDeepInMemory(pendingSummary.candidate, effectivePairs),
+                  calls: replaceSecretDeepInMemory(pendingSummary.calls, effectivePairs),
+                };
+              }
+              for (let i = 0; i < turnTraceEntries.length; i++) {
+                turnTraceEntries[i] = replaceSecretDeepInMemory(turnTraceEntries[i], effectivePairs);
+              }
+            }
+            const lastRedactRes =
+              effectivePairs.length === 1
+                ? store?.redactSecretInSessionFiles?.(
+                    sessionId,
+                    effectivePairs[0].value,
+                    effectivePairs[0].replacement
+                  )
+                : effectivePairs.length > 1
+                  ? store?.redactSecretInSessionFiles?.(sessionId, effectivePairs)
+                  : null;
+            for (const cap of capturedInCall) {
+              broadcastGlobal?.({
+                type: "session_redacted",
+                sessionId,
+                vaultItemId: cap.vaultItem?.id,
+                token: cap.vaultRef,
+                secretReplacement: cap.vaultRef,
+                events: lastRedactRes?.events || store?.readEvents?.(sessionId) || [],
+                ...(lastRedactRes?.session ? { session: lastRedactRes.session } : {}),
+              });
+            }
+          }
+          if (turnCapturedSecrets.length > 0 && call.args && typeof call.args === "object") {
+            call.args = replaceSecretDeepInMemory(call.args, turnCapturedSecrets);
+          }
           if (
             call.name === "propose_draft" ||
             call.name === "ask_user_choice" ||
@@ -2962,11 +3320,13 @@ async function runTaskInner({
             }
           }
 
+          const scrubbedCollabResult = scrubDeepWithTurnAndVaultSecrets(collabResult);
+
           const modelCollabResult = attachPostHookDiagnostics(
             stepNo,
             call.name,
             call.args,
-            collabResult
+            scrubbedCollabResult
           );
           const displayCollab = truncateForDisplay(modelCollabResult);
           emitTagged({
@@ -3028,6 +3388,8 @@ async function runTaskInner({
                   sessionId,
                   approved: approvedByUser || decision === "allow",
                   signal: ctrl.signal,
+                  store,
+                  readVault: store?.readVault,
                 });
               } catch (err: any) {
                 if (ctrl.stopped) throw err;
@@ -3039,6 +3401,8 @@ async function runTaskInner({
                 shellTimeoutSec: config?.shellTimeoutSec ?? 60,
                 workspaceRoot: botWorkspaceRoot || config?.writeRoots?.[0],
                 signal: ctrl.signal,
+                store,
+                readVault: store?.readVault,
               });
               if (
                 hostOut?.result?.ok &&
@@ -3064,16 +3428,30 @@ async function runTaskInner({
                 !resolveInstalledSkillIds(store?.readSettings?.() || settings).includes("mobile-mcp")) {
               return { result: { ok: false, error: "Mobile MCP skill is not enabled" }, screenshot: null };
             }
+            const mcpHandleGuard = validateToolCallSecretHandles(call.name, call.args || {});
+            if (!mcpHandleGuard.ok) {
+              return { result: { ok: false, error: mcpHandleGuard.error }, screenshot: null };
+            }
             if (!mcpManager) {
               return { result: { ok: false, error: "MCP manager is not configured" }, screenshot: null };
             }
+            const mcpSecrets = [
+              ...collectVaultSecretStrings(store, config),
+              ...turnCapturedSecrets.map((t) => t.value),
+            ];
             try {
-              return await mcpManager.callTool(call.name, call.args, {
+              const mcpOut = await mcpManager.callTool(call.name, call.args, {
                 signal: ctrl.signal,
               });
+              return mcpSecrets.length > 0
+                ? scrubSecretValuesDeep(mcpOut, mcpSecrets)
+                : mcpOut;
             } catch (err: any) {
               if (ctrl.stopped) throw err;
-              return { result: { ok: false, error: err.message || String(err) }, screenshot: null };
+              const rawErr = err?.message || String(err);
+              const safeErr =
+                mcpSecrets.length > 0 ? scrubSecretValuesDeep(rawErr, mcpSecrets) : rawErr;
+              return { result: { ok: false, error: safeErr }, screenshot: null };
             }
           }
           if (needsScreenLock) {
@@ -3104,6 +3482,8 @@ async function runTaskInner({
                 settleMs,
                 signal: ctrl.signal,
                 prevScreenshotSha1: lastScreenSha1,
+                store,
+                readVault: store?.readVault,
                 ...(useLocalBrowser
                   ? {
                       localBrowserExecutor: (
@@ -3158,21 +3538,27 @@ async function runTaskInner({
           screenshotBuf = null;
         } else if (decision === "confirm" && !reuseApprovedDraft) {
           turnHadPauseOrApproval = true;
-          const contextSummary = buildApprovalContextSummary(call.name, call.args, {
+          const approvalDisplayArgs = redactToolArgsForDisplay(
+            call.name,
+            scrubDeepWithTurnAndVaultSecrets(call.args)
+          );
+          const rawContextSummary = buildApprovalContextSummary(call.name, approvalDisplayArgs, {
             browserElements: browserElementLabels,
             browserUrl: lastBrowserUrl,
           });
-          const enrichedReason =
+          const contextSummary = rawContextSummary ? scrubTurnSecretsInText(rawContextSummary) : "";
+          const rawEnrichedReason =
             contextSummary && !reason.includes(contextSummary)
               ? `${reason}（${contextSummary}）`
               : reason;
+          const enrichedReason = scrubTurnSecretsInText(rawEnrichedReason);
           const approvalPromise = ctrl.requestApproval(call.id);
 
           emitTagged({
             type: "approval_request",
             callId: call.id,
             name: call.name,
-            args: call.args,
+            args: approvalDisplayArgs,
             reason: enrichedReason,
             ...(contextSummary ? { contextSummary } : {}),
           });
@@ -3325,6 +3711,7 @@ async function runTaskInner({
           }
         }
 
+        toolResult = scrubDeepWithTurnAndVaultSecrets(toolResult);
         toolResult = attachPostHookDiagnostics(stepNo, call.name, call.args, toolResult);
         const displayResult = truncateForDisplay(toolResult);
         emitTagged({

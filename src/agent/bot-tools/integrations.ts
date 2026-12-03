@@ -52,6 +52,7 @@ import {
   SKILL_NOT_ADDED_ERROR,
   getInstalledSkillIds,
 } from "./declarations.js";
+import { getOfficialPromptStoreSkill } from "../prompt-registry.js";
 
 export const UNHANDLED_BOT_TOOL = Symbol.for("twinklebot.unhandled_bot_tool");
 
@@ -793,6 +794,37 @@ export async function handleIntegrationBotTool(
         }
         const found = store.getCustomSkill?.(selector);
         if (!found) {
+          const official = getOfficialPromptStoreSkill(selector);
+          if (official) {
+            const installedPromptIds: string[] = Array.isArray(
+              store.readSettings?.()?.installedPromptSkills
+            )
+              ? store.readSettings().installedPromptSkills
+              : [];
+            if (!installedPromptIds.includes(official.id)) {
+              return {
+                ok: false,
+                error: `官方商店技能「${official.name}」尚未在技能商店添加，请先添加后再使用`,
+              };
+            }
+            return {
+              ok: true,
+              skill: {
+                id: official.id,
+                name: official.name,
+                icon: official.icon || "⚡",
+                description: official.description,
+                enabled: true,
+                scope: "global",
+                source: "prompt_store",
+                ...(Array.isArray(official.triggers) && official.triggers.length > 0
+                  ? { triggers: official.triggers }
+                  : {}),
+                instructions: official.instructions || "",
+                filePath: `store-skills/${official.promptFile}`,
+              },
+            };
+          }
           return { ok: false, error: `未找到匹配的自定义技能「${selector}」` };
         }
         return {
@@ -851,6 +883,13 @@ export async function handleIntegrationBotTool(
         }
         const existing = store.getCustomSkill?.(selector);
         if (!existing) {
+          const official = getOfficialPromptStoreSkill(selector);
+          if (official) {
+            return {
+              ok: false,
+              error: `官方商店技能「${official.name}」为只读纯提示词技能，不支持修改`,
+            };
+          }
           return { ok: false, error: `未找到匹配的自定义技能「${selector}」` };
         }
         try {
@@ -890,6 +929,15 @@ export async function handleIntegrationBotTool(
         if (!scriptName || typeof scriptContent !== "string") {
           return { ok: false, error: "save_script 需要提供 script_name 与 script_content" };
         }
+        if (!store.getCustomSkill?.(selector)) {
+          const official = getOfficialPromptStoreSkill(selector);
+          if (official) {
+            return {
+              ok: false,
+              error: `官方商店技能「${official.name}」为纯提示词只读技能，不支持脚本操作`,
+            };
+          }
+        }
         try {
           const res = store.saveCustomSkillScript?.(selector, scriptName, scriptContent);
           notifySkillsUpdated();
@@ -908,6 +956,15 @@ export async function handleIntegrationBotTool(
         if (!selector || !args.script_name) {
           return { ok: false, error: "read_script 需要提供 skill 与 script_name" };
         }
+        if (!store.getCustomSkill?.(selector)) {
+          const official = getOfficialPromptStoreSkill(selector);
+          if (official) {
+            return {
+              ok: false,
+              error: `官方商店技能「${official.name}」为纯提示词只读技能，不包含脚本`,
+            };
+          }
+        }
         try {
           const res = store.readCustomSkillScript?.(selector, String(args.script_name).trim());
           return { ok: true, ...res };
@@ -919,6 +976,15 @@ export async function handleIntegrationBotTool(
       if (action === "delete_script") {
         if (!selector || !args.script_name) {
           return { ok: false, error: "delete_script 需要提供 skill 与 script_name" };
+        }
+        if (!store.getCustomSkill?.(selector)) {
+          const official = getOfficialPromptStoreSkill(selector);
+          if (official) {
+            return {
+              ok: false,
+              error: `官方商店技能「${official.name}」为纯提示词只读技能，不支持脚本操作`,
+            };
+          }
         }
         try {
           const res = store.deleteCustomSkillScript?.(selector, String(args.script_name).trim());
@@ -939,6 +1005,13 @@ export async function handleIntegrationBotTool(
         }
         const existing = store.getCustomSkill?.(selector);
         if (!existing) {
+          const official = getOfficialPromptStoreSkill(selector);
+          if (official) {
+            return {
+              ok: false,
+              error: `官方商店技能「${official.name}」请在技能商店添加或移除，不支持切换启用状态`,
+            };
+          }
           return { ok: false, error: `未找到匹配的自定义技能「${selector}」` };
         }
         const nextEnabled =
@@ -958,6 +1031,13 @@ export async function handleIntegrationBotTool(
         }
         const existing = store.getCustomSkill?.(selector);
         if (!existing) {
+          const official = getOfficialPromptStoreSkill(selector);
+          if (official) {
+            return {
+              ok: false,
+              error: `官方商店技能「${official.name}」为只读纯提示词技能，不支持删除`,
+            };
+          }
           return { ok: false, error: `未找到匹配的自定义技能「${selector}」` };
         }
         const removed = store.deleteCustomSkill?.(existing.id);

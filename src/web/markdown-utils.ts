@@ -359,6 +359,7 @@ export function parseMarkdownBlocks(rawText = "", locale: "zh-CN" | "en" = "zh-C
  * Tokenizes inline Markdown into safe AST nodes without `innerHTML`.
  * Supported token types:
  * - `{ type: "code", text }`
+ * - `{ type: "vault_capsule", raw, vaultId, field }`
  * - `{ type: "link", text, href, children }`
  * - `{ type: "strong", text, children }`
  * - `{ type: "del", text, children }`
@@ -420,6 +421,24 @@ export function tokenizeInlineMarkdown(input = "", depth = 0) {
       textBuf += delim;
       i += tickCount;
       continue;
+    }
+
+    // 2.5. Vault capsule handle `{{vault:<id>}}` or `{{vault:<id>.<field>}}`
+    if (ch === "{" && str[i + 1] === "{") {
+      const vaultMatch = str
+        .slice(i)
+        .match(/^\{\{vault:([A-Za-z0-9_-]+)(?:\.([A-Za-z0-9_.-]+))?\}\}/);
+      if (vaultMatch) {
+        flushText();
+        tokens.push({
+          type: "vault_capsule",
+          raw: vaultMatch[0],
+          vaultId: vaultMatch[1],
+          field: vaultMatch[2] || "",
+        });
+        i += vaultMatch[0].length;
+        continue;
+      }
     }
 
     // 3. Markdown Link `[label](url)`

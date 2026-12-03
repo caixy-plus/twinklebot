@@ -12,12 +12,14 @@ import {
 import { isMobileViewport, syncMobileChatBottomMetrics } from "../../mobile-ui.js";
 import {
   closeAllPopovers,
+  insertTextAtComposerCursor,
   sendUserMessage,
   stopCurrentSessionTask,
   uploadAndStageFiles,
 } from "../../services/actions.js";
 import { apiUrl } from "../../services/api-client.js";
 import { useI18n } from "../../services/i18n.js";
+import { hasConnectedNodeCapability } from "../../services/ota-updater.js";
 import {
   getLiveWorkingLabel,
   isImeConfirmEnter,
@@ -31,6 +33,7 @@ import {
 } from "../../state/store.js";
 import { SessionAvatar } from "../common/AvatarView.js";
 import { UiIcon } from "../common/Icon.js";
+import { ComposerVaultPopover } from "./ComposerVaultPopover.js";
 
 function syncComposerInputHeight(input: HTMLTextAreaElement | null) {
   if (!input) return;
@@ -44,6 +47,28 @@ function syncComposerInputHeight(input: HTMLTextAreaElement | null) {
     input.style.height = "";
     input.style.overflowY = "";
   }
+}
+
+export function handleComposerEscapeKey(e?: {
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+}): boolean {
+  const s = getState();
+  if (s.openPopover === "vault") {
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    closeAllPopovers();
+    return true;
+  }
+  if (s.replyTarget || s.replyQuote || s.pendingQuotes.length > 0) {
+    setState({
+      replyTarget: null,
+      replyQuote: null,
+      pendingQuotes: [],
+    });
+    return true;
+  }
+  return false;
 }
 
 export function Composer({
@@ -66,11 +91,28 @@ export function Composer({
   const activeSessionId = useStore((s) => s.activeSessionId);
   const primarySessionId = useStore((s) => s.primarySessionId);
   const openPopover = useStore((s) => s.openPopover);
+  const diagnostics = useStore((s) => s.diagnostics);
 
   const [stopping, setStopping] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const { locale, t } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const vaultInlineSupported = hasConnectedNodeCapability("vault-inline-v1", { diagnostics });
+  const vaultShortcutLabel =
+    typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "")
+      ? "⌘⇧K"
+      : "Ctrl+Shift+K";
+
+  const syncSelectionRange = (el?: HTMLTextAreaElement | null) => {
+    const target = el || textareaRef.current;
+    if (!target) return;
+    const len = target.value.length;
+    const start = typeof target.selectionStart === "number" ? target.selectionStart : len;
+    const end = typeof target.selectionEnd === "number" ? target.selectionEnd : start;
+    selectionRef.current = { start, end };
+  };
 
   const busy = isSessionCurrentlyBusy(sessionStatus);
   const workingLabel = busy ? getLiveWorkingLabel(sessionStatus, liveThinkingSummary, locale) : "";
@@ -155,13 +197,7 @@ export function Composer({
       e.preventDefault();
       sendUserMessage(composerText);
     } else if (e.key === "Escape") {
-      if (replyTarget || replyQuote || pendingQuotes.length > 0) {
-        setState({
-          replyTarget: null,
-          replyQuote: null,
-          pendingQuotes: [],
-        });
-      }
+      handleComposerEscapeKey(e);
     }
   };
 
@@ -291,6 +327,22 @@ export function Composer({
           </button>
         ))}
       </div>
+
+      {/* Manual Inline Vault Secret Entry & Handle Picker */}
+      {vaultInlineSupported && (
+        <ComposerVaultPopover
+          open={openPopover === "vault"}
+          onInsertToken={(token) => {
+            const res = insertTextAtComposerCursor(token, selectionRef.current);
+            selectionRef.current = { start: res.nextCursor, end: res.nextCursor };
+            setState({ openPopover: null });
+          }}
+          onClose={() => {
+            setState({ openPopover: null });
+            textareaRef.current?.focus();
+          }}
+        />
+      )}
 
       {/* Hidden File Input for Real Attachment Upload */}
       <input
@@ -447,6 +499,28 @@ export function Composer({
               />
             </svg>
           </button>
+          {vaultInlineSupported && (
+            <button
+              id="composer-vault-btn"
+              type="button"
+              className={`composer-plus-btn composer-vault-btn${openPopover === "vault" ? " is-active" : ""}`}
+              title={t("composer.vaultButtonTitle", { shortcut: vaultShortcutLabel })}
+              aria-label={t("composer.vaultButtonAria")}
+              aria-expanded={openPopover === "vault"}
+              onClick={(e) => {
+                e.stopPropagation();
+                syncSelectionRange();
+                if (openPopover === "vault") {
+                  setState({ openPopover: null });
+                } else {
+                  closeAllPopovers();
+                  setState({ openPopover: "vault" });
+                }
+              }}
+            >
+              <UiIcon name="lock" size={15} />
+            </button>
+          )}
           <label htmlFor="message-input" className="sr-only">
             {t("chat.composerSrLabel")}
           </label>
@@ -461,6 +535,10 @@ export function Composer({
             spellCheck={spellcheckEnabled}
             value={composerText}
             onChange={(e) => handleInputChange(e.target.value)}
+            onSelect={(e) => syncSelectionRange(e.currentTarget)}
+            onKeyUp={(e) => syncSelectionRange(e.currentTarget)}
+            onClick={(e) => syncSelectionRange(e.currentTarget)}
+            onBlur={(e) => syncSelectionRange(e.currentTarget)}
             onCompositionEnd={(e) => setState({ lastCompositionEndAt: e.timeStamp })}
             onPaste={handlePaste}
             onKeyDown={handleKeyDown}

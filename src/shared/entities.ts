@@ -170,6 +170,7 @@ export interface AppSettings {
   sanitizedProviders?: SanitizedProvider[];
   routing?: RoutingSettings;
   providerBilling?: Record<string, ProviderBillingEntry>;
+  installedPromptSkills?: string[];
   onboardingCompleted?: boolean;
   [key: string]: unknown;
 }
@@ -268,14 +269,62 @@ export interface ScheduleOptimizationResult {
   };
 }
 
-export interface VaultSecretMeta {
+export type VaultItemKind =
+  | "api_key"
+  | "token"
+  | "login"
+  | "ssh_key"
+  | "env_secret"
+  | "contact"
+  | "note";
+
+export type VaultItemStatus = "staging" | "active";
+
+export type VaultItemOrigin =
+  | "manual"
+  | "composer_inline"
+  | "chat_auto_capture"
+  | "credential_card";
+
+export interface VaultItemStored {
   id: string;
-  name: string;
-  domain?: string;
-  username?: string;
-  notes?: string;
-  createdAt?: string;
-  updatedAt?: string;
+  kind: VaultItemKind;
+  category: string;
+  status: VaultItemStatus;
+  origin?: VaultItemOrigin;
+  sourceSessionId?: string;
+  title: string;
+  subtitle: string;
+  envVarName?: string;
+  notes: string;
+  secretValue?: string;
+  password?: string;
+  /** Legacy field that must never be persisted on VaultItemStored. */
+  passwordEnc?: never;
+  extraFields?: Record<string, string>;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt?: string;
+}
+
+export interface VaultItemPublic {
+  id: string;
+  kind: VaultItemKind;
+  category: string;
+  status: VaultItemStatus;
+  origin?: VaultItemOrigin;
+  sourceSessionId?: string;
+  title: string;
+  subtitle: string;
+  envVarName?: string;
+  notes: string;
+  hasPassword: boolean;
+  hasSecret: boolean;
+  secretMask?: string;
+  extraFieldKeys?: string[];
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt?: string;
 }
 
 export interface ComputerStatus {
@@ -298,9 +347,26 @@ export interface LanDeviceInfo {
   [key: string]: unknown;
 }
 
+export type VaultSSEEventType = "vault_updated" | "session_redacted";
+
+export interface VaultUpdatedSSEEvent {
+  seq?: number;
+  type: "vault_updated";
+  ts?: string;
+}
+
+export interface SessionRedactedSSEEvent {
+  seq?: number;
+  type: "session_redacted";
+  sessionId: string;
+  vaultItemId?: string;
+  token?: string;
+  ts?: string;
+}
+
 export interface SSEEvent {
   seq?: number;
-  type: string;
+  type: VaultSSEEventType | (string & {});
   sessionId?: string;
   ts?: string;
   [key: string]: unknown;

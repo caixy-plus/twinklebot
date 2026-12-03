@@ -21,15 +21,31 @@ import {
 } from "./avatars.js";
 import { formatErrorNotice } from "./state/helpers.js";
 import {
+  applySessionRedactedUI,
+  clearStagingVaultItems,
+  createActiveVaultItemFromComposer,
   dismissSessionErrorCard,
+  insertTextAtComposerCursor,
+  openVaultItemInSettings,
+  promoteVaultItem,
   refreshActiveAccountConnection,
   reloadWorkspaceForActiveAccount,
   renderEmptyState,
   retryActiveLanConnection,
+  spliceTextAtRange,
+  stageVaultItem,
   switchAccount,
   switchAccountFromGate,
   uploadAndStageFiles,
 } from "./services/actions.js";
+import { handleComposerEscapeKey } from "./components/chat/Composer.js";
+import { shouldSubmitComposerVaultOnEnter } from "./components/chat/ComposerVaultPopover.js";
+import {
+  resolveVaultDeepLinkTransition,
+  revealVaultSecretForEditor,
+} from "./components/modals/SettingsModal.js";
+import { handleGlobalShortcutKeyDown } from "./hooks/useGlobalShortcuts.js";
+import { tokenizeInlineMarkdown } from "./markdown-utils.js";
 import {
   apiFetch,
   dismissLanOfflineModal,
@@ -64,6 +80,7 @@ import {
   reconnectRealtimeNow,
 } from "./services/realtime.js";
 import {
+  applySessionRedactedToState,
   createInitialState,
   getState,
   reduceSessionEvent,
@@ -76,10 +93,14 @@ import {
 
 export {
   apiFetch,
+  applySessionRedactedToState,
+  applySessionRedactedUI,
   clearNetworkMonitorTimers,
+  clearStagingVaultItems,
   computeReconnectDelayMs,
   connectGlobalSse,
   connectRealtimeTransport,
+  createActiveVaultItemFromComposer,
   createInitialState,
   disconnectRealtimeTransport,
   dismissLanOfflineModal,
@@ -91,13 +112,18 @@ export {
   getResolvedColorMeta,
   getState,
   handleBrowserOnlineChange,
+  handleComposerEscapeKey,
+  handleGlobalShortcutKeyDown,
   handleRealtimePayload,
+  insertTextAtComposerCursor,
   isMobileAccountEnvironment,
   isRemoteAccountOffline,
   markActiveAccountOffline,
   markLanReachable,
   normalizeHexColor,
+  openVaultItemInSettings,
   probeActiveTransportOnResume,
+  promoteVaultItem,
   reconnectRealtimeNow,
   reduceSessionEvent,
   refreshActiveAccountConnection,
@@ -112,12 +138,18 @@ export {
   resetNetworkHealthForAccountSwitch,
   resetStoreForTest,
   resolveBotAvatar,
+  resolveVaultDeepLinkTransition,
   retryActiveLanConnection,
+  revealVaultSecretForEditor,
   runtimeRefs,
   setState,
   shouldShowAccountDisconnectedGate,
+  shouldSubmitComposerVaultOnEnter,
+  spliceTextAtRange,
+  stageVaultItem,
   switchAccount,
   switchAccountFromGate,
+  tokenizeInlineMarkdown,
   triggerLanUnreachableFallback,
   uploadAndStageFiles,
 };

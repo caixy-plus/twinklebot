@@ -1,6 +1,26 @@
 import crypto from "node:crypto";
 import type { ExecutorClient } from "../shared/config.js";
 import { isBrowserAutomationTool } from "../shared/browser-automation.js";
+import {
+  LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR,
+  SECRET_HANDLE_RE,
+  VAULT_HANDLE_RE,
+  clearEphemeralSecrets,
+  ephemeralSecrets,
+  findUnresolvedSecretHandles,
+  registerEphemeralSecret,
+  resolveEphemeralSecretPlaceholders,
+  resolveSecretHandle,
+  resolveShellSecrets,
+  scrubSecretValuesDeep,
+} from "./secret-resolver.js";
+
+export {
+  clearEphemeralSecrets,
+  ephemeralSecrets,
+  registerEphemeralSecret,
+  resolveEphemeralSecretPlaceholders,
+};
 
 const RISK_PROPERTY = {
   type: "string",
@@ -9,90 +29,7 @@ const RISK_PROPERTY = {
     "Optional (OMIT for routine actions). Normal clicks, typing, navigation, login, search, saving, refreshing, and sandbox UI steps are auto-allowed — omit this field or use 'low'/'medium'. Reserve 'high' ONLY for the final irreversible real-world action (real-money checkout/payment, sending an outbound email/message, publishing publicly, or permanent irreplaceable deletion).",
 };
 
-const SECRET_PLACEHOLDER_RE = /\{\{secret:(cred_[a-f0-9]+)\}\}/g;
 const SECRET_INJECTABLE_TOOLS = new Set(["browser_type", "type_text"]);
-const MAX_EPHEMERAL_SECRETS = 256;
-const ephemeralSecrets = new Map<string, { value: string; expiresAt: number }>();
-
-function pruneExpiredSecrets(now = Date.now()): void {
-  for (const [k, entry] of ephemeralSecrets.entries()) {
-    if (entry.expiresAt <= now) {
-      ephemeralSecrets.delete(k);
-    }
-  }
-}
-
-/**
- * Stores a sensitive credential strictly in host memory and returns an opaque placeholder
- * token (`{{secret:cred_...}}`) safe to place in LLM context and session logs.
- */
-export function registerEphemeralSecret(value: string, ttlMs = 30 * 60_000): string {
-  const now = Date.now();
-  pruneExpiredSecrets(now);
-  while (ephemeralSecrets.size >= MAX_EPHEMERAL_SECRETS) {
-    const oldest = ephemeralSecrets.keys().next().value;
-    if (oldest === undefined) break;
-    ephemeralSecrets.delete(oldest);
-  }
-  const key = `cred_${crypto.randomBytes(8).toString("hex")}`;
-  ephemeralSecrets.set(key, { value: String(value), expiresAt: now + Math.max(1000, ttlMs) });
-  return `{{secret:${key}}}`;
-}
-
-export function resolveEphemeralSecretPlaceholders(text: string): {
-  resolved: string;
-  hadSecret: boolean;
-  missingSecret: boolean;
-  secretValues: string[];
-} {
-  if (typeof text !== "string" || !text.includes("{{secret:")) {
-    return { resolved: text, hadSecret: false, missingSecret: false, secretValues: [] };
-  }
-  const now = Date.now();
-  pruneExpiredSecrets(now);
-  let hadSecret = false;
-  let missingSecret = false;
-  const secretValues: string[] = [];
-  const resolved = text.replace(SECRET_PLACEHOLDER_RE, (full, key) => {
-    hadSecret = true;
-    const entry = ephemeralSecrets.get(key);
-    if (!entry || entry.expiresAt <= now) {
-      missingSecret = true;
-      return full;
-    }
-    if (entry.value) secretValues.push(entry.value);
-    return entry.value;
-  });
-  return { resolved, hadSecret, missingSecret, secretValues };
-}
-
-function scrubSecretValuesDeep(val: any, secrets: string[]): any {
-  if (!secrets.length || val === null || val === undefined) return val;
-  if (typeof val === "string") {
-    let out = val;
-    for (const s of secrets) {
-      if (s && out.includes(s)) {
-        out = out.split(s).join("[REDACTED_SECRET]");
-      }
-    }
-    return out;
-  }
-  if (Array.isArray(val)) {
-    return val.map((item) => scrubSecretValuesDeep(item, secrets));
-  }
-  if (typeof val === "object") {
-    const copy: Record<string, any> = {};
-    for (const [k, v] of Object.entries(val)) {
-      copy[k] = scrubSecretValuesDeep(v, secrets);
-    }
-    return copy;
-  }
-  return val;
-}
-
-export function clearEphemeralSecrets(): void {
-  ephemeralSecrets.clear();
-}
 
 export function hashScreenshot(buf: Buffer | null | undefined): string | null {
   if (!Buffer.isBuffer(buf) || buf.length === 0) return null;
@@ -270,6 +207,32 @@ export const TOOL_DECLARATIONS = [
         timeout: {
           type: "number",
           description: "Timeout in seconds (default: 120).",
+        },
+        secret_refs: {
+          type: "array",
+          description:
+            "Optional list of vault/credential secret handles to inject cleanly into the shell process as environment variables or 0600 temporary files (never interpolated into command text).",
+          items: {
+            type: "object",
+            properties: {
+              ref: {
+                type: "string",
+                description:
+                  "Secret handle such as {{vault:sec_xxxx}} or {{vault:sec_xxxx.field}}.",
+              },
+              env: {
+                type: "string",
+                description:
+                  "Optional uppercase environment variable name (e.g. OPENAI_API_KEY).",
+              },
+              as_file: {
+                type: "boolean",
+                description:
+                  "If true, write secret to a temporary 0600 file and expose its path in the env var.",
+              },
+            },
+            required: ["ref"],
+          },
         },
       },
       required: ["command"],
@@ -606,6 +569,9 @@ export interface RunToolOptions {
   settleMs?: number;
   signal?: AbortSignal;
   prevScreenshotSha1?: string | null;
+  store?: any;
+  readVault?: () => any[];
+  vaultItems?: any[];
   localBrowserExecutor?: (
     name: string,
     args: Record<string, any>,
@@ -621,6 +587,9 @@ export async function runTool(
     settleMs = 150,
     signal,
     prevScreenshotSha1 = null,
+    store,
+    readVault,
+    vaultItems,
     localBrowserExecutor,
   }: RunToolOptions = {}
 ): Promise<{ result: any; screenshot: Buffer | null }> {
@@ -633,39 +602,185 @@ export async function runTool(
   }
 
   const { risk: _risk, ...cleanArgs } = args || {};
-  const hasSecretArg = Object.values(cleanArgs).some(
-    (v) => typeof v === "string" && v.includes("{{secret:")
-  );
-  if (hasSecretArg && !SECRET_INJECTABLE_TOOLS.has(name)) {
-    return {
-      result: {
-        error:
-          "Refusing to inject credential secret_ref outside browser_type / type_text; pass secret_ref directly as `text` to browser_type(ref, text) or OS-level type_text(text) instead.",
-      },
-      screenshot: null,
-    };
-  }
-  let execArgs = cleanArgs;
+  let execArgs: Record<string, any> = { ...cleanArgs };
   let injectedSecrets: string[] = [];
-  if (
-    SECRET_INJECTABLE_TOOLS.has(name) &&
-    typeof cleanArgs.text === "string" &&
-    cleanArgs.text.includes("{{secret:")
-  ) {
-    const { resolved, missingSecret, secretValues } = resolveEphemeralSecretPlaceholders(
-      cleanArgs.text
-    );
-    if (missingSecret) {
+
+  if (name === "run_shell") {
+    if ("extra_env" in cleanArgs || "extra_files" in cleanArgs) {
       return {
         result: {
           error:
-            "credential secret_ref expired or not found in host memory; call request_credential again",
+            "Caller-supplied extra_env or extra_files are not allowed on run_shell; use secret_refs or {{vault:...}} handles.",
         },
         screenshot: null,
       };
     }
-    injectedSecrets = secretValues;
-    execArgs = { ...cleanArgs, text: resolved, sensitive: true };
+
+    const nonRefArgs: Record<string, any> = { ...cleanArgs };
+    delete nonRefArgs.secret_refs;
+    const hasInlineSecret = Object.values(nonRefArgs).some(
+      (v) => typeof v === "string" && v.includes("{{secret:")
+    );
+    if (hasInlineSecret) {
+      return {
+        result: { error: LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR },
+        screenshot: null,
+      };
+    }
+
+    const nonCommandShellArgs: Record<string, any> = { ...cleanArgs };
+    delete nonCommandShellArgs.command;
+    delete nonCommandShellArgs.secret_refs;
+    const unresolvedInNonCommand = findUnresolvedSecretHandles(nonCommandShellArgs);
+    if (unresolvedInNonCommand.length > 0) {
+      const hasSecret = unresolvedInNonCommand.some((h) => h.startsWith("{{secret:"));
+      return {
+        result: {
+          error: hasSecret
+            ? LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR
+            : `Refusing to inject secret handle outside \`command\` / \`secret_refs\` of run_shell: ${unresolvedInNonCommand.join(", ")}`,
+        },
+        screenshot: null,
+      };
+    }
+
+    const needsShellSecretResolution =
+      cleanArgs.secret_refs !== undefined ||
+      (typeof cleanArgs.command === "string" && cleanArgs.command.includes("{{vault:")) ||
+      findUnresolvedSecretHandles(cleanArgs).length > 0;
+
+    if (needsShellSecretResolution) {
+      const resolvedShell = resolveShellSecrets({
+        command: typeof cleanArgs.command === "string" ? cleanArgs.command : "",
+        secretRefs: cleanArgs.secret_refs,
+        store,
+        readVault,
+        vaultItems,
+        syntax: "posix",
+      });
+      if (!resolvedShell.ok) {
+        return {
+          result: { error: resolvedShell.error || "Failed to resolve shell secret handles" },
+          screenshot: null,
+        };
+      }
+      injectedSecrets = resolvedShell.secretValues;
+      execArgs = {
+        ...cleanArgs,
+        command: resolvedShell.command,
+        ...(Object.keys(resolvedShell.extraEnv).length > 0
+          ? { extra_env: resolvedShell.extraEnv }
+          : {}),
+        ...(resolvedShell.extraFiles.length > 0
+          ? {
+              extra_files: resolvedShell.extraFiles.map((f) => ({
+                env_var: f.envVar,
+                content: f.content,
+                ...(f.filenameHint ? { filename_hint: f.filenameHint } : {}),
+              })),
+            }
+          : {}),
+      };
+    }
+    delete execArgs.secret_refs;
+  } else if (SECRET_INJECTABLE_TOOLS.has(name)) {
+    const otherArgs: Record<string, any> = { ...cleanArgs };
+    delete otherArgs.text;
+    const hasSecretInOtherArg = Object.values(otherArgs).some(
+      (v) => typeof v === "string" && v.includes("{{secret:")
+    );
+    if (hasSecretInOtherArg) {
+      return {
+        result: { error: LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR },
+        screenshot: null,
+      };
+    }
+    if (findUnresolvedSecretHandles(otherArgs).length > 0) {
+      return {
+        result: {
+          error: `Refusing to inject secret handle outside \`text\` argument of ${name}.`,
+        },
+        screenshot: null,
+      };
+    }
+
+    if (
+      typeof cleanArgs.text === "string" &&
+      (cleanArgs.text.includes("{{secret:") || cleanArgs.text.includes("{{vault:"))
+    ) {
+      let resolvedText = cleanArgs.text;
+      const collected: string[] = [];
+
+      if (resolvedText.includes("{{secret:")) {
+        const ephem = resolveEphemeralSecretPlaceholders(resolvedText);
+        if (ephem.missingSecret) {
+          return {
+            result: {
+              error:
+                "credential secret_ref expired or not found in host memory; call request_credential again",
+            },
+            screenshot: null,
+          };
+        }
+        resolvedText = ephem.resolved;
+        collected.push(...ephem.secretValues);
+      }
+
+      if (resolvedText.includes("{{vault:")) {
+        let vaultErr: string | null = null;
+        const vaultRe = new RegExp(VAULT_HANDLE_RE.source, "g");
+        resolvedText = resolvedText.replace(vaultRe, (full) => {
+          const res = resolveSecretHandle(full, { store, readVault, vaultItems });
+          if (!res.ok) {
+            if (!vaultErr) vaultErr = res.error;
+            return full;
+          }
+          collected.push(res.value);
+          return res.value;
+        });
+        if (vaultErr) {
+          return {
+            result: { error: vaultErr },
+            screenshot: null,
+          };
+        }
+      }
+
+      const remaining = findUnresolvedSecretHandles(resolvedText);
+      if (remaining.length > 0) {
+        return {
+          result: {
+            error: `Unresolved secret handle(s) in ${name}: ${remaining.join(", ")}`,
+          },
+          screenshot: null,
+        };
+      }
+
+      injectedSecrets = collected;
+      execArgs = { ...cleanArgs, text: resolvedText, sensitive: true };
+    }
+  } else {
+    const hasSecretArg = Object.values(cleanArgs).some(
+      (v) => typeof v === "string" && v.includes("{{secret:")
+    );
+    if (hasSecretArg) {
+      return {
+        result: { error: LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR },
+        screenshot: null,
+      };
+    }
+    const unresolved = findUnresolvedSecretHandles(cleanArgs);
+    if (unresolved.length > 0) {
+      const hasSecret = unresolved.some((h) => h.startsWith("{{secret:"));
+      return {
+        result: {
+          error: hasSecret
+            ? LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR
+            : `Refusing to inject vault secret outside run_shell, browser_type, or type_text: ${unresolved.join(", ")}`,
+        },
+        screenshot: null,
+      };
+    }
   }
   const callOptions = signal ? { signal } : undefined;
 
@@ -720,10 +835,18 @@ export async function runTool(
 
     return { result: res, screenshot };
   } catch (err: any) {
-    const extraTabs =
-      Array.isArray(err?.details?.tabs) ? { ...err.details } : {};
+    const rawExtraTabs = Array.isArray(err?.details?.tabs)
+      ? { ...err.details }
+      : {};
+    const extraTabs = injectedSecrets.length
+      ? scrubSecretValuesDeep(rawExtraTabs, injectedSecrets)
+      : rawExtraTabs;
+    const rawError = err?.message || String(err);
+    const safeError = injectedSecrets.length
+      ? scrubSecretValuesDeep(rawError, injectedSecrets)
+      : rawError;
     return {
-      result: { ...extraTabs, error: err?.message || String(err) },
+      result: { ...extraTabs, error: safeError },
       screenshot: null,
     };
   }

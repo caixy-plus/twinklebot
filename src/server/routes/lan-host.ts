@@ -20,6 +20,7 @@ import {
   sendJson,
 } from "../http-utils.js";
 import { isHostTool, runHostTool } from "../../agent/host-tools.js";
+import { scrubSecretValuesDeep } from "../../agent/secret-resolver.js";
 import { assessToolCall } from "../../agent/policy.js";
 import { probeBotComputerState, provisionBotComputer } from "../../lib/bot-computer-provisioner.js";
 import { probeLocalChromeStatus } from "../../lib/local-chrome-cdp.js";
@@ -316,21 +317,50 @@ export async function handleLanHostRoutes(
             sessionId,
             fallbackDir: path.join(os.homedir(), "TwinkleBot", "workspace"),
           });
-          const out = await runHostTool(toolName, toolArgs, {
-            shellTimeoutSec: ctx.finalConfig.shellTimeoutSec ?? 60,
-            workspaceRoot,
-          });
-          if (sessionId && toolName === "host_record_screen" && out?.result?.ok) {
-            ctx.runner?.broadcastGlobal?.({
-              type: "library_updated",
-              sessionId,
+          const forwardedSecrets: string[] = [];
+          if (toolArgs.extraEnv && typeof toolArgs.extraEnv === "object" && !Array.isArray(toolArgs.extraEnv)) {
+            for (const v of Object.values(toolArgs.extraEnv)) {
+              if (typeof v === "string" && v.length > 0) forwardedSecrets.push(v);
+            }
+          }
+          if (Array.isArray(toolArgs.extraFiles)) {
+            for (const f of toolArgs.extraFiles) {
+              if (f && typeof f.content === "string" && f.content.length > 0) {
+                forwardedSecrets.push(f.content);
+              }
+            }
+          }
+          try {
+            const rawOut = await runHostTool(toolName, toolArgs, {
+              shellTimeoutSec: ctx.finalConfig.shellTimeoutSec ?? 60,
+              workspaceRoot,
+              store: ctx.store,
+              readVault: ctx.store?.readVault,
+            });
+            const out = forwardedSecrets.length
+              ? scrubSecretValuesDeep(rawOut, forwardedSecrets)
+              : rawOut;
+            if (sessionId && toolName === "host_record_screen" && out?.result?.ok) {
+              ctx.runner?.broadcastGlobal?.({
+                type: "library_updated",
+                sessionId,
+              });
+            }
+            return sendJson(res, 200, {
+              ok: out?.result?.ok !== false,
+              result: out?.result ?? {},
+              screenshot: out?.screenshot ?? null,
+            });
+          } catch (err: any) {
+            const rawErr = err?.message || String(err);
+            const safeErr = forwardedSecrets.length
+              ? scrubSecretValuesDeep(rawErr, forwardedSecrets)
+              : rawErr;
+            return sendJson(res, 500, {
+              ok: false,
+              error: safeErr,
             });
           }
-          return sendJson(res, 200, {
-            ok: out?.result?.ok !== false,
-            result: out?.result ?? {},
-            screenshot: out?.screenshot ?? null,
-          });
         }
 
         if (method === "GET" && pathname === "/api/computer/status") {

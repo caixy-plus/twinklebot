@@ -1,4 +1,5 @@
 import { startTransition } from "react";
+import type { VaultItemKind } from "/shared/entities.js";
 import {
   formatLanguageOptionLabel,
   normalizeLanguagePreference,
@@ -57,6 +58,7 @@ import {
   teardownAllPreviewFrames,
 } from "../state/helpers.js";
 import {
+  applySessionRedactedToState,
   dismissErrorCard,
   finalizeOrphanedInteractiveItems,
   getActiveSessionFromState,
@@ -67,6 +69,7 @@ import {
   runtimeRefs,
   setState,
   writeUiPrefs,
+  type AppState,
   type StreamItem,
 } from "../state/store.js";
 import {
@@ -1245,7 +1248,83 @@ export function applySessionRewoundUI(
   }
 }
 
+export async function applySessionRedactedUI(
+  sessionId: string,
+  payload?: { events?: any[]; session?: any; vaultItemId?: string; token?: string }
+) {
+  if (!sessionId) return;
+  if (payload?.session) {
+    upsertLocalSession(payload.session);
+  }
+  if (payload?.vaultItemId) {
+    void refreshVault({ force: true });
+  }
+  if (getState().activeSessionId !== sessionId) {
+    return;
+  }
+  if (Array.isArray(payload?.events) && payload.events.length > 0) {
+    setState((prev) => applySessionRedactedToState(prev, sessionId, payload));
+    return;
+  }
+  const reqEpoch = getState().accountEpoch;
+  try {
+    const data = await apiJson(`/api/sessions/${encodeURIComponent(sessionId)}`);
+    if (getState().accountEpoch !== reqEpoch || getState().activeSessionId !== sessionId) {
+      return;
+    }
+    if (data?.session) {
+      upsertLocalSession(data.session);
+    }
+    const events = Array.isArray(data?.events) ? data.events : [];
+    setState((prev) => applySessionRedactedToState(prev, sessionId, { events }));
+  } catch {}
+}
+
 /* ==================== COMPOSER & ATTACHMENTS ==================== */
+export function spliceTextAtRange(
+  current: string,
+  token: string,
+  range?: { start: number; end: number } | null
+): { nextText: string; nextCursor: number } {
+  const text = String(current ?? "");
+  const len = text.length;
+  const rawStart = range && Number.isFinite(range.start) ? range.start : len;
+  const rawEnd = range && Number.isFinite(range.end) ? range.end : rawStart;
+  const start = Math.max(0, Math.min(len, Math.trunc(rawStart)));
+  const end = Math.max(start, Math.min(len, Math.trunc(rawEnd)));
+  const nextText = `${text.slice(0, start)}${token}${text.slice(end)}`;
+  return { nextText, nextCursor: start + token.length };
+}
+
+export function insertTextAtComposerCursor(
+  token: string,
+  range?: { start: number; end: number }
+): { nextText: string; nextCursor: number } {
+  const inputEl =
+    typeof document !== "undefined"
+      ? (document.getElementById("message-input") as HTMLTextAreaElement | null)
+      : null;
+  const current = getState().composerText || "";
+  const effectiveRange =
+    range && Number.isFinite(range.start)
+      ? range
+      : inputEl && typeof inputEl.selectionStart === "number"
+        ? { start: inputEl.selectionStart, end: inputEl.selectionEnd ?? inputEl.selectionStart }
+        : { start: current.length, end: current.length };
+  const result = spliceTextAtRange(current, token, effectiveRange);
+  setState({ composerText: result.nextText });
+  if (inputEl && typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      const el = document.getElementById("message-input") as HTMLTextAreaElement | null;
+      if (!el) return;
+      el.focus?.({ preventScroll: true });
+      if (typeof el.setSelectionRange === "function") {
+        el.setSelectionRange(result.nextCursor, result.nextCursor);
+      }
+    });
+  }
+  return result;
+}
 const FILE_READ_TIMEOUT_MS = 30_000;
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -1469,7 +1548,10 @@ export async function sendUserMessage(rawText?: string) {
     pendingQuotes: [],
     composerText: "",
     isRecordingVoice: false,
-    openPopover: getState().openPopover === "mention" ? null : getState().openPopover,
+    openPopover:
+      getState().openPopover === "mention" || getState().openPopover === "vault"
+        ? null
+        : getState().openPopover,
   });
   if (msgInputEl && msgInputEl.value) {
     msgInputEl.value = "";
@@ -1797,6 +1879,8 @@ export function openSettingsModal(
     newMemory?: boolean;
     returnToMobileSettingsSheet?: boolean;
     standaloneSubpage?: boolean;
+    vaultTab?: AppState["vaultTab"];
+    selectedVaultItemId?: string | null;
   } = {}
 ) {
   closeAllPopovers();
@@ -1805,6 +1889,13 @@ export function openSettingsModal(
     usageScope: "all",
     usageScopeSessionId: null,
     usageTraceActive: false,
+    ...(tab === "vault"
+      ? {
+          ...(opts.vaultTab !== undefined ? { vaultTab: opts.vaultTab } : {}),
+          selectedVaultItemId:
+            opts.selectedVaultItemId !== undefined ? opts.selectedVaultItemId : null,
+        }
+      : {}),
     ...(opts.returnToMobileSettingsSheet
       ? {
           mobileReturnToSettingsSheet: true,
@@ -1882,6 +1973,7 @@ export function closeSettingsModal() {
     usageTraceActive: false,
     usageScope: "all",
     usageScopeSessionId: null,
+    selectedVaultItemId: null,
     mobileReturnToSettingsSheet: false,
     settingsModal: {
       ...prev.settingsModal,
@@ -2408,6 +2500,128 @@ export async function refreshVault(opts: { force?: boolean } = {}) {
   });
   inflightVaultRefresh = promise;
   return promise;
+}
+
+function mergeVaultItemOptimistic(item: any) {
+  if (!item || typeof item !== "object" || !item.id) return;
+  setState((prev) => {
+    const exists = prev.vaultItems.some((v: any) => v?.id === item.id);
+    return {
+      vaultItems: exists
+        ? prev.vaultItems.map((v: any) => (v?.id === item.id ? { ...v, ...item } : v))
+        : [item, ...prev.vaultItems],
+    };
+  });
+}
+
+export interface ComposerVaultCreatePayload {
+  kind?: VaultItemKind;
+  category?: string;
+  title?: string;
+  subtitle?: string;
+  envVarName?: string;
+  notes?: string;
+  secretValue?: string;
+  password?: string;
+  extraFields?: Record<string, string>;
+  sourceSessionId?: string;
+}
+
+export async function stageVaultItem(payload: ComposerVaultCreatePayload) {
+  const res = await apiJson("/api/vault/stage", {
+    method: "POST",
+    body: JSON.stringify({
+      ...payload,
+      origin: "composer_inline",
+      status: "staging",
+    }),
+  });
+  const item = res?.item || res;
+  mergeVaultItemOptimistic(item);
+  void refreshVault({ force: true });
+  return {
+    item,
+    token: String(res?.token || (item?.id ? `{{vault:${item.id}}}` : "")),
+    envVarName: res?.envVarName || item?.envVarName || "",
+  };
+}
+
+export async function createActiveVaultItemFromComposer(payload: ComposerVaultCreatePayload) {
+  const existingCount = getState().vaultItems.length;
+  const resolvedTitle =
+    String(payload.title || "").trim() ||
+    tr("composer.vaultAutoTempTitle", { index: existingCount + 1 });
+  const item = await apiJson("/api/vault", {
+    method: "POST",
+    body: JSON.stringify({
+      ...payload,
+      title: resolvedTitle,
+      origin: "composer_inline",
+      status: "active",
+    }),
+  });
+  mergeVaultItemOptimistic(item);
+  void refreshVault({ force: true });
+  return {
+    item,
+    token: item?.id ? `{{vault:${item.id}}}` : "",
+    envVarName: item?.envVarName || "",
+  };
+}
+
+export async function promoteVaultItem(
+  id: string,
+  patch?: {
+    kind?: VaultItemKind;
+    category?: string;
+    title?: string;
+    subtitle?: string;
+    notes?: string;
+    envVarName?: string;
+  }
+) {
+  const res = await apiJson(`/api/vault/${encodeURIComponent(id)}/promote`, {
+    method: "POST",
+    body: JSON.stringify(patch || {}),
+  });
+  const item = res?.item || res;
+  mergeVaultItemOptimistic(item);
+  void refreshVault({ force: true });
+  return res;
+}
+
+export async function clearStagingVaultItems() {
+  const res = await apiJson("/api/vault/staging", {
+    method: "DELETE",
+  });
+  setState((prev) => ({
+    vaultItems: prev.vaultItems.filter((v: any) => v?.status !== "staging"),
+  }));
+  void refreshVault({ force: true });
+  return res;
+}
+
+export async function revealVaultItem(id: string) {
+  return apiJson(`/api/vault/${encodeURIComponent(id)}/reveal`, {
+    method: "POST",
+  });
+}
+
+export function openVaultItemInSettings(vaultId: string) {
+  if (!vaultId) return;
+  const s = getState();
+  const item = s.vaultItems.find((v: any) => v?.id === vaultId);
+  const targetTab: AppState["vaultTab"] = item?.status === "staging" ? "staging" : "all";
+  setState({
+    vaultTab: targetTab,
+    vaultKindFilter: "all",
+    vaultSearch: "",
+    selectedVaultItemId: vaultId,
+  });
+  openSettingsModal("vault", {
+    vaultTab: targetTab,
+    selectedVaultItemId: vaultId,
+  });
 }
 
 export async function refreshMcpSkillStatus(serverId = "kimi-cu", connect = false) {
@@ -2953,6 +3167,7 @@ export async function reloadWorkspaceForActiveAccount(epoch = getState().account
   refreshSchedules();
   refreshUsageAndHealth({ force: true });
   refreshOnlineCloudHosts();
+  void refreshVault();
   void refreshSystemDiagnostics(false, { force: true });
 }
 

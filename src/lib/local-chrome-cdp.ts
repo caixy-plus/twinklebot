@@ -563,9 +563,7 @@ function collectTbSnapshot(maxElements, maxText) {
         el.getAttribute('aria-label') ||
         el.getAttribute('placeholder') ||
         el.getAttribute('title') ||
-        el.innerText ||
-        el.textContent ||
-        (!isSensitive ? el.value : '') ||
+        (!isSensitive ? (el.innerText || el.textContent || el.value) : '') ||
         '';
       const item = {
         ref,
@@ -1320,7 +1318,7 @@ export class LocalChromeManager {
                 if ((temporalTypes.includes(inputType) && actualValue !== trimmed) || (inputType === 'color' && actualValue.toLowerCase() !== trimmed.toLowerCase())) {
                   return {
                     ok: false,
-                    error: 'browser_type failed to set <input type="' + inputType + '"> value to ' + JSON.stringify(val) + ' (actual value: ' + JSON.stringify(actualValue) + '; verify required format)'
+                    error: 'browser_type failed to set <input type="' + inputType + '"> value to ' + (${JSON.stringify(sensitive)} ? '"[REDACTED_SECRET]"' : JSON.stringify(val)) + ' (actual value: ' + (${JSON.stringify(sensitive)} ? '"[REDACTED_SECRET]"' : JSON.stringify(actualValue)) + '; verify required format)'
                   };
                 }
               }

@@ -37,7 +37,9 @@ import {
   VALID_MEMORY_CATEGORIES,
   normalizeMemoryCategory,
   normalizeMemorySettings,
+  type VaultItemKind,
 } from "/shared/entities.js";
+import type { I18nKey } from "/shared/i18n-zh.js";
 import { resolveBotComputerStatusDisplay } from "/shared/computer-status.js";
 import type { RoutingThinkingLevels, ThinkingLevelSetting } from "/shared/config.js";
 import { classifyUnsafeShellAllowRule } from "/shared/policy-utils.js";
@@ -48,11 +50,13 @@ import {
   applyThemePreference,
   bindScrollEndTracking,
   buildOptimisticUsagePayload,
+  clearStagingVaultItems,
   closeSettingsModal,
   commitSettingsPatch,
   fetchRelayInvite,
   generateRelayTemplates,
   openSettingsModal,
+  promoteVaultItem,
   refreshAllLiveProviderBalances,
   refreshComputerDisplays,
   refreshComputerStatus,
@@ -63,6 +67,7 @@ import {
   refreshVault,
   requestAdminMemoryGovernance,
   resetBotComputerConnection,
+  revealVaultItem,
   runRelayControl,
   saveRelayConfig,
   setNovncMode,
@@ -372,6 +377,137 @@ function ProviderCalibrationForm({ provider: p }: { provider: any }) {
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
+const VAULT_KIND_LABEL_KEYS: Record<VaultItemKind, I18nKey> = {
+  api_key: "vault.kindApiKey",
+  token: "vault.kindToken",
+  login: "vault.kindLogin",
+  ssh_key: "vault.kindSshKey",
+  env_secret: "vault.kindEnvSecret",
+  contact: "vault.kindContact",
+  note: "vault.kindNote",
+};
+
+const VAULT_KINDS_ORDER: VaultItemKind[] = [
+  "api_key",
+  "token",
+  "login",
+  "ssh_key",
+  "env_secret",
+  "contact",
+  "note",
+];
+
+function defaultCatForVaultKind(kind: VaultItemKind): string {
+  if (kind === "login") return "login";
+  if (
+    kind === "api_key" ||
+    kind === "token" ||
+    kind === "ssh_key" ||
+    kind === "env_secret"
+  ) {
+    return "credential";
+  }
+  return "contact";
+}
+
+function inferVaultKindFromItem(it: any): VaultItemKind {
+  if (it?.kind && it.kind in VAULT_KIND_LABEL_KEYS) {
+    return it.kind as VaultItemKind;
+  }
+  if (it?.category === "login" || it?.category === "account") return "login";
+  if (it?.category === "credential") return "api_key";
+  if (it?.category === "note") return "note";
+  return "contact";
+}
+
+export function resolveVaultDeepLinkTransition(opts: {
+  open: boolean;
+  activeTab: string;
+  selectedVaultItemId: string | null;
+  handledVaultItemId: string | null;
+  vaultItems: any[];
+  vaultTab: AppState["vaultTab"];
+  vaultKindFilter: AppState["vaultKindFilter"];
+}): {
+  resetHandled: boolean;
+  nextHandledId: string | null;
+  target: any | null;
+  statePatch: Partial<AppState> | null;
+} {
+  if (!opts.open || opts.activeTab !== "vault" || !opts.selectedVaultItemId) {
+    return { resetHandled: true, nextHandledId: null, target: null, statePatch: null };
+  }
+  if (opts.handledVaultItemId === opts.selectedVaultItemId) {
+    return {
+      resetHandled: false,
+      nextHandledId: opts.handledVaultItemId,
+      target: null,
+      statePatch: null,
+    };
+  }
+  const target = opts.vaultItems.find((it: any) => it?.id === opts.selectedVaultItemId);
+  if (!target) {
+    return {
+      resetHandled: false,
+      nextHandledId: opts.handledVaultItemId,
+      target: null,
+      statePatch: null,
+    };
+  }
+  const statePatch: Partial<AppState> = {};
+  if (target.status === "staging" && opts.vaultTab !== "staging" && opts.vaultTab !== "all") {
+    statePatch.vaultTab = "staging";
+  } else if (target.status !== "staging" && opts.vaultTab === "staging") {
+    statePatch.vaultTab = "all";
+  }
+  if (opts.vaultKindFilter !== "all" && inferVaultKindFromItem(target) !== opts.vaultKindFilter) {
+    statePatch.vaultKindFilter = "all";
+  }
+  return {
+    resetHandled: false,
+    nextHandledId: opts.selectedVaultItemId,
+    target,
+    statePatch: Object.keys(statePatch).length > 0 ? statePatch : null,
+  };
+}
+
+export async function revealVaultSecretForEditor(opts: {
+  editingVaultId: string | null;
+  vaultPasswordTouched: boolean;
+  revealFn?: (id: string) => Promise<any>;
+  setVaultPassword: (val: string) => void;
+  setVaultPasswordVisible: (visible: boolean) => void;
+  setVaultExtraFields: (rows: Array<{ key: string; value: string }>) => void;
+  setVaultExtraFieldsRevealed: (revealed: boolean) => void;
+  setVaultRevealing: (revealing: boolean) => void;
+  onError: (err: any) => void;
+}): Promise<boolean> {
+  if (!opts.editingVaultId) return false;
+  opts.setVaultRevealing(true);
+  try {
+    const res = await (opts.revealFn ?? revealVaultItem)(opts.editingVaultId);
+    if (!opts.vaultPasswordTouched) {
+      opts.setVaultPassword(String(res?.secretValue || res?.password || ""));
+    }
+    opts.setVaultPasswordVisible(true);
+    if (res?.extraFields && typeof res.extraFields === "object") {
+      opts.setVaultExtraFields(
+        Object.entries(res.extraFields).map(([k, v]) => ({
+          key: k,
+          value: String(v ?? ""),
+        }))
+      );
+    }
+    opts.setVaultExtraFieldsRevealed(true);
+    return true;
+  } catch (err: any) {
+    opts.onError(err);
+    return false;
+  } finally {
+    opts.setVaultRevealing(false);
+  }
+}
+
 export function SettingsModal() {
   const settingsModal = useStore((s) => s.settingsModal);
   const mobileSettingsOpen = useStore((s) => s.mobileSheets.settingsOpen);
@@ -445,6 +581,8 @@ const SettingsModalBody = memo(function SettingsModalBody({
   const computerDisplays = useStore((s) => s.computerDisplays);
   const vaultItems = useStore((s) => s.vaultItems);
   const vaultTab = useStore((s) => s.vaultTab);
+  const vaultKindFilter = useStore((s) => s.vaultKindFilter);
+  const selectedVaultItemId = useStore((s) => s.selectedVaultItemId);
   const vaultSearch = useStore((s) => s.vaultSearch);
   const usageScope = useStore((s) => s.usageScope);
   const usageScopeSessionId = useStore((s) => s.usageScopeSessionId);
@@ -1214,6 +1352,8 @@ const SettingsModalBody = memo(function SettingsModalBody({
   const matchedScreenPreset = matchScreenPoolPreset(screenPoolEffective, screenBudget);
   const multiDisplaySupported = hasConnectedNodeCapability("multi-display-v1", { diagnostics });
   const vaultSecretSupported = hasConnectedNodeCapability("vault-secret-v1", { diagnostics });
+  const vaultInlineSupported = hasConnectedNodeCapability("vault-inline-v1", { diagnostics });
+  const stagingCount = vaultItems.filter((it: any) => it?.status === "staging").length;
   const localBrowserSupported = hasConnectedNodeCapability("local-browser-automation-v1", {
     diagnostics,
   });
@@ -1526,13 +1666,21 @@ const SettingsModalBody = memo(function SettingsModalBody({
   const [vaultFormOpen, setVaultFormOpen] = useState(false);
   const [editingVaultId, setEditingVaultId] = useState<string | null>(null);
   const [vaultCat, setVaultCat] = useState("contact");
+  const [vaultKind, setVaultKind] = useState<VaultItemKind>("contact");
   const [vaultTitle, setVaultTitle] = useState("");
   const [vaultSub, setVaultSub] = useState("");
+  const [vaultEnvVarName, setVaultEnvVarName] = useState("");
+  const [vaultNotes, setVaultNotes] = useState("");
   const [vaultPassword, setVaultPassword] = useState("");
   const [vaultPasswordTouched, setVaultPasswordTouched] = useState(false);
   const [vaultHasPassword, setVaultHasPassword] = useState(false);
   const [vaultPasswordVisible, setVaultPasswordVisible] = useState(false);
   const [vaultRevealing, setVaultRevealing] = useState(false);
+  const [vaultExtraFields, setVaultExtraFields] = useState<
+    Array<{ key: string; value: string }>
+  >([]);
+  const [vaultExtraFieldsTouched, setVaultExtraFieldsTouched] = useState(false);
+  const [vaultExtraFieldsRevealed, setVaultExtraFieldsRevealed] = useState(true);
   const [pendingDeleteVaultId, setPendingDeleteVaultId] = useState<string | null>(null);
   const vaultTitleRef = useRef<HTMLInputElement | null>(null);
 
@@ -1542,25 +1690,36 @@ const SettingsModalBody = memo(function SettingsModalBody({
   const [resettingComputer, setResettingComputer] = useState(false);
   const [refreshingAllBilling, setRefreshingAllBilling] = useState(false);
 
-  const openVaultEditor = (item: any | null) => {
-    const targetId = item ? String(item.id || "") : null;
-    if (vaultFormOpen && editingVaultId === targetId) {
-      setVaultFormOpen(false);
-      setEditingVaultId(null);
-      return;
-    }
+  const populateVaultEditor = (item: any | null, focusTitle = true) => {
     if (item) {
+      const targetId = String(item.id || "");
+      const inferredKind = inferVaultKindFromItem(item);
       setEditingVaultId(targetId);
-      setVaultCat(item.category || "contact");
+      setVaultCat(item.category || defaultCatForVaultKind(inferredKind));
+      setVaultKind(inferredKind);
       setVaultTitle(String(item.title || ""));
       setVaultSub(String(item.subtitle || ""));
-      setVaultHasPassword(Boolean(item.hasPassword));
+      setVaultEnvVarName(String(item.envVarName || ""));
+      setVaultNotes(String(item.notes || ""));
+      setVaultHasPassword(Boolean(item.hasPassword || item.hasSecret));
+      const existingExtraKeys: string[] = Array.isArray(item.extraFieldKeys)
+        ? item.extraFieldKeys
+        : [];
+      setVaultExtraFields(existingExtraKeys.map((k) => ({ key: k, value: "" })));
+      setVaultExtraFieldsTouched(false);
+      setVaultExtraFieldsRevealed(existingExtraKeys.length === 0);
     } else {
       setEditingVaultId(null);
       setVaultCat("contact");
+      setVaultKind("contact");
       setVaultTitle("");
       setVaultSub("");
+      setVaultEnvVarName("");
+      setVaultNotes("");
       setVaultHasPassword(false);
+      setVaultExtraFields([]);
+      setVaultExtraFieldsTouched(false);
+      setVaultExtraFieldsRevealed(true);
     }
     setVaultPassword("");
     setVaultPasswordTouched(false);
@@ -1568,8 +1727,62 @@ const SettingsModalBody = memo(function SettingsModalBody({
     setVaultRevealing(false);
     setPendingDeleteVaultId(null);
     setVaultFormOpen(true);
-    requestAnimationFrame(() => vaultTitleRef.current?.focus());
+    if (focusTitle && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => vaultTitleRef.current?.focus());
+    }
   };
+
+  const openVaultEditor = (item: any | null) => {
+    if (getState().selectedVaultItemId) {
+      setState({ selectedVaultItemId: null });
+    }
+    const targetId = item ? String(item.id || "") : null;
+    if (vaultFormOpen && editingVaultId === targetId) {
+      setVaultFormOpen(false);
+      setEditingVaultId(null);
+      return;
+    }
+    populateVaultEditor(item, true);
+  };
+
+  const handledSelectedVaultRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const curState = getState();
+    const res = resolveVaultDeepLinkTransition({
+      open: settingsModal.open,
+      activeTab,
+      selectedVaultItemId,
+      handledVaultItemId: handledSelectedVaultRef.current,
+      vaultItems,
+      vaultTab: curState.vaultTab,
+      vaultKindFilter: curState.vaultKindFilter,
+    });
+    if (res.resetHandled) {
+      handledSelectedVaultRef.current = null;
+      return;
+    }
+    if (!res.target) {
+      return;
+    }
+    handledSelectedVaultRef.current = res.nextHandledId;
+    if (res.statePatch) {
+      setState(res.statePatch);
+    }
+    if (!vaultFormOpen || editingVaultId !== res.target.id) {
+      populateVaultEditor(res.target, false);
+    }
+    if (typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
+      requestAnimationFrame(() => {
+        const escaped =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape(String(res.target.id))
+            : String(res.target.id).replace(/"/g, '\\"');
+        const el = document.querySelector(`.vault-item-block[data-vault-id="${escaped}"]`);
+        el?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      });
+    }
+  }, [settingsModal.open, activeTab, selectedVaultItemId, vaultItems]);
 
   const applyProviderTypePreset = (nextType: string, keepCustomEdits = false) => {
     const preset = getProviderPresetUi(nextType, currentLocale);
@@ -1991,20 +2204,45 @@ const SettingsModalBody = memo(function SettingsModalBody({
 
   // Vault filtered items
   const vQuery = vaultSearch.trim().toLowerCase();
+  const effectiveVaultTab =
+    !vaultInlineSupported && (vaultTab === "staging" || vaultTab === "api_key")
+      ? "all"
+      : vaultTab;
   const filteredVault = vaultItems.filter((it: any) => {
+    const itemKind = inferVaultKindFromItem(it);
     const isAccountLike =
-      it.category === "login" || it.category === "credential" || it.category === "account";
+      it.category === "login" ||
+      it.category === "credential" ||
+      it.category === "account" ||
+      itemKind === "login";
+    const isApiKeyLike =
+      itemKind === "api_key" ||
+      itemKind === "token" ||
+      itemKind === "ssh_key" ||
+      itemKind === "env_secret";
     const tabOk =
-      vaultTab === "all" ||
-      (vaultTab === "login" ? isAccountLike : it.category === vaultTab);
+      effectiveVaultTab === "all" ||
+      (effectiveVaultTab === "staging"
+        ? it.status === "staging"
+        : effectiveVaultTab === "api_key"
+          ? isApiKeyLike
+          : effectiveVaultTab === "login"
+            ? isAccountLike
+            : it.category === effectiveVaultTab || itemKind === effectiveVaultTab);
+    const kindOk =
+      !vaultInlineSupported ||
+      vaultKindFilter === "all" ||
+      itemKind === vaultKindFilter;
     const locIt = resolveLocalizedVaultItem(it, currentLocale);
     const searchOk =
       !vQuery ||
       locIt.title.toLowerCase().includes(vQuery) ||
       locIt.subtitle.toLowerCase().includes(vQuery) ||
       String(it.title || "").toLowerCase().includes(vQuery) ||
-      String(it.subtitle || "").toLowerCase().includes(vQuery);
-    return tabOk && searchOk;
+      String(it.subtitle || "").toLowerCase().includes(vQuery) ||
+      String(it.envVarName || "").toLowerCase().includes(vQuery) ||
+      String(it.notes || "").toLowerCase().includes(vQuery);
+    return tabOk && kindOk && searchOk;
   });
 
   // Policy rules
@@ -2794,6 +3032,25 @@ const SettingsModalBody = memo(function SettingsModalBody({
     </form>
   );
 
+  const revealEditingVaultSecret = async (): Promise<boolean> => {
+    return revealVaultSecretForEditor({
+      editingVaultId,
+      vaultPasswordTouched,
+      setVaultPassword,
+      setVaultPasswordVisible,
+      setVaultExtraFields,
+      setVaultExtraFieldsRevealed,
+      setVaultRevealing,
+      onError: (err: any) => {
+        showToast(
+          t("settings.vaultRevealFailedToast", {
+            error: err?.message || t("settings.vaultRetry"),
+          })
+        );
+      },
+    });
+  };
+
   const renderVaultEditor = (inline: boolean, visible: boolean) => (
     <div
       id="vault-new-form"
@@ -2813,7 +3070,25 @@ const SettingsModalBody = memo(function SettingsModalBody({
               id="vault-cat-input"
               aria-label={t("settings.vaultCatLabel")}
               value={vaultCat}
-              onChange={(e) => setVaultCat(e.target.value)}
+              onChange={(e) => {
+                const nextCat = e.target.value;
+                setVaultCat(nextCat);
+                if (nextCat === "contact") {
+                  if (vaultKind !== "contact" && vaultKind !== "note") {
+                    setVaultKind("contact");
+                  }
+                } else if (nextCat === "login") {
+                  setVaultKind("login");
+                } else if (nextCat === "credential") {
+                  if (
+                    vaultKind === "contact" ||
+                    vaultKind === "note" ||
+                    vaultKind === "login"
+                  ) {
+                    setVaultKind("api_key");
+                  }
+                }
+              }}
             >
               <option value="contact">{t("settings.vaultCatContact")}</option>
               <option value="credential">{t("settings.vaultCatCredential")}</option>
@@ -2832,6 +3107,41 @@ const SettingsModalBody = memo(function SettingsModalBody({
             />
           </label>
         </div>
+        {vaultInlineSupported && (
+          <div className="custom-skill-row-two">
+            <label className="field-group custom-skill-slug-field">
+              <span>{t("settings.vaultKindLabel")}</span>
+              <AppSelect
+                id="vault-kind-input"
+                aria-label={t("settings.vaultKindLabel")}
+                value={vaultKind}
+                onChange={(e) => {
+                  const nextKind = e.target.value as VaultItemKind;
+                  setVaultKind(nextKind);
+                  setVaultCat(defaultCatForVaultKind(nextKind));
+                }}
+              >
+                {VAULT_KINDS_ORDER.map((k) => (
+                  <option key={k} value={k}>
+                    {t(VAULT_KIND_LABEL_KEYS[k])}
+                  </option>
+                ))}
+              </AppSelect>
+            </label>
+            <label className="field-group custom-skill-name-field">
+              <span>{t("settings.vaultEnvVarLabel")}</span>
+              <input
+                id="vault-env-input"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t("settings.vaultEnvVarPh")}
+                value={vaultEnvVarName}
+                onChange={(e) => setVaultEnvVarName(e.target.value.toUpperCase())}
+              />
+            </label>
+          </div>
+        )}
         <label className="field-group">
           <span>{t("settings.vaultSubLabel")}</span>
           <input
@@ -2842,51 +3152,77 @@ const SettingsModalBody = memo(function SettingsModalBody({
             onChange={(e) => setVaultSub(e.target.value)}
           />
         </label>
+        {vaultInlineSupported && (
+          <label className="field-group">
+            <span>{t("settings.vaultNotesLabel")}</span>
+            <textarea
+              id="vault-notes-input"
+              className="is-compact-textarea"
+              rows={2}
+              placeholder={t("settings.vaultNotesPh")}
+              value={vaultNotes}
+              onChange={(e) => setVaultNotes(e.target.value)}
+            />
+          </label>
+        )}
         {vaultSecretSupported && (
           <label className="field-group">
-            <span>{t("settings.vaultPasswordLabel")}</span>
+            <span>
+              {vaultInlineSupported && vaultKind === "ssh_key"
+                ? t("settings.vaultSecretMultilineLabel")
+                : t("settings.vaultPasswordLabel")}
+            </span>
             <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-              <input
-                id="vault-password-input"
-                type={vaultPasswordVisible ? "text" : "password"}
-                autoComplete="new-password"
-                style={{ flex: 1, minWidth: 0 }}
-                placeholder={
-                  editingVaultId && vaultHasPassword && !vaultPasswordTouched
-                    ? t("settings.vaultPasswordKeepPh")
-                    : t("settings.vaultPasswordNewPh")
-                }
-                value={vaultPassword}
-                onChange={(e) => {
-                  setVaultPassword(e.target.value);
-                  setVaultPasswordTouched(true);
-                }}
-              />
-              {editingVaultId && vaultHasPassword && (
+              {vaultInlineSupported && vaultKind === "ssh_key" ? (
+                <textarea
+                  id="vault-password-input"
+                  className="is-compact-textarea"
+                  rows={3}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  style={{ flex: 1, minWidth: 0 }}
+                  placeholder={
+                    editingVaultId && vaultHasPassword && !vaultPasswordTouched
+                      ? t("settings.vaultPasswordKeepPh")
+                      : t("settings.vaultPasswordNewPh")
+                  }
+                  value={vaultPassword}
+                  onChange={(e) => {
+                    setVaultPassword(e.target.value);
+                    setVaultPasswordTouched(true);
+                  }}
+                />
+              ) : (
+                <input
+                  id="vault-password-input"
+                  type={vaultPasswordVisible ? "text" : "password"}
+                  autoComplete="new-password"
+                  style={{ flex: 1, minWidth: 0 }}
+                  placeholder={
+                    editingVaultId && vaultHasPassword && !vaultPasswordTouched
+                      ? t("settings.vaultPasswordKeepPh")
+                      : t("settings.vaultPasswordNewPh")
+                  }
+                  value={vaultPassword}
+                  onChange={(e) => {
+                    setVaultPassword(e.target.value);
+                    setVaultPasswordTouched(true);
+                  }}
+                />
+              )}
+              {editingVaultId && (vaultHasPassword || !vaultExtraFieldsRevealed) && (
                 <button
                   type="button"
                   id="vault-reveal-password-btn"
                   className="skill-pill-btn"
                   disabled={vaultRevealing}
                   onClick={async () => {
-                    if (vaultPasswordVisible) {
+                    if (vaultPasswordVisible && vaultExtraFieldsRevealed) {
                       setVaultPasswordVisible(false);
                       return;
                     }
-                    if (!vaultPasswordTouched && !vaultPassword) {
-                      setVaultRevealing(true);
-                      try {
-                        const res = await apiJson(
-                          `/api/vault/${encodeURIComponent(editingVaultId)}/reveal`,
-                          { method: "POST" }
-                        );
-                        setVaultPassword(String(res?.password || ""));
-                        setVaultPasswordVisible(true);
-                      } catch (err: any) {
-                        showToast(t("settings.vaultRevealFailedToast", { error: err?.message || t("settings.vaultRetry") }));
-                      } finally {
-                        setVaultRevealing(false);
-                      }
+                    if ((!vaultPasswordTouched && !vaultPassword) || !vaultExtraFieldsRevealed) {
+                      await revealEditingVaultSecret();
                     } else {
                       setVaultPasswordVisible(true);
                     }
@@ -2894,7 +3230,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                 >
                   {vaultRevealing
                     ? t("settings.vaultDecrypting")
-                    : vaultPasswordVisible
+                    : vaultPasswordVisible && vaultExtraFieldsRevealed
                       ? t("common.hide")
                       : t("settings.vaultViewBtn")}
                 </button>
@@ -2917,6 +3253,85 @@ const SettingsModalBody = memo(function SettingsModalBody({
             </div>
           </label>
         )}
+        {vaultInlineSupported && vaultSecretSupported && (
+          <div className="field-group">
+            <div className="vault-extra-fields-head">
+              <span>{t("settings.vaultExtraFieldsLabel")}</span>
+              <button
+                type="button"
+                id="vault-add-extra-field-btn"
+                className="skill-pill-btn"
+                onClick={async () => {
+                  if (vaultRevealing) return;
+                  if (editingVaultId && !vaultExtraFieldsRevealed) {
+                    const ok = await revealEditingVaultSecret();
+                    if (!ok) return;
+                  }
+                  setVaultExtraFields((prev) => [...prev, { key: "", value: "" }]);
+                  setVaultExtraFieldsTouched(true);
+                }}
+              >
+                {t("settings.vaultAddExtraFieldBtn")}
+              </button>
+            </div>
+            {vaultExtraFields.length > 0 && (
+              <div className="vault-extra-fields-list">
+                {vaultExtraFields.map((row, rowIdx) => (
+                  <div key={rowIdx} className="vault-extra-field-row">
+                    <input
+                      type="text"
+                      className="vault-extra-key-input"
+                      placeholder={t("settings.vaultExtraFieldKeyPh")}
+                      value={row.key}
+                      disabled={Boolean(editingVaultId) && !vaultExtraFieldsRevealed}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setVaultExtraFields((prev) =>
+                          prev.map((r, i) => (i === rowIdx ? { ...r, key: val } : r))
+                        );
+                        setVaultExtraFieldsTouched(true);
+                      }}
+                    />
+                    <input
+                      type={vaultPasswordVisible ? "text" : "password"}
+                      className="vault-extra-val-input"
+                      autoComplete="new-password"
+                      placeholder={
+                        editingVaultId && !vaultExtraFieldsRevealed
+                          ? t("settings.vaultPasswordKeepPh")
+                          : t("settings.vaultExtraFieldValPh")
+                      }
+                      value={row.value}
+                      disabled={Boolean(editingVaultId) && !vaultExtraFieldsRevealed}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setVaultExtraFields((prev) =>
+                          prev.map((r, i) => (i === rowIdx ? { ...r, value: val } : r))
+                        );
+                        setVaultExtraFieldsTouched(true);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="skill-pill-btn is-danger-text"
+                      onClick={async () => {
+                        if (vaultRevealing) return;
+                        if (editingVaultId && !vaultExtraFieldsRevealed) {
+                          const ok = await revealEditingVaultSecret();
+                          if (!ok) return;
+                        }
+                        setVaultExtraFields((prev) => prev.filter((_, i) => i !== rowIdx));
+                        setVaultExtraFieldsTouched(true);
+                      }}
+                    >
+                      {t("common.remove")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
       <div className="inline-form-actions">
         <button
@@ -2929,6 +3344,12 @@ const SettingsModalBody = memo(function SettingsModalBody({
             setVaultPassword("");
             setVaultPasswordTouched(false);
             setVaultPasswordVisible(false);
+            setVaultExtraFields([]);
+            setVaultExtraFieldsTouched(false);
+            setVaultExtraFieldsRevealed(true);
+            if (getState().selectedVaultItemId) {
+              setState({ selectedVaultItemId: null });
+            }
           }}
         >
           {t("common.cancel")}
@@ -2948,36 +3369,77 @@ const SettingsModalBody = memo(function SettingsModalBody({
               title,
               subtitle: vaultSub.trim(),
             };
+            if (vaultInlineSupported) {
+              payload.kind = vaultKind;
+              payload.notes = vaultNotes.trim();
+              const trimmedEnv = vaultEnvVarName.trim().toUpperCase();
+              if (editingVaultId) {
+                payload.envVarName = trimmedEnv;
+              } else if (trimmedEnv) {
+                payload.envVarName = trimmedEnv;
+              }
+            }
             if (vaultSecretSupported) {
               if (editingVaultId) {
                 if (vaultPasswordTouched) {
+                  payload.secretValue = vaultPassword;
                   payload.password = vaultPassword;
                 }
               } else if (vaultPassword) {
+                payload.secretValue = vaultPassword;
                 payload.password = vaultPassword;
               }
+              if (
+                vaultInlineSupported &&
+                (vaultExtraFieldsTouched || (!editingVaultId && vaultExtraFields.length > 0))
+              ) {
+                const extraMap: Record<string, string> = {};
+                for (const row of vaultExtraFields) {
+                  const k = row.key.trim();
+                  if (k && row.value) {
+                    extraMap[k] = row.value;
+                  }
+                }
+                payload.extraFields = extraMap;
+              }
             }
-            if (editingVaultId) {
-              await apiJson(`/api/vault/${encodeURIComponent(editingVaultId)}`, {
-                method: "PATCH",
-                body: JSON.stringify(payload),
-              });
-            } else {
-              await apiJson("/api/vault", {
-                method: "POST",
-                body: JSON.stringify(payload),
-              });
+            try {
+              if (editingVaultId) {
+                await apiJson(`/api/vault/${encodeURIComponent(editingVaultId)}`, {
+                  method: "PATCH",
+                  body: JSON.stringify(payload),
+                });
+              } else {
+                await apiJson("/api/vault", {
+                  method: "POST",
+                  body: JSON.stringify(payload),
+                });
+              }
+              setVaultTitle("");
+              setVaultSub("");
+              setVaultEnvVarName("");
+              setVaultNotes("");
+              setVaultPassword("");
+              setVaultPasswordTouched(false);
+              setVaultHasPassword(false);
+              setVaultPasswordVisible(false);
+              setVaultExtraFields([]);
+              setVaultExtraFieldsTouched(false);
+              setVaultExtraFieldsRevealed(true);
+              setEditingVaultId(null);
+              setVaultFormOpen(false);
+              if (getState().selectedVaultItemId) {
+                setState({ selectedVaultItemId: null });
+              }
+              refreshVault({ force: true });
+              showToast(editingVaultId ? t("settings.vaultUpdatedToast") : t("settings.vaultSavedToast"));
+            } catch (err: any) {
+              showToast(
+                t("settings.vaultSaveFailedToast", {
+                  error: err?.message || t("settings.vaultRetry"),
+                })
+              );
             }
-            setVaultTitle("");
-            setVaultSub("");
-            setVaultPassword("");
-            setVaultPasswordTouched(false);
-            setVaultHasPassword(false);
-            setVaultPasswordVisible(false);
-            setEditingVaultId(null);
-            setVaultFormOpen(false);
-            refreshVault({ force: true });
-            showToast(editingVaultId ? t("settings.vaultUpdatedToast") : t("settings.vaultSavedToast"));
           }}
         >
           {t("settings.vaultSaveBtn")}
@@ -3163,6 +3625,11 @@ const SettingsModalBody = memo(function SettingsModalBody({
                     <UiIcon name={iconName} />
                   </span>
                   <span>{settingsTabLabels[tabKey] || tabKey}</span>
+                  {tabKey === "vault" && vaultInlineSupported && stagingCount > 0 && (
+                    <span className="settings-nav-badge" data-vault-staging-nav-badge="true">
+                      {stagingCount}
+                    </span>
+                  )}
                   {tabKey === "updates" && hasVisibleUpdate && (
                     <span className="settings-nav-update-dot" aria-label={t("settings.updateDotAria")} />
                   )}
@@ -5835,45 +6302,111 @@ const SettingsModalBody = memo(function SettingsModalBody({
             >
             <div className="vault-header-row">
               <h2 className="settings-pane-title">{t("settings.tabVault")}</h2>
-              <button
-                type="button"
-                className="settings-blue-pill"
-                id="vault-new-item-btn"
-                onClick={() => openVaultEditor(null)}
-              >
-                {t("settings.vaultNewBtn")}
-              </button>
+              <div className="vault-header-actions">
+                {vaultInlineSupported && effectiveVaultTab === "staging" && stagingCount > 0 && (
+                  <button
+                    type="button"
+                    id="vault-clear-staging-btn"
+                    className="skill-pill-btn is-danger-text"
+                    onClick={async () => {
+                      const ok = await showConfirmDialog({
+                        title: t("settings.vaultClearStagingTitle"),
+                        message: t("settings.vaultClearStagingMsg", { count: stagingCount }),
+                        detail: t("settings.vaultClearStagingDetail"),
+                        confirmText: t("settings.vaultClearStagingBtn"),
+                        cancelText: t("common.cancel"),
+                        tone: "danger",
+                      });
+                      if (!ok) return;
+                      try {
+                        const res = await clearStagingVaultItems();
+                        showToast(
+                          t("settings.vaultClearedStagingToast", {
+                            count: Number(res?.removedCount ?? stagingCount),
+                          })
+                        );
+                      } catch (err: any) {
+                        showToast(
+                          t("settings.vaultClearStagingFailedToast", {
+                            error: err?.message || t("settings.vaultRetry"),
+                          })
+                        );
+                      }
+                    }}
+                  >
+                    {t("settings.vaultClearStagingBtn")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="settings-blue-pill"
+                  id="vault-new-item-btn"
+                  onClick={() => openVaultEditor(null)}
+                >
+                  {t("settings.vaultNewBtn")}
+                </button>
+              </div>
             </div>
 
             <div className="vault-toolbar-row">
               <div className="vault-tabs" role="tablist" aria-label={t("settings.vaultTabsAria")}>
-                {(
-                  [
-                    ["all", t("settings.vaultTabAll")],
-                    ["login", t("settings.vaultTabLogin")],
-                    ["contact", t("settings.vaultTabContact")],
-                  ] as const
+                {(vaultInlineSupported
+                  ? ([
+                      ["all", t("settings.vaultTabAll")],
+                      ["staging", t("settings.vaultTabStaging")],
+                      ["api_key", t("settings.vaultTabApiKey")],
+                      ["login", t("settings.vaultTabLogin")],
+                      ["contact", t("settings.vaultTabContact")],
+                    ] as Array<[AppState["vaultTab"], string]>)
+                  : ([
+                      ["all", t("settings.vaultTabAll")],
+                      ["login", t("settings.vaultTabLogin")],
+                      ["contact", t("settings.vaultTabContact")],
+                    ] as Array<[AppState["vaultTab"], string]>)
                 ).map(([vKey, vLabel]) => (
                   <button
                     key={vKey}
                     type="button"
-                    className={`vault-tab${vaultTab === vKey ? " is-active" : ""}`}
+                    className={`vault-tab${effectiveVaultTab === vKey ? " is-active" : ""}`}
                     data-vault-tab={vKey}
-                    onClick={() => setState({ vaultTab: vKey })}
+                    onClick={() => setState({ vaultTab: vKey, selectedVaultItemId: null })}
                   >
-                    {vLabel}
+                    <span>{vLabel}</span>
+                    {vKey === "staging" && stagingCount > 0 && (
+                      <span className="vault-staging-badge">{stagingCount}</span>
+                    )}
                   </button>
                 ))}
               </div>
-              <input
-                id="vault-search-input"
-                type="search"
-                className="vault-search-input"
-                placeholder={t("settings.vaultSearchPh")}
-                aria-label={t("settings.vaultSearchAria")}
-                value={vaultSearch}
-                onChange={(e) => setState({ vaultSearch: e.target.value })}
-              />
+              <div className="vault-toolbar-controls">
+                {vaultInlineSupported && (
+                  <AppSelect
+                    id="vault-kind-filter"
+                    className="vault-kind-filter-select"
+                    aria-label={t("settings.vaultKindFilterAria")}
+                    value={vaultKindFilter}
+                    onChange={(e) =>
+                      setState({ vaultKindFilter: e.target.value as any, selectedVaultItemId: null })
+                    }
+                  >
+                    <option value="all">{t("settings.vaultKindAll")}</option>
+                    {VAULT_KINDS_ORDER.map((k) => (
+                      <option key={k} value={k}>
+                        {t(VAULT_KIND_LABEL_KEYS[k])}
+                      </option>
+                    ))}
+                  </AppSelect>
+                )}
+                <input
+                  id="vault-search-input"
+                  type="search"
+                  className="vault-search-input"
+                  placeholder={t("settings.vaultSearchPh")}
+                  aria-label={t("settings.vaultSearchAria")}
+                  value={vaultSearch}
+                  onChange={(e) => setState({ vaultSearch: e.target.value })}
+                />
+              </div>
             </div>
 
             {(!vaultFormOpen || !editingVaultId) && renderVaultEditor(false, vaultFormOpen && !editingVaultId)}
@@ -5886,24 +6419,45 @@ const SettingsModalBody = memo(function SettingsModalBody({
               ) : (
                 filteredVault.map((it: any, idx: number) => {
                   const isEditingThisVault = vaultFormOpen && editingVaultId === it.id;
+                  const isSelectedVault = selectedVaultItemId === it.id;
                   const locItem = resolveLocalizedVaultItem(it, currentLocale);
+                  const itemKind = inferVaultKindFromItem(it);
+                  const isStagingItem = it.status === "staging";
                   const executeDeleteVault = async () => {
-                    await apiJson(`/api/vault/${encodeURIComponent(it.id)}`, {
-                      method: "DELETE",
-                    });
-                    setPendingDeleteVaultId(null);
-                    if (editingVaultId === it.id) {
-                      setEditingVaultId(null);
-                      setVaultFormOpen(false);
+                    try {
+                      await apiJson(`/api/vault/${encodeURIComponent(it.id)}`, {
+                        method: "DELETE",
+                      });
+                      setPendingDeleteVaultId(null);
+                      if (editingVaultId === it.id) {
+                        setEditingVaultId(null);
+                        setVaultFormOpen(false);
+                      }
+                      if (getState().selectedVaultItemId === it.id) {
+                        setState({ selectedVaultItemId: null });
+                      }
+                      refreshVault({ force: true });
+                      showToast(
+                        t("settings.vaultRemovedToast", {
+                          title: locItem.title || t("settings.vaultItemFallback"),
+                        })
+                      );
+                    } catch (err: any) {
+                      showToast(
+                        t("settings.vaultDeleteFailedToast", {
+                          error: err?.message || t("settings.vaultRetry"),
+                        })
+                      );
                     }
-                    refreshVault({ force: true });
-                    showToast(t("settings.vaultRemovedToast", { title: locItem.title || t("settings.vaultItemFallback") }));
                   };
 
                   return (
                     <Fragment key={it.id || idx}>
                       {idx > 0 && <div className="settings-divider" />}
-                      <div className={`vault-item-block${isEditingThisVault ? " is-editing" : ""}`}>
+                      <div
+                        className={`vault-item-block${isEditingThisVault ? " is-editing" : ""}${isSelectedVault ? " is-selected" : ""}`}
+                        data-vault-id={it.id}
+                      >
                         <div className="settings-item-row">
                           <div className="settings-account-left">
                             <span className="vault-row-icon" aria-hidden="true">
@@ -5912,29 +6466,123 @@ const SettingsModalBody = memo(function SettingsModalBody({
                                   it.category === "login" ||
                                   it.category === "credential" ||
                                   it.category === "account" ||
-                                  it.hasPassword
+                                  it.hasPassword ||
+                                  it.hasSecret
                                     ? "key"
                                     : "user"
                                 }
                                 size={15}
                               />
                             </span>
-                            <div>
+                            <div className="vault-item-main">
                               <div className="settings-row-title">
-                                {locItem.title}
-                                {it.hasPassword && (
-                                  <span
-                                    className="settings-row-sub"
-                                    style={{ marginLeft: "6px", fontWeight: 500 }}
-                                  >
-                                    {t("settings.vaultHasEncryptedPasswordBadge")}
+                                <span>{locItem.title}</span>
+                                {vaultInlineSupported ? (
+                                  <span className="vault-item-badges">
+                                    <span
+                                      className={`vault-status-badge${isStagingItem ? " is-staging" : " is-active"}`}
+                                    >
+                                      {isStagingItem
+                                        ? t("vault.statusStaging")
+                                        : t("vault.statusActive")}
+                                    </span>
+                                    <span className="vault-kind-badge">
+                                      {t(VAULT_KIND_LABEL_KEYS[itemKind])}
+                                    </span>
+                                    {it.envVarName ? (
+                                      <code className="vault-env-chip">{it.envVarName}</code>
+                                    ) : null}
+                                    {it.hasPassword && it.secretMask ? (
+                                      <span className="vault-mask-chip">{it.secretMask}</span>
+                                    ) : null}
                                   </span>
+                                ) : (
+                                  it.hasPassword && (
+                                    <span
+                                      className="settings-row-sub"
+                                      style={{ marginLeft: "6px", fontWeight: 500 }}
+                                    >
+                                      {t("settings.vaultHasEncryptedPasswordBadge")}
+                                    </span>
+                                  )
                                 )}
                               </div>
-                              <div className="settings-row-sub">{locItem.subtitle || ""}</div>
+                              <div className="settings-row-sub">
+                                {locItem.subtitle || (vaultInlineSupported && it.notes ? it.notes : "")}
+                              </div>
                             </div>
                           </div>
                           <div className="private-skill-card-actions">
+                            {vaultInlineSupported && isStagingItem && (
+                              <button
+                                type="button"
+                                className="skill-pill-btn is-primary"
+                                data-vault-promote={it.id}
+                                onClick={async () => {
+                                  try {
+                                    await promoteVaultItem(it.id);
+                                    showToast(
+                                      t("settings.vaultPromotedToast", {
+                                        title: locItem.title || t("settings.vaultItemFallback"),
+                                      })
+                                    );
+                                  } catch (err: any) {
+                                    showToast(
+                                      t("settings.vaultPromoteFailedToast", {
+                                        error: err?.message || t("settings.vaultRetry"),
+                                      })
+                                    );
+                                  }
+                                }}
+                              >
+                                {t("settings.vaultPromoteBtn")}
+                              </button>
+                            )}
+                            {vaultInlineSupported && (
+                              <button
+                                type="button"
+                                className="skill-pill-btn"
+                                data-vault-copy-handle={it.id}
+                                onClick={async () => {
+                                  const handle = `{{vault:${it.id}}}`;
+                                  try {
+                                    await navigator.clipboard.writeText(handle);
+                                  } catch {}
+                                  showToast(
+                                    t("settings.vaultHandleCopiedToast", { handle })
+                                  );
+                                }}
+                              >
+                                {t("settings.vaultCopyHandleBtn")}
+                              </button>
+                            )}
+                            {vaultInlineSupported &&
+                              vaultSecretSupported &&
+                              (it.hasPassword || it.hasSecret) && (
+                                <button
+                                  type="button"
+                                  className="skill-pill-btn"
+                                  data-vault-copy-secret={it.id}
+                                  onClick={async () => {
+                                    try {
+                                      const res = await revealVaultItem(it.id);
+                                      const val = String(res?.secretValue || res?.password || "");
+                                      if (val) {
+                                        await navigator.clipboard.writeText(val);
+                                        showToast(t("settings.vaultSecretCopiedToast"));
+                                      }
+                                    } catch (err: any) {
+                                      showToast(
+                                        t("settings.vaultRevealFailedToast", {
+                                          error: err?.message || t("settings.vaultRetry"),
+                                        })
+                                      );
+                                    }
+                                  }}
+                                >
+                                  {t("settings.vaultCopySecretBtn")}
+                                </button>
+                              )}
                             <button
                               type="button"
                               className={`skill-pill-btn${isEditingThisVault ? " is-active" : ""}`}

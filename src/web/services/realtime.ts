@@ -16,6 +16,7 @@ import {
 } from "./network-monitor.js";
 import {
   applySessionClearedUI,
+  applySessionRedactedUI,
   applySessionRewoundUI,
   refreshComputerDisplays,
   refreshLibrary,
@@ -103,7 +104,11 @@ export function handleRealtimePayload(payload: any) {
     return;
   }
 
-  if (payload.type === "skills_updated" || payload.type === "settings_updated") {
+  if (
+    payload.type === "skills_updated" ||
+    payload.type === "skills_catalog_updated" ||
+    payload.type === "settings_updated"
+  ) {
     refreshSettingsFromServer({ force: true });
     refreshUsageAndHealth({ force: true });
     return;
@@ -231,6 +236,11 @@ export function handleRealtimePayload(payload: any) {
 
   if (payload.type === "session_rewound" && payload.sessionId) {
     applySessionRewoundUI(payload.sessionId, payload.events || [], payload.session || null);
+    return;
+  }
+
+  if (payload.type === "session_redacted" && payload.sessionId) {
+    void applySessionRedactedUI(payload.sessionId, payload);
     return;
   }
 

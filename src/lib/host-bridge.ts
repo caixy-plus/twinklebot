@@ -1,4 +1,10 @@
 import crypto from "node:crypto";
+import {
+  findUnresolvedSecretHandles,
+  resolveShellSecrets,
+  scrubSecretValuesDeep,
+  validateEnvVarName,
+} from "../agent/secret-resolver.js";
 
 export interface HostMeta {
   clientId: string;
@@ -21,9 +27,13 @@ interface PendingRpc {
 export function createHostBridge({
   wsServer,
   timeoutMs = 120_000,
+  store,
+  readVault,
 }: {
   wsServer?: any;
   timeoutMs?: number;
+  store?: any;
+  readVault?: () => any[];
 } = {}) {
   const pending = new Map<string, PendingRpc>();
   const hostMetaByClientId = new Map<string, HostMeta>();
@@ -154,6 +164,9 @@ export function createHostBridge({
     approved = true,
     clientId,
     signal,
+    store: callStore,
+    readVault: callReadVault,
+    vaultItems,
   }: {
     name?: string;
     args?: Record<string, unknown>;
@@ -162,6 +175,9 @@ export function createHostBridge({
     approved?: boolean;
     clientId?: string;
     signal?: AbortSignal;
+    store?: any;
+    readVault?: () => any[];
+    vaultItems?: any[];
   } = {}): Promise<{ result: unknown; screenshot: unknown }> {
     if (signal?.aborted) {
       return Promise.reject(signal.reason || new Error("Aborted"));
@@ -178,8 +194,145 @@ export function createHostBridge({
       return Promise.reject(new Error("当前没有在线的客户端主机（host_executor）连接"));
     }
 
+    const safeArgs = args && typeof args === "object" ? args : {};
+    let wireArgs: Record<string, unknown> = safeArgs;
+    const secretValues: string[] = [];
+
+    if (name === "host_run_shell") {
+      const targetPlatform = hostMetaByClientId.get(targetClientId)?.platform || "";
+      const isWsl =
+        targetPlatform === "win32" &&
+        String((safeArgs as any).shell || "auto").trim().toLowerCase() === "wsl";
+      const syntax = targetPlatform === "win32" && !isWsl ? "powershell" : "posix";
+
+      const callerExtraEnv: Record<string, string> = {};
+      const callerExtraFiles: Array<Record<string, any>> = [];
+      const rawExtraEnv =
+        (safeArgs as any).extraEnv !== undefined
+          ? (safeArgs as any).extraEnv
+          : (safeArgs as any).extra_env;
+      if (rawExtraEnv !== undefined) {
+        if (!rawExtraEnv || typeof rawExtraEnv !== "object" || Array.isArray(rawExtraEnv)) {
+          return Promise.reject(new Error("extraEnv must be an object"));
+        }
+        for (const [k, v] of Object.entries(rawExtraEnv)) {
+          const check = validateEnvVarName(k);
+          if (!check.ok) {
+            return Promise.reject(new Error(check.error));
+          }
+          const valStr = typeof v === "string" ? v : String(v ?? "");
+          const unresolvedEnv = findUnresolvedSecretHandles(valStr);
+          if (unresolvedEnv.length > 0) {
+            return Promise.reject(
+              new Error(
+                `Refusing to send unresolved secret handle in extraEnv.${check.name}: ${unresolvedEnv.join(", ")}`
+              )
+            );
+          }
+          callerExtraEnv[check.name] = valStr;
+          if (valStr) secretValues.push(valStr);
+        }
+      }
+
+      const rawExtraFiles =
+        (safeArgs as any).extraFiles !== undefined
+          ? (safeArgs as any).extraFiles
+          : (safeArgs as any).extra_files;
+      if (rawExtraFiles !== undefined) {
+        if (!Array.isArray(rawExtraFiles)) {
+          return Promise.reject(new Error("extraFiles must be an array"));
+        }
+        for (const f of rawExtraFiles) {
+          const envKey = f?.envVar ?? f?.env_var;
+          const check = validateEnvVarName(envKey);
+          if (!check.ok) {
+            return Promise.reject(new Error(check.error));
+          }
+          const contentStr = typeof f?.content === "string" ? f.content : String(f?.content ?? "");
+          const hint = f?.filenameHint ?? f?.filename_hint;
+          const unresolvedFile = findUnresolvedSecretHandles({ content: contentStr, hint });
+          if (unresolvedFile.length > 0) {
+            return Promise.reject(
+              new Error(
+                `Refusing to send unresolved secret handle in extraFiles.${check.name}: ${unresolvedFile.join(", ")}`
+              )
+            );
+          }
+          callerExtraFiles.push({
+            envVar: check.name,
+            content: contentStr,
+            ...(typeof hint === "string" && hint.trim() ? { filenameHint: hint.trim() } : {}),
+          });
+          if (contentStr) secretValues.push(contentStr);
+        }
+      }
+
+      const nonCommandArgs: Record<string, unknown> = { ...safeArgs };
+      delete nonCommandArgs.command;
+      delete nonCommandArgs.secret_refs;
+      delete nonCommandArgs.extraEnv;
+      delete nonCommandArgs.extra_env;
+      delete nonCommandArgs.extraFiles;
+      delete nonCommandArgs.extra_files;
+      const unresolvedInNonCommand = findUnresolvedSecretHandles(nonCommandArgs);
+      if (unresolvedInNonCommand.length > 0) {
+        return Promise.reject(
+          new Error(
+            `Refusing to send unresolved secret handles outside command/secret_refs of host_run_shell: ${unresolvedInNonCommand.join(", ")}`
+          )
+        );
+      }
+
+      const cmdStr = typeof (safeArgs as any).command === "string" ? (safeArgs as any).command : "";
+      if (
+        (safeArgs as any).secret_refs !== undefined ||
+        cmdStr.includes("{{vault:") ||
+        cmdStr.includes("{{secret:") ||
+        findUnresolvedSecretHandles(safeArgs).length > 0
+      ) {
+        const resolved = resolveShellSecrets({
+          command: cmdStr,
+          secretRefs: (safeArgs as any).secret_refs,
+          store: callStore ?? store,
+          readVault: callReadVault ?? readVault,
+          vaultItems,
+          syntax,
+        });
+        if (!resolved.ok) {
+          const errMsg = resolved.error || "Failed to resolve host shell secrets";
+          return Promise.reject(
+            new Error(secretValues.length ? scrubSecretValuesDeep(errMsg, secretValues) : errMsg)
+          );
+        }
+        const mergedExtraEnv = { ...callerExtraEnv, ...resolved.extraEnv };
+        const mergedExtraFiles = [...callerExtraFiles, ...resolved.extraFiles];
+        const nextArgs: Record<string, unknown> = {
+          ...safeArgs,
+          command: resolved.command,
+        };
+        delete nextArgs.secret_refs;
+        if (Object.keys(mergedExtraEnv).length > 0) {
+          nextArgs.extraEnv = mergedExtraEnv;
+        }
+        if (mergedExtraFiles.length > 0) {
+          nextArgs.extraFiles = mergedExtraFiles;
+        }
+        wireArgs = nextArgs;
+        secretValues.push(...resolved.secretValues);
+      }
+    } else {
+      const unresolved = findUnresolvedSecretHandles(safeArgs);
+      if (unresolved.length > 0) {
+        return Promise.reject(
+          new Error(
+            `Refusing to send unresolved secret handles to host tool ${name || "unknown"}: ${unresolved.join(", ")}`
+          )
+        );
+      }
+    }
+
     const rpcId = `rpc_${crypto.randomUUID()}`;
-    return new Promise((resolve, reject) => {
+    const rpcPromise = new Promise<{ result: unknown; screenshot: unknown }>((resolve, reject) => {
       const timer = setTimeout(() => {
         cleanupRpc(rpcId);
         reject(new Error(`host bridge rpc timed out after ${timeoutMs}ms`));
@@ -209,7 +362,7 @@ export function createHostBridge({
         callId,
         sessionId,
         tool: name,
-        args,
+        args: wireArgs,
         approved,
       });
       if (!sent) {
@@ -217,6 +370,21 @@ export function createHostBridge({
         reject(new Error("host bridge client disconnected"));
       }
     });
+
+    if (secretValues.length === 0) {
+      return rpcPromise;
+    }
+
+    return rpcPromise.then(
+      (payload) => scrubSecretValuesDeep(payload, secretValues),
+      (err: any) => {
+        const rawMsg = err?.message || String(err);
+        const safeMsg = scrubSecretValuesDeep(rawMsg, secretValues);
+        const scrubbedErr = new Error(safeMsg);
+        if (err?.name) scrubbedErr.name = err.name;
+        throw scrubbedErr;
+      }
+    );
   }
 
   return {

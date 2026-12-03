@@ -2,9 +2,20 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { redactSensitiveTokensInText } from "../lib/channel-integrations.js";
+import {
+  createSecretPairReplacer,
+  type SecretRedactionPair,
+} from "../agent/secret-resolver.js";
 import { createCustomSkillsRepo } from "../lib/custom-skills.js";
 import { createLocalCrypto } from "../lib/local-crypto.js";
 import { sanitizePolicyAllowRules } from "../shared/policy-utils.js";
+import type {
+  VaultItemKind,
+  VaultItemOrigin,
+  VaultItemPublic,
+  VaultItemStatus,
+  VaultItemStored,
+} from "../shared/entities.js";
 
 function redactPersistedValue(val: unknown): any {
   if (typeof val === "string") {
@@ -60,13 +71,171 @@ export function normalizeLegacyMemoryList(list: unknown): {
   return { list: out, changed };
 }
 
-export function stripVaultItemSecret(item: any): Record<string, any> {
-  if (!item || typeof item !== "object") return {};
-  const { password, ...rest } = item;
-  const hasPassword = typeof password === "string" && password.length > 0;
+const VALID_VAULT_KINDS = new Set<VaultItemKind>([
+  "api_key",
+  "token",
+  "login",
+  "ssh_key",
+  "env_secret",
+  "contact",
+  "note",
+]);
+
+const VALID_VAULT_ORIGINS = new Set<VaultItemOrigin>([
+  "manual",
+  "composer_inline",
+  "chat_auto_capture",
+  "credential_card",
+]);
+
+function inferVaultItemKind(
+  rawKind: unknown,
+  rawCategory: unknown,
+  hasPrimarySecret: boolean
+): VaultItemKind {
+  if (typeof rawKind === "string") {
+    const norm = rawKind.trim().toLowerCase() as VaultItemKind;
+    if (VALID_VAULT_KINDS.has(norm)) return norm;
+  }
+  const cat = typeof rawCategory === "string" ? rawCategory.trim().toLowerCase() : "";
+  if (cat === "api_key") return "api_key";
+  if (cat === "token") return "token";
+  if (cat === "ssh_key") return "ssh_key";
+  if (cat === "env_secret") return "env_secret";
+  if (cat === "credential" || cat === "login" || cat === "password") return "login";
+  if (cat === "note") return "note";
+  if (cat === "contact") return "contact";
+  if (cat === "account") return hasPrimarySecret ? "login" : "contact";
+  return hasPrimarySecret ? "login" : "contact";
+}
+
+function defaultCategoryForKind(kind: VaultItemKind): string {
+  if (kind === "login") return "login";
+  if (kind === "api_key" || kind === "token" || kind === "ssh_key" || kind === "env_secret") {
+    return "credential";
+  }
+  if (kind === "note") return "note";
+  return "contact";
+}
+
+export function normalizeVaultItem(raw: unknown): VaultItemStored | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, any>;
+
+  const rawSecretValue =
+    typeof rec.secretValue === "string" && rec.secretValue.length > 0 ? rec.secretValue : "";
+  const rawPassword =
+    typeof rec.password === "string" && rec.password.length > 0 ? rec.password : "";
+  const primarySecret = rawSecretValue || rawPassword;
+
+  let cleanExtraFields: Record<string, string> | undefined;
+  if (rec.extraFields && typeof rec.extraFields === "object" && !Array.isArray(rec.extraFields)) {
+    const entries: Array<[string, string]> = [];
+    for (const [k, v] of Object.entries(rec.extraFields)) {
+      const key = String(k || "").trim();
+      if (key && typeof v === "string" && v.length > 0) {
+        entries.push([key, v]);
+      }
+    }
+    if (entries.length > 0) {
+      cleanExtraFields = Object.fromEntries(entries);
+    }
+  }
+
+  const kind = inferVaultItemKind(
+    rec.kind,
+    rec.category,
+    primarySecret.length > 0 || Boolean(cleanExtraFields)
+  );
+  const category =
+    typeof rec.category === "string" && rec.category.trim()
+      ? rec.category.trim()
+      : defaultCategoryForKind(kind);
+  const status: VaultItemStatus = rec.status === "staging" ? "staging" : "active";
+  const origin: VaultItemOrigin =
+    typeof rec.origin === "string" && VALID_VAULT_ORIGINS.has(rec.origin as VaultItemOrigin)
+      ? (rec.origin as VaultItemOrigin)
+      : "manual";
+
+  const id =
+    typeof rec.id === "string" && rec.id.trim()
+      ? rec.id.trim()
+      : `sec_${crypto.randomBytes(6).toString("hex")}`;
+  const now = new Date().toISOString();
+  const createdAt =
+    typeof rec.createdAt === "string" && rec.createdAt.trim() ? rec.createdAt.trim() : now;
+  const updatedAt =
+    typeof rec.updatedAt === "string" && rec.updatedAt.trim() ? rec.updatedAt.trim() : createdAt;
+
+  const envVarName =
+    typeof rec.envVarName === "string" && rec.envVarName.trim()
+      ? rec.envVarName.trim()
+      : undefined;
+  const sourceSessionId =
+    typeof rec.sourceSessionId === "string" && rec.sourceSessionId.trim()
+      ? rec.sourceSessionId.trim()
+      : undefined;
+  const lastUsedAt =
+    typeof rec.lastUsedAt === "string" && rec.lastUsedAt.trim()
+      ? rec.lastUsedAt.trim()
+      : undefined;
+
+  const normalized: VaultItemStored = {
+    id,
+    kind,
+    category,
+    status,
+    origin,
+    ...(sourceSessionId ? { sourceSessionId } : {}),
+    title: String(rec.title ?? "").trim(),
+    subtitle: String(rec.subtitle ?? "").trim(),
+    ...(envVarName ? { envVarName } : {}),
+    notes: String(rec.notes ?? "").trim(),
+    ...(primarySecret
+      ? { secretValue: primarySecret, password: primarySecret }
+      : {}),
+    ...(cleanExtraFields ? { extraFields: cleanExtraFields } : {}),
+    createdAt,
+    updatedAt,
+    ...(lastUsedAt ? { lastUsedAt } : {}),
+  };
+
+  return normalized;
+}
+
+export function stripVaultItemSecret(item: any): VaultItemPublic {
+  const normalized = normalizeVaultItem(item);
+  if (!normalized) return {} as VaultItemPublic;
+  const {
+    password,
+    secretValue,
+    extraFields,
+    ...rest
+  } = normalized;
+  const primarySecret =
+    typeof secretValue === "string" && secretValue.length > 0
+      ? secretValue
+      : typeof password === "string" && password.length > 0
+        ? password
+        : "";
+  const extraFieldKeys =
+    extraFields && typeof extraFields === "object"
+      ? Object.keys(extraFields).filter((k) => typeof extraFields[k] === "string" && extraFields[k].length > 0)
+      : [];
+  const hasPassword = primarySecret.length > 0;
+  const hasSecret = hasPassword || extraFieldKeys.length > 0;
+  const secretMask = hasPassword
+    ? primarySecret.length >= 8
+      ? `••••${primarySecret.slice(-4)}`
+      : "••••"
+    : undefined;
+
   return {
     ...rest,
     hasPassword,
+    hasSecret,
+    ...(secretMask !== undefined ? { secretMask } : {}),
+    ...(extraFieldKeys.length > 0 ? { extraFieldKeys } : {}),
   };
 }
 
@@ -1164,22 +1333,188 @@ export function createStore(dataDir: string) {
     return readAllMemoryBackups().find((b) => b && b.id === id) || null;
   }
 
-  function readVault(): any[] {
+  function readVault(): VaultItemStored[] {
     if (!fs.existsSync(vaultFile)) {
       return [];
     }
     const parsed = localCrypto.readEncryptedJsonFile<unknown>(vaultFile, []);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const out: VaultItemStored[] = [];
+    for (const raw of parsed) {
+      const norm = normalizeVaultItem(raw);
+      if (norm) out.push(norm);
+    }
+    return out;
   }
 
-  function readVaultPublic(): any[] {
+  function readVaultPublic(): VaultItemPublic[] {
     return readVault().map(stripVaultItemSecret);
   }
 
-  function writeVault(items: any[]): any[] {
-    const list = Array.isArray(items) ? items : [];
+  function writeVault(items: any[]): VaultItemStored[] {
+    const rawList = Array.isArray(items) ? items : [];
+    const list: VaultItemStored[] = [];
+    for (const raw of rawList) {
+      const norm = normalizeVaultItem(raw);
+      if (norm) list.push(norm);
+    }
     localCrypto.writeEncryptedJsonFile(vaultFile, list);
     return list;
+  }
+
+  const SESSION_REDACT_SKIP_KEYS = new Set([
+    "type",
+    "name",
+    "id",
+    "callId",
+    "sessionId",
+    "botId",
+    "at",
+    "createdAt",
+    "updatedAt",
+    "sentAt",
+    "status",
+    "role",
+    "lastTurnCompletedAt",
+    "lastUsedAt",
+    "interimKind",
+    "routeTier",
+  ]);
+
+  function redactSecretInSessionFiles(
+    sessionId: string,
+    secretOrPairs: string | SecretRedactionPair[],
+    replacement?: string
+  ) {
+    if (!isSafeId(sessionId)) {
+      return {
+        ok: false,
+        updatedEvents: false,
+        updatedHistory: false,
+        historyChanged: false,
+        eventsChanged: false,
+        events: [] as Array<Record<string, any>>,
+        changed: false,
+        sessionChanged: false,
+        session: null as SessionRecord | null,
+      };
+    }
+
+    const pairs: SecretRedactionPair[] = Array.isArray(secretOrPairs)
+      ? secretOrPairs
+          .filter((p) => p && typeof p.value === "string" && p.value.length > 0)
+          .map((p) => ({
+            value: p.value,
+            replacement: String(p.replacement ?? "[REDACTED_SECRET]"),
+          }))
+      : typeof secretOrPairs === "string" && secretOrPairs.length > 0
+        ? [
+            {
+              value: secretOrPairs,
+              replacement: String(replacement ?? "[REDACTED_SECRET]"),
+            },
+          ]
+        : [];
+
+    const replacer = createSecretPairReplacer(pairs);
+    if (!replacer.hasPairs) {
+      return {
+        ok: true,
+        updatedEvents: false,
+        updatedHistory: false,
+        historyChanged: false,
+        eventsChanged: false,
+        events: readEvents(sessionId),
+        changed: false,
+        sessionChanged: false,
+        session: getSession(sessionId),
+      };
+    }
+
+    const replaceInText = (text: string): { value: string; changed: boolean } =>
+      replacer.replaceText(text);
+
+    const replaceSecretDeep = (val: unknown): { value: any; changed: boolean } =>
+      replacer.replaceDeep(val, SESSION_REDACT_SKIP_KEYS);
+
+    // 1. Redact .history.json
+    const historyPath = path.join(sessionsDir, `${sessionId}.history.json`);
+    let historyChanged = false;
+    if (fs.existsSync(historyPath)) {
+      const history = loadHistory(sessionId);
+      const redactedHistory = replaceSecretDeep(history);
+      if (redactedHistory.changed) {
+        saveHistory(sessionId, redactedHistory.value);
+        historyChanged = true;
+      }
+    }
+
+    // 2. Redact .ndjson + eventsCache atomically
+    const ndjsonPath = path.join(sessionsDir, `${sessionId}.ndjson`);
+    let eventsChanged = false;
+    let nextEvents = readEvents(sessionId);
+    if (fs.existsSync(ndjsonPath) || nextEvents.length > 0) {
+      const redactedEvents = replaceSecretDeep(nextEvents);
+      if (redactedEvents.changed) {
+        nextEvents = redactedEvents.value;
+        eventsChanged = true;
+        fs.mkdirSync(sessionsDir, { recursive: true });
+        const unique =
+          typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : Math.random().toString(36).slice(2);
+        const tmpPath = `${ndjsonPath}.${process.pid}.${Date.now()}.${unique}.tmp`;
+        const body = nextEvents.map((e: any) => JSON.stringify(e)).join("\n");
+        fs.writeFileSync(tmpPath, body ? `${body}\n` : "", "utf-8");
+        try {
+          fs.renameSync(tmpPath, ndjsonPath);
+        } catch (err) {
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
+        eventsCache.set(sessionId, nextEvents.slice());
+      }
+    }
+
+    // 3. Redact session.subtitle and session.lastMessagePreview
+    let sessionChanged = false;
+    let session = getSession(sessionId);
+    if (session) {
+      const patch: Record<string, any> = { touch: false };
+      if (typeof session.subtitle === "string") {
+        const subRes = replaceInText(session.subtitle);
+        if (subRes.changed) {
+          patch.subtitle = subRes.value;
+          sessionChanged = true;
+        }
+      }
+      if (typeof session.lastMessagePreview === "string") {
+        const prevRes = replaceInText(session.lastMessagePreview);
+        if (prevRes.changed) {
+          patch.lastMessagePreview = prevRes.value;
+          sessionChanged = true;
+        }
+      }
+      if (sessionChanged) {
+        session = updateSession(sessionId, patch);
+      }
+    }
+
+    return {
+      ok: true,
+      updatedEvents: eventsChanged,
+      updatedHistory: historyChanged,
+      historyChanged,
+      eventsChanged,
+      events: nextEvents,
+      changed: historyChanged || eventsChanged || sessionChanged,
+      sessionChanged,
+      session,
+    };
   }
 
   // --- Smart Router v2 outcome stats (`data/route-stats.ndjson`) ---
@@ -1299,6 +1634,7 @@ export function createStore(dataDir: string) {
     readVault,
     readVaultPublic,
     writeVault,
+    redactSecretInSessionFiles,
     appendRouteStat,
     readRouteStats,
     readMailAuth,
