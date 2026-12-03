@@ -677,6 +677,21 @@ export function createServer({
       if (origin) {
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Vary", "Origin");
+        if (pathname.startsWith("/novnc/")) {
+          try {
+            const originHost = new URL(origin).host;
+            const reqHost = String(
+              req.headers["x-forwarded-host"] || req.headers.host || ""
+            )
+              .split(",")[0]
+              .trim();
+            if (originHost && reqHost && originHost === reqHost) {
+              res.setHeader("Access-Control-Allow-Credentials", "true");
+            }
+          } catch {
+            // ignore malformed origin
+          }
+        }
         res.setHeader(
           "Access-Control-Allow-Headers",
           "Content-Type, Authorization, X-Local-Token"

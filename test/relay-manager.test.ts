@@ -951,3 +951,292 @@ test("ISO/IEC 18004 QR encoder round-trip & Reed-Solomon syndromes pass for V1-V
   assert.ok(svg.includes(`viewBox="0 0 ${n + 8} ${n + 8}"`), "Default quiet zone must be 4 modules");
   assert.ok(svg.includes('fill="#000000"'));
 });
+
+test("noVNC propagates ?token= through HTML/CSS/ES modules and survives strict query-token-only subpath edge proxies without leaking token upstream", async (t) => {
+  const tmpDir = makeTmpDir(t, "tb-novnc-strict-proxy-");
+  const store = createStore(tmpDir);
+  const relayToken = "strict-proxy-novnc-tok-7890";
+  store.writeRelayAuth({
+    mode: "frpc",
+    enabled: true,
+    accessToken: relayToken,
+    enforceAuthOnRelayPort: true,
+    frpc: {
+      serverAddr: "caixy.xin",
+      serverPort: 443,
+      transportProtocol: "wss",
+      wsPath: "/~!frp",
+      proxyName: "geminibot-relay",
+      remotePort: 13230,
+      authToken: "frp-tok",
+    },
+  });
+
+  // 1. Caddy template with static token uses logical OR expression (not implicit AND)
+  const caddyTpls = generateServerTemplates({
+    domain: "bot.caixy.xin",
+    mainDomain: "caixy.xin",
+    pathMode: "subpath",
+    subpath: "/geminibot",
+    remotePort: 13230,
+    wsPath: "/~!frp",
+    frpAuthToken: "frp-tok",
+    caddyStaticToken: relayToken,
+  });
+  assert.match(caddyTpls.caddySubpath, /expression\s+header\(\{'Authorization'/);
+  assert.match(caddyTpls.caddySubpath, /\|\|\s*query\(\{'token':/);
+  const dottedCaddyTpls = generateServerTemplates({
+    domain: "bot.caixy.xin",
+    mainDomain: "caixy.xin",
+    pathMode: "subpath",
+    subpath: "/geminibot",
+    remotePort: 13230,
+    wsPath: "/~!frp",
+    frpAuthToken: "frp-tok",
+    caddyStaticToken: "tok.with.dot+1",
+  });
+  assert.ok(
+    dottedCaddyTpls.caddySubpath.includes("tb_relay_auth=tok\\\\.with\\\\.dot\\\\+1"),
+    "Caddy CEL cookie regex must single-escape regex metacharacters for CEL string literals"
+  );
+  assert.ok(
+    !dottedCaddyTpls.caddySubpath.includes("\\\\\\\\."),
+    "Caddy CEL cookie regex must not double-escape backslashes before metacharacters"
+  );
+
+  // 2. Mock noVNC upstream recording every requested URL (must NEVER receive ?token=)
+  const upstreamHttpUrls: string[] = [];
+  let upstreamWsPath = "";
+  const mockNovnc = http.createServer((req, res) => {
+    const reqUrl = String(req.url || "/");
+    upstreamHttpUrls.push(reqUrl);
+    const p = reqUrl.split("?")[0];
+    if (p === "/vnc.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(
+        `<!DOCTYPE html><html><head>` +
+          `<link rel="stylesheet" href="app/styles/base.css">` +
+          `<script src="app/error-handler.js"></script>` +
+          `<script type="module" crossorigin="anonymous" src="app/ui.js"></script>` +
+          `</head><body><input type="image" src="app/images/drag.svg"><div id="noVNC_credentials_dlg"></div></body></html>`
+      );
+      return;
+    }
+    if (p === "/app/styles/base.css") {
+      res.writeHead(200, { "Content-Type": "text/css" });
+      res.end(
+        `@font-face { src: url('Orbitron700.woff'); }\n` +
+          `#info { content: url("../images/info.svg"); }\n` +
+          `#data { background: url("data:image/png;base64,AAAA"); }`
+      );
+      return;
+    }
+    if (p === "/app/ui.js") {
+      res.writeHead(200, { "Content-Type": "text/javascript" });
+      res.end(
+        `import { a } from './localization.js';\n` +
+          `import {\n  b,\n  c\n} from '../core/rfb.js';\n` +
+          `const mod = import('../core/helper.js');\n` +
+          `export default function() { return [a, b, c, mod]; }`
+      );
+      return;
+    }
+    if (p === "/core/rfb.js" || p === "/app/localization.js" || p === "/app/error-handler.js" || p === "/core/helper.js") {
+      res.writeHead(200, { "Content-Type": "text/javascript" });
+      res.end("export const b = 1, c = 2, a = 3;");
+      return;
+    }
+    if (p === "/app/images/info.svg" || p === "/app/images/drag.svg") {
+      res.writeHead(200, { "Content-Type": "image/svg+xml" });
+      res.end("<svg></svg>");
+      return;
+    }
+    if (p === "/app/styles/Orbitron700.woff") {
+      res.writeHead(200, { "Content-Type": "font/woff" });
+      res.end("woff-bytes");
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  mockNovnc.on("upgrade", (req, socket) => {
+    upstreamWsPath = String(req.url || "");
+    const key = req.headers["sec-websocket-key"];
+    const accept = crypto
+      .createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    socket.end();
+  });
+  await new Promise<void>((r) => mockNovnc.listen(0, "127.0.0.1", r));
+  const mockPort = (mockNovnc.address() as any).port;
+  t.after(async () => {
+    (mockNovnc as any).closeAllConnections?.();
+    await new Promise<void>((r) => mockNovnc.close(() => r()));
+  });
+
+  const srv = createServer({
+    store,
+    runner: {
+      status: () => ({ sessionId: null, state: "idle" }),
+      activeSessions: () => ({}),
+      subscribe: () => () => {},
+      stop: () => {},
+      broadcastGlobal: () => {},
+    },
+    executor: { health: async () => ({ ok: true }) },
+    config: {
+      port: 0,
+      relayListenPort: 0,
+      forceRelayListener: true,
+      novncUrl: `http://127.0.0.1:${mockPort}/vnc.html`,
+      defaultModel: "gemini-4-argon",
+      models: ["gemini-4-argon"],
+      writeRoots: [tmpDir],
+    },
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const mainPort = (srv.address() as any).port;
+  const statusJson: any = await (await fetch(`http://127.0.0.1:${mainPort}/api/relay/status?reveal=1`)).json();
+  const relayPort = Number(statusJson.runtime.relayListeningPort);
+  t.after(async () => {
+    srv.closeAllConnections?.();
+    await new Promise<void>((r) => srv.close(() => r()));
+  });
+
+  // 3. Strict subpath edge proxy simulating caixy.xin Caddy:
+  // strips /geminibot prefix, ignores Cookies, and returns 200 text/html content-length:0 when ?token= is absent
+  const edgeProxy = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", `http://${req.headers.host}`);
+    if (!u.pathname.startsWith("/geminibot/") && u.pathname !== "/geminibot") {
+      res.writeHead(404);
+      return res.end("wrong prefix");
+    }
+    if (u.searchParams.get("token") !== relayToken) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": "0" });
+      return res.end();
+    }
+    const strippedPath = u.pathname.slice("/geminibot".length) + u.search;
+    const pReq = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: relayPort,
+        path: strippedPath,
+        method: req.method,
+        headers: { ...req.headers, "x-forwarded-prefix": "/geminibot", "x-forwarded-proto": "https" },
+      },
+      (pRes) => {
+        res.writeHead(pRes.statusCode || 502, pRes.headers);
+        pRes.pipe(res);
+      }
+    );
+    pReq.on("error", () => {
+      if (!res.headersSent) res.writeHead(502);
+      res.end();
+    });
+    req.pipe(pReq);
+  });
+  edgeProxy.on("upgrade", (req, socket, head) => {
+    const u = new URL(req.url || "/", `http://${req.headers.host}`);
+    if (u.searchParams.get("token") !== relayToken) {
+      socket.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+      return socket.destroy();
+    }
+    const strippedPath = u.pathname.slice("/geminibot".length) + u.search;
+    const upReq = http.request({
+      hostname: "127.0.0.1",
+      port: relayPort,
+      path: strippedPath,
+      method: "GET",
+      headers: req.headers,
+    });
+    upReq.on("upgrade", (upRes, upSock, upHead) => {
+      const hdrLines = Object.entries(upRes.headers).map(([k, v]) => `${k}: ${v}`).join("\r\n");
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\n${hdrLines}\r\n\r\n`);
+      if (upHead?.length) socket.write(upHead);
+      if (head?.length) upSock.write(head);
+      upSock.pipe(socket).pipe(upSock);
+    });
+    upReq.end();
+  });
+  await new Promise<void>((r) => edgeProxy.listen(0, "127.0.0.1", r));
+  const edgePort = (edgeProxy.address() as any).port;
+  const edgeBase = `http://127.0.0.1:${edgePort}/geminibot`;
+  t.after(async () => {
+    (edgeProxy as any).closeAllConnections?.();
+    await new Promise<void>((r) => edgeProxy.close(() => r()));
+  });
+
+  // Verify the strict proxy really returns empty 200 text/html without ?token=, even when Cookie is set
+  const unauthedCss = await fetch(`${edgeBase}/novnc/app/styles/base.css`, {
+    headers: { Cookie: `tb_relay_auth=${relayToken}` },
+  });
+  assert.equal(unauthedCss.status, 200);
+  assert.equal(await unauthedCss.text(), "");
+
+  // Fetch entry vnc.html with ?token= -> HTML links/scripts must all carry ?token=
+  const htmlRes = await fetch(`${edgeBase}/novnc/vnc.html?autoconnect=1&token=${encodeURIComponent(relayToken)}`);
+  assert.equal(htmlRes.status, 200);
+  const htmlText = await htmlRes.text();
+  const tokEnc = encodeURIComponent(relayToken);
+  assert.ok(htmlText.includes(`href="app/styles/base.css?token=${tokEnc}"`), "HTML CSS link must carry token");
+  assert.ok(htmlText.includes(`src="app/error-handler.js?token=${tokEnc}"`), "HTML script must carry token");
+  assert.ok(htmlText.includes(`src="app/images/drag.svg?token=${tokEnc}"`), "HTML input[type=image] must carry token");
+  assert.ok(htmlText.includes(`crossorigin="use-credentials"`));
+  assert.ok(htmlText.includes(`src="app/ui.js?token=${tokEnc}"`), "HTML module script must carry token");
+  assert.ok(htmlText.includes(`window.fetch=function(`), "HTML must inject fetch token hook");
+
+  const dragRes = await fetch(new URL(`app/images/drag.svg?token=${tokEnc}`, `${edgeBase}/novnc/vnc.html`).toString());
+  assert.equal(dragRes.status, 200);
+  assert.equal(await dragRes.text(), "<svg></svg>");
+
+  // Follow rewritten CSS link through strict edge proxy -> nested url()s must carry ?token=
+  const cssUrl = new URL(`app/styles/base.css?token=${tokEnc}`, `${edgeBase}/novnc/vnc.html`).toString();
+  const cssRes = await fetch(cssUrl);
+  assert.equal(cssRes.status, 200);
+  assert.match(cssRes.headers.get("content-type") || "", /text\/css/);
+  const cssText = await cssRes.text();
+  assert.ok(cssText.includes(`url('Orbitron700.woff?token=${tokEnc}')`));
+  assert.ok(cssText.includes(`url("../images/info.svg?token=${tokEnc}")`));
+  assert.ok(cssText.includes(`url("data:image/png;base64,AAAA")`), "data: URLs must stay intact");
+
+  const svgRes = await fetch(new URL(`../images/info.svg?token=${tokEnc}`, cssUrl).toString());
+  assert.equal(svgRes.status, 200);
+  assert.equal(await svgRes.text(), "<svg></svg>");
+
+  const fontRes = await fetch(new URL(`Orbitron700.woff?token=${tokEnc}`, cssUrl).toString());
+  assert.equal(fontRes.status, 200);
+  assert.equal(await fontRes.text(), "woff-bytes");
+
+  // Follow rewritten app/ui.js WITH same-origin + Origin header (as <script type="module" crossorigin="use-credentials"> does)
+  const uiUrl = new URL(`app/ui.js?token=${tokEnc}`, `${edgeBase}/novnc/vnc.html`).toString();
+  const uiRes = await fetch(uiUrl, { headers: { Origin: `http://127.0.0.1:${edgePort}` } });
+  assert.equal(uiRes.status, 200);
+  assert.equal(uiRes.headers.get("access-control-allow-credentials"), "true");
+  const uiText = await uiRes.text();
+  assert.ok(uiText.includes(`'./localization.js?token=${tokEnc}'`));
+  assert.ok(uiText.includes(`'../core/rfb.js?token=${tokEnc}'`), "Multi-line ES import must carry token");
+  assert.ok(uiText.includes(`import('../core/helper.js?token=${tokEnc}')`), "Dynamic ES import must carry token");
+
+  for (const modRel of [`./localization.js?token=${tokEnc}`, `../core/rfb.js?token=${tokEnc}`, `../core/helper.js?token=${tokEnc}`]) {
+    const modRes = await fetch(new URL(modRel, uiUrl).toString());
+    assert.equal(modRes.status, 200);
+    assert.match(modRes.headers.get("content-type") || "", /javascript/);
+  }
+
+  // Verify upstream mock noVNC NEVER received token= on any HTTP request
+  assert.ok(upstreamHttpUrls.length >= 6);
+  assert.ok(
+    upstreamHttpUrls.every((u) => !u.includes("token=")),
+    `Relay token leaked upstream: ${JSON.stringify(upstreamHttpUrls)}`
+  );
+
+  // Verify local non-token requests do NOT get ?token= rewritten
+  const localUiRes = await fetch(`http://127.0.0.1:${mainPort}/novnc/app/ui.js`);
+  assert.equal(localUiRes.status, 200);
+  assert.equal((await localUiRes.text()).includes("token="), false);
+  assert.equal(upstreamWsPath, "");
+});

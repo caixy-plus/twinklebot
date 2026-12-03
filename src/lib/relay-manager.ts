@@ -374,13 +374,17 @@ export function generateServerTemplates({
     ``,
   ].join("\n");
 
-  const tokenMatcherBlock = caddyStaticToken
+  const cleanCaddyToken = caddyStaticToken ? sanitizeSingleLine(caddyStaticToken, 200) : "";
+  const caddyExprToken = cleanCaddyToken.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const caddyCookieReToken = cleanCaddyToken
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'");
+  const tokenMatcherBlock = cleanCaddyToken
     ? [
         `  # Optional edge token guard (or leave empty to delegate all auth to TwinkleBot :3231)`,
         `  @authed {`,
-        `    header Authorization "Bearer ${sanitizeSingleLine(caddyStaticToken, 200)}"`,
-        `    query token=${sanitizeSingleLine(caddyStaticToken, 200)}`,
-        `    header_regexp cookie (?i)tb_relay_auth=${sanitizeSingleLine(caddyStaticToken, 200)}`,
+        `    expression header({'Authorization': 'Bearer ${caddyExprToken}'}) || header({'X-Local-Token': '${caddyExprToken}'}) || query({'token': '${caddyExprToken}'}) || header_regexp('Cookie', '(?i)(?:^|;\\\\s*)tb_relay_auth=${caddyCookieReToken}(?:;|$)') || (method('GET', 'HEAD') && path('/novnc/*') && !path('/novnc/vnc.html', '/novnc/vnc_auto.html', '/novnc/vnc_lite.html', '/novnc/*.html', '/novnc/*.htm', '/novnc/websockify*'))`,
         `  }`,
         `  handle @authed {`,
         `    reverse_proxy 127.0.0.1:${port}`,

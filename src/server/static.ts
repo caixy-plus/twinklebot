@@ -20,6 +20,86 @@ function serveJsBuffer(
   else res.end(buf);
 }
 
+export function appendTokenToRelativeAssetUrl(rawUrl: string, token: string): string {
+  const tok = String(token || "").trim();
+  if (!tok) return rawUrl;
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed || /^(?:https?:|wss?:|data:|blob:|javascript:|mailto:|\/\/|#|\/)/i.test(trimmed)) {
+    return rawUrl;
+  }
+  const hashIdx = trimmed.indexOf("#");
+  const basePart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const hashPart = hashIdx >= 0 ? trimmed.slice(hashIdx) : "";
+  if (/(?:^|[?&])token=/i.test(basePart)) {
+    return rawUrl;
+  }
+  const sep = basePart.includes("?") ? "&" : "?";
+  return `${basePart}${sep}token=${encodeURIComponent(tok)}${hashPart}`;
+}
+
+export function rewriteNovncHtmlAssets(html: string, token: string): string {
+  const tok = String(token || "").trim();
+  if (!tok) return html;
+  return html.replace(
+    /<(link|script|img|input|source|audio|video|track)\b[^>]*>/gi,
+    (tag) =>
+      tag.replace(
+        /(\b(?:href|src)\s*=\s*)(["'])([^"']+)\2/gi,
+        (full, prefix, quote, val) => {
+          const next = appendTokenToRelativeAssetUrl(val, tok);
+          return next === val ? full : `${prefix}${quote}${next}${quote}`;
+        }
+      )
+  );
+}
+
+export function rewriteNovncCssAssets(css: string, token: string): string {
+  const tok = String(token || "").trim();
+  if (!tok) return css;
+  return css
+    .replace(
+      /url\(\s*(["']?)([^"')]+)\1\s*\)/gi,
+      (full, quote, val) => {
+        const next = appendTokenToRelativeAssetUrl(val, tok);
+        return next === val ? full : `url(${quote}${next}${quote})`;
+      }
+    )
+    .replace(
+      /(@import\s+)(["'])([^"']+)\2/gi,
+      (full, prefix, quote, val) => {
+        const next = appendTokenToRelativeAssetUrl(val, tok);
+        return next === val ? full : `${prefix}${quote}${next}${quote}`;
+      }
+    );
+}
+
+export function rewriteNovncJsModuleImports(js: string, token: string): string {
+  const tok = String(token || "").trim();
+  if (!tok) return js;
+  return js
+    .replace(
+      /(\bfrom\s*)(["'])(\.\.?\/[^"'\r\n]+)\2/g,
+      (full, prefix, quote, val) => {
+        const next = appendTokenToRelativeAssetUrl(val, tok);
+        return next === val ? full : `${prefix}${quote}${next}${quote}`;
+      }
+    )
+    .replace(
+      /(\bimport\s+)(["'])(\.\.?\/[^"'\r\n]+)\2/g,
+      (full, prefix, quote, val) => {
+        const next = appendTokenToRelativeAssetUrl(val, tok);
+        return next === val ? full : `${prefix}${quote}${next}${quote}`;
+      }
+    )
+    .replace(
+      /(\bimport\s*\(\s*)(["'])(\.\.?\/[^"'\r\n]+)\2(\s*\))/g,
+      (full, prefix, quote, val, suffix) => {
+        const next = appendTokenToRelativeAssetUrl(val, tok);
+        return next === val ? full : `${prefix}${quote}${next}${quote}${suffix}`;
+      }
+    );
+}
+
 export function handleStaticAndNoVnc(
   _req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -140,8 +220,19 @@ export function handleStaticAndNoVnc(
     }
     try {
       const targetUrl = new URL(ctx.effectiveNovncProxyTarget);
+      const queryToken = String(url.searchParams.get("token") || "").trim();
+      const upstreamParams = new URLSearchParams(url.searchParams);
+      upstreamParams.delete("token");
+      const upstreamQs = upstreamParams.toString();
       const upstreamPath =
-        (pathname.slice("/novnc".length) || "/") + (url.search || "");
+        (pathname.slice("/novnc".length) || "/") + (upstreamQs ? `?${upstreamQs}` : "");
+      const isVncEntryPath =
+        pathname === "/novnc/vnc.html" ||
+        pathname === "/novnc/vnc_auto.html" ||
+        pathname === "/novnc/vnc_lite.html";
+      const mightRewriteNovnc =
+        method === "GET" &&
+        (isVncEntryPath || (Boolean(queryToken) && /\.(?:m?js|css)$/i.test(pathname)));
       const proxyReq = http.request(
         {
           hostname: targetUrl.hostname,
@@ -150,20 +241,31 @@ export function handleStaticAndNoVnc(
           method,
           headers: {
             host: targetUrl.host,
+            ...(mightRewriteNovnc ? { "accept-encoding": "identity" } : {}),
           },
         },
         (proxyRes) => {
           const outHeaders = { ...proxyRes.headers };
           delete outHeaders["content-security-policy"];
           delete outHeaders["x-frame-options"];
-          const isVncHtml =
+          const statusCode = proxyRes.statusCode || 502;
+          const contentType = String(proxyRes.headers["content-type"] || "");
+          const isVncHtml = method === "GET" && isVncEntryPath && statusCode === 200;
+          const isVncJs =
+            !isVncHtml &&
             method === "GET" &&
-            (pathname === "/novnc/vnc.html" ||
-              pathname === "/novnc/vnc_auto.html" ||
-              pathname === "/novnc/vnc_lite.html") &&
-            (proxyRes.statusCode || 500) === 200;
-          if (!isVncHtml) {
-            res.writeHead(proxyRes.statusCode || 502, outHeaders);
+            Boolean(queryToken) &&
+            statusCode === 200 &&
+            (/\.(?:m?js)$/i.test(pathname) || /javascript/i.test(contentType));
+          const isVncCss =
+            !isVncHtml &&
+            !isVncJs &&
+            method === "GET" &&
+            Boolean(queryToken) &&
+            statusCode === 200 &&
+            (/\.css$/i.test(pathname) || /text\/css/i.test(contentType));
+          if (!isVncHtml && !isVncJs && !isVncCss) {
+            res.writeHead(statusCode, outHeaders);
             if (method === "HEAD") {
               proxyRes.resume();
               return res.end();
@@ -173,23 +275,36 @@ export function handleStaticAndNoVnc(
           const chunks: Buffer[] = [];
           proxyRes.on("data", (c) => chunks.push(c));
           proxyRes.on("end", () => {
-            let htmlText = Buffer.concat(chunks).toString("utf8");
-            const hideCss =
-              "<style>#noVNC_control_bar_anchor,#noVNC_control_bar,#noVNC_control_bar_handle,#noVNC_control_bar_hint,#noVNC_status,#noVNC_mobile_buttons,#top_bar{display:none!important;visibility:hidden!important;pointer-events:none!important;}</style>" +
-              `<script>(function(){window.addEventListener("message",function(e){var allowed=e.origin===window.location.origin||(window.parent!==window&&e.source===window.parent);if(!allowed)return;var d=e.data;if(d&&d.type==="twinklebot:focus_keyboard"){var el=document.getElementById("noVNC_keyboardinput");if(el){try{el.focus({preventScroll:true});}catch(_){try{el.focus();}catch(__){}}}}});if(window.parent&&window.parent!==window){var clamp01=function(v){return Math.min(1,Math.max(0,v));};var getCanvasRect=function(){var c=document.querySelector("#noVNC_container canvas")||document.querySelector("canvas");return c?c.getBoundingClientRect():null;};var tapDown=null,pinching=false,prevDist=0,prevMidX=0,prevMidY=0,lastPinchAt=0;document.addEventListener("touchstart",function(e){if(e.touches.length>=2){pinching=true;tapDown=null;lastPinchAt=Date.now();var t0=e.touches[0],t1=e.touches[1];prevDist=Math.hypot(t1.clientX-t0.clientX,t1.clientY-t0.clientY);prevMidX=(t0.clientX+t1.clientX)/2;prevMidY=(t0.clientY+t1.clientY)/2;try{e.preventDefault();}catch(_){}}},{passive:false,capture:true});document.addEventListener("touchmove",function(e){if(!pinching||e.touches.length<2)return;try{e.preventDefault();}catch(_){}var t0=e.touches[0],t1=e.touches[1];var dist=Math.hypot(t1.clientX-t0.clientX,t1.clientY-t0.clientY);var midX=(t0.clientX+t1.clientX)/2,midY=(t0.clientY+t1.clientY)/2;var scaleFactor=prevDist>0?dist/prevDist:1;var dx=midX-prevMidX,dy=midY-prevMidY;prevDist=dist;prevMidX=midX;prevMidY=midY;lastPinchAt=Date.now();var rect=getCanvasRect();var cx=rect&&rect.width>0?clamp01((midX-rect.left)/rect.width):0.5;var cy=rect&&rect.height>0?clamp01((midY-rect.top)/rect.height):0.5;window.parent.postMessage({type:"twinklebot:vnc_pinch",scaleFactor:scaleFactor,dx:dx,dy:dy,cx:cx,cy:cy},"*");},{passive:false,capture:true});var endPinch=function(e){if(pinching&&(!e.touches||e.touches.length<2)){pinching=false;prevDist=0;lastPinchAt=Date.now();window.parent.postMessage({type:"twinklebot:vnc_pinch_end"},"*");}};document.addEventListener("touchend",endPinch,{passive:true,capture:true});document.addEventListener("touchcancel",endPinch,{passive:true,capture:true});document.addEventListener("pointerdown",function(e){if(pinching||e.isPrimary===false||Date.now()-lastPinchAt<=250)return;tapDown={x:e.clientX,y:e.clientY,t:Date.now(),id:e.pointerId};},{passive:true,capture:true});document.addEventListener("pointerup",function(e){if(pinching||!tapDown||e.pointerId!==tapDown.id){tapDown=null;return;}var d=Math.hypot(e.clientX-tapDown.x,e.clientY-tapDown.y);var dt=Date.now()-tapDown.t;tapDown=null;if(d<18&&dt<650){var rect=getCanvasRect();if(rect&&rect.width>0&&rect.height>0){window.parent.postMessage({type:"twinklebot:vnc_tap",nx:clamp01((e.clientX-rect.left)/rect.width),ny:clamp01((e.clientY-rect.top)/rect.height)},"*");}}},{passive:true,capture:true});document.addEventListener("pointercancel",function(){tapDown=null;},{passive:true,capture:true});}})();</script>`;
-            htmlText = htmlText.replace(
-              /\bcrossorigin=(?:"anonymous"|'anonymous'|anonymous(?=[\s>]))/gi,
-              'crossorigin="use-credentials"'
-            );
-            htmlText = htmlText.includes("</head>")
-              ? htmlText.replace("</head>", `${hideCss}</head>`)
-              : `${hideCss}${htmlText}`;
-            const outBuf = Buffer.from(htmlText, "utf8");
+            const rawText = Buffer.concat(chunks).toString("utf8");
+            let outText = rawText;
+            if (isVncHtml) {
+              const fetchTokenHook = queryToken
+                ? `try{var _rt=new URLSearchParams(window.location.search).get("token");if(_rt&&typeof window.fetch==="function"){var _origFetch=window.fetch.bind(window);window.fetch=function(input,init){try{var raw=typeof input==="string"?input:input&&typeof input.url==="string"?input.url:"";if(raw&&!/^(?:data:|blob:)/i.test(raw)){var u=new URL(raw,window.location.href);if(u.origin===window.location.origin&&!u.searchParams.has("token")){u.searchParams.set("token",_rt);if(typeof input==="string"){input=u.toString();}else if(typeof Request!=="undefined"&&input instanceof Request){input=new Request(u.toString(),input);}}}}catch(_){}return _origFetch(input,init);};}}catch(_){}`
+                : "";
+              const hideCss =
+                "<style>#noVNC_control_bar_anchor,#noVNC_control_bar,#noVNC_control_bar_handle,#noVNC_control_bar_hint,#noVNC_status,#noVNC_mobile_buttons,#top_bar{display:none!important;visibility:hidden!important;pointer-events:none!important;}</style>" +
+                `<script>(function(){${fetchTokenHook}window.addEventListener("message",function(e){var allowed=e.origin===window.location.origin||(window.parent!==window&&e.source===window.parent);if(!allowed)return;var d=e.data;if(d&&d.type==="twinklebot:focus_keyboard"){var el=document.getElementById("noVNC_keyboardinput");if(el){try{el.focus({preventScroll:true});}catch(_){try{el.focus();}catch(__){}}}}});if(window.parent&&window.parent!==window){var clamp01=function(v){return Math.min(1,Math.max(0,v));};var getCanvasRect=function(){var c=document.querySelector("#noVNC_container canvas")||document.querySelector("canvas");return c?c.getBoundingClientRect():null;};var tapDown=null,pinching=false,prevDist=0,prevMidX=0,prevMidY=0,lastPinchAt=0;document.addEventListener("touchstart",function(e){if(e.touches.length>=2){pinching=true;tapDown=null;lastPinchAt=Date.now();var t0=e.touches[0],t1=e.touches[1];prevDist=Math.hypot(t1.clientX-t0.clientX,t1.clientY-t0.clientY);prevMidX=(t0.clientX+t1.clientX)/2;prevMidY=(t0.clientY+t1.clientY)/2;try{e.preventDefault();}catch(_){}}},{passive:false,capture:true});document.addEventListener("touchmove",function(e){if(!pinching||e.touches.length<2)return;try{e.preventDefault();}catch(_){}var t0=e.touches[0],t1=e.touches[1];var dist=Math.hypot(t1.clientX-t0.clientX,t1.clientY-t0.clientY);var midX=(t0.clientX+t1.clientX)/2,midY=(t0.clientY+t1.clientY)/2;var scaleFactor=prevDist>0?dist/prevDist:1;var dx=midX-prevMidX,dy=midY-prevMidY;prevDist=dist;prevMidX=midX;prevMidY=midY;lastPinchAt=Date.now();var rect=getCanvasRect();var cx=rect&&rect.width>0?clamp01((midX-rect.left)/rect.width):0.5;var cy=rect&&rect.height>0?clamp01((midY-rect.top)/rect.height):0.5;window.parent.postMessage({type:"twinklebot:vnc_pinch",scaleFactor:scaleFactor,dx:dx,dy:dy,cx:cx,cy:cy},"*");},{passive:false,capture:true});var endPinch=function(e){if(pinching&&(!e.touches||e.touches.length<2)){pinching=false;prevDist=0;lastPinchAt=Date.now();window.parent.postMessage({type:"twinklebot:vnc_pinch_end"},"*");}};document.addEventListener("touchend",endPinch,{passive:true,capture:true});document.addEventListener("touchcancel",endPinch,{passive:true,capture:true});document.addEventListener("pointerdown",function(e){if(pinching||e.isPrimary===false||Date.now()-lastPinchAt<=250)return;tapDown={x:e.clientX,y:e.clientY,t:Date.now(),id:e.pointerId};},{passive:true,capture:true});document.addEventListener("pointerup",function(e){if(pinching||!tapDown||e.pointerId!==tapDown.id){tapDown=null;return;}var d=Math.hypot(e.clientX-tapDown.x,e.clientY-tapDown.y);var dt=Date.now()-tapDown.t;tapDown=null;if(d<18&&dt<650){var rect=getCanvasRect();if(rect&&rect.width>0&&rect.height>0){window.parent.postMessage({type:"twinklebot:vnc_tap",nx:clamp01((e.clientX-rect.left)/rect.width),ny:clamp01((e.clientY-rect.top)/rect.height)},"*");}}},{passive:true,capture:true});document.addEventListener("pointercancel",function(){tapDown=null;},{passive:true,capture:true});}})();</script>`;
+              outText = outText.replace(
+                /\bcrossorigin=(?:"anonymous"|'anonymous'|anonymous(?=[\s>]))/gi,
+                'crossorigin="use-credentials"'
+              );
+              if (queryToken) {
+                outText = rewriteNovncHtmlAssets(outText, queryToken);
+              }
+              outText = outText.includes("</head>")
+                ? outText.replace("</head>", `${hideCss}</head>`)
+                : `${hideCss}${outText}`;
+            } else if (isVncJs) {
+              outText = rewriteNovncJsModuleImports(rawText, queryToken);
+            } else if (isVncCss) {
+              outText = rewriteNovncCssAssets(rawText, queryToken);
+            }
+            const outBuf = Buffer.from(outText, "utf8");
             delete outHeaders["content-encoding"];
             delete outHeaders["transfer-encoding"];
             delete outHeaders["connection"];
             outHeaders["content-length"] = String(outBuf.length);
-            outHeaders["cache-control"] = "no-store";
+            outHeaders["cache-control"] = queryToken ? "private, no-store" : "no-store";
             res.writeHead(200, outHeaders);
             res.end(outBuf);
           });
