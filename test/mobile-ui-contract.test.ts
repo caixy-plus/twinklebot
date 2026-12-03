@@ -530,6 +530,24 @@ test("SE3 small-screen, keyboard viewport lock, and direct-attach composer contr
     mobileCss,
     /\.settings-pane\[data-settings-pane="usage"\]\s+#usage-main-view:not\(\[hidden\]\),[\s\S]*?padding:\s*0\s*!important/
   );
+
+  // Mobile Bot & custom avatar editor parity with Desktop (Bot/Generate/Upload tabs + light-mode-safe selection ring + multiline persona textarea)
+  for (const needle of [
+    'data-mobile-avatar-tab="bot"',
+    'data-mobile-avatar-tab="generate"',
+    'data-mobile-avatar-tab="upload"',
+    'id="mobile-bot-reset-avatar-btn"',
+    'id="mobile-avatar-prompt-input"',
+    'id="mobile-avatar-generate-submit"',
+  ]) {
+    assert.ok(html.includes(needle), `missing mobile avatar editor parity marker: ${needle}`);
+  }
+  assert.match(html, /<textarea[^>]*id="mobile-bot-role-input"/);
+  assert.match(
+    mobileCss,
+    /\.mobile-color-dot\.is-active,\s*\.mobile-color-custom-wrap\.is-active\s*\{[^}]*border-color:\s*var\(--text-primary\)/s
+  );
+  assert.equal(mobileCss.includes("rgba(255, 255, 255, 0.7)"), false);
 });
 
 test("window traffic dots are hidden on Windows/Web and only reserved as invisible macOS Electron spacer", () => {

@@ -77,7 +77,7 @@
 }
 
 /* Prevent flexbox from squishing sheet cards/headers/forms when panel scrolls on small screens (e.g. iPhone SE3 667px) */
-.mobile-sheet-panel > *:not(.mobile-inspector-scroll) {
+.mobile-sheet-panel > *:not(.mobile-inspector-scroll):not(.mobile-bot-editor-scroll) {
   flex-shrink: 0;
 }
 
@@ -425,20 +425,72 @@
   padding: 4px 4px 0;
 }
 
+#mobile-bot-editor-sheet .mobile-sheet-panel {
+  overflow: hidden;
+  gap: 10px;
+}
+
+.mobile-bot-done-link {
+  grid-column: 3;
+  justify-self: end;
+  background: transparent;
+  border: none;
+  color: var(--accent-blue);
+  font-size: 15px;
+  font-weight: 600;
+  padding: 6px 4px;
+  cursor: pointer;
+}
+
+.mobile-bot-done-link:active {
+  opacity: 0.7;
+}
+
+.mobile-bot-editor-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0 12px;
+}
+
+.mobile-bot-editor-footer {
+  flex-shrink: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
 .mobile-bot-preview-wrap {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 12px 0 8px;
+  padding: 6px 0 2px;
   position: relative;
 }
 
 .mobile-bot-preview-slot {
-  width: 112px;
-  height: 112px;
+  position: relative;
+  width: 88px;
+  height: 88px;
+  padding: 0;
+  border: 1px solid var(--border-card);
+  border-radius: 999px;
+  background: var(--bg-card);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
+.mobile-bot-preview-slot:active {
+  transform: scale(0.96);
+}
+
+.mobile-bot-preview-slot svg,
 .mobile-bot-preview-slot img.custom-avatar-img {
   width: 100%;
   height: 100%;
@@ -447,83 +499,270 @@
   display: block;
 }
 
-.mobile-bot-avatar-actions {
-  display: flex;
+.mobile-bot-preview-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--bg-popover);
+  border: 1px solid var(--border-card);
+  color: var(--text-primary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
+}
+
+.mobile-bot-preview-badge .icon-svg {
+  width: 13px;
+  height: 13px;
+}
+
+.mobile-avatar-editor-card {
+  background: var(--bg-popover);
+  border: 1px solid var(--border-card);
+  border-radius: 18px;
+  padding: 14px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mobile-avatar-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
-.mobile-bot-name-pill {
-  width: 100%;
-  height: 48px;
-  border-radius: 16px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-modal-card, #222225);
+.mobile-avatar-source-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mobile-avatar-source-tab {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mobile-avatar-source-tab.is-active {
+  background: var(--bg-card-hover);
   color: var(--text-primary);
-  font-size: 16px;
+}
+
+.mobile-avatar-upload-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-card);
+}
+
+.mobile-avatar-upload-thumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+}
+
+.mobile-avatar-upload-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mobile-avatar-upload-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mobile-avatar-upload-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mobile-avatar-upload-dropzone {
+  padding: 16px 12px;
+  border-radius: 14px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-card);
   text-align: center;
-  padding: 0 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.mobile-avatar-prompt-textarea {
+  width: 100%;
+  min-height: 88px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.45;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  resize: none;
   outline: none;
+}
+
+.mobile-avatar-theme-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.mobile-avatar-theme-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mobile-avatar-theme-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .mobile-shapes-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  gap: 12px;
+  gap: 8px;
   justify-items: center;
-  padding: 8px 6px;
+  padding: 2px 0;
 }
 
 .mobile-shape-btn {
   width: 48px;
   height: 48px;
-  border-radius: 50%;
-  border: 2px solid transparent;
+  border-radius: 14px;
+  border: 1.5px solid transparent;
   background: transparent;
   padding: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
 }
 
+.mobile-shape-btn svg {
+  width: 32px;
+  height: 32px;
+}
+
 .mobile-shape-btn.is-active {
-  border-color: rgba(255, 255, 255, 0.35);
-  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--text-primary);
+  background: var(--bg-card);
 }
 
 .mobile-colors-grid {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
-  gap: 14px;
+  gap: 10px;
   justify-items: center;
-  padding: 6px 12px;
+  padding: 10px 2px 2px;
 }
 
 .mobile-color-dot,
 .mobile-color-custom-wrap {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
   border: 2px solid transparent;
+  padding: 2px;
+  background: transparent;
   cursor: pointer;
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
 }
 
+.mobile-color-swatch,
 .mobile-color-custom-swatch {
   width: 100%;
   height: 100%;
-  border-radius: 50%;
+  border-radius: 999px;
   display: block;
+}
+
+.mobile-color-custom-swatch {
   background: conic-gradient(from 0deg, #fb2b3e, #f59312, #14c16f, #1e86fc, #8f59f9, #f93498, #fb2b3e);
 }
 
 .mobile-color-dot.is-active,
 .mobile-color-custom-wrap.is-active {
-  box-shadow: 0 0 0 3px var(--bg-stage, #141416), 0 0 0 5px rgba(255, 255, 255, 0.7);
+  border-color: var(--text-primary);
+  box-shadow: none;
+}
+
+.mobile-bot-info-card {
+  background: var(--bg-popover);
+  border: 1px solid var(--border-card);
+  border-radius: 18px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mobile-bot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mobile-bot-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.mobile-bot-name-input,
+.mobile-bot-role-textarea {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  padding: 10px 12px;
+  outline: none;
+}
+
+.mobile-bot-name-input:focus,
+.mobile-bot-role-textarea:focus,
+.mobile-avatar-prompt-textarea:focus {
+  border-color: var(--accent-blue);
+}
+
+.mobile-bot-role-textarea {
+  line-height: 1.45;
+  resize: none;
+  min-height: 78px;
 }
 
 .mobile-primary-cta {
@@ -536,7 +775,6 @@
   font-size: 16px;
   font-weight: 600;
   cursor: pointer;
-  margin-top: auto;
 }
 
 
@@ -550,21 +788,29 @@
 /* Compact vertical tuning for short iPhone screens (SE2/SE3 667px height) */
 @media (max-height: 700px) {
   #mobile-bot-editor-sheet .mobile-sheet-panel {
+    gap: 8px;
+  }
+
+  #mobile-bot-editor-sheet .mobile-bot-editor-scroll {
     gap: 10px;
   }
 
   #mobile-bot-editor-sheet .mobile-bot-preview-wrap {
-    padding: 4px 0 2px;
+    padding: 2px 0;
   }
 
   #mobile-bot-editor-sheet .mobile-bot-preview-slot {
-    width: 88px;
-    height: 88px;
+    width: 72px;
+    height: 72px;
+  }
+
+  #mobile-bot-editor-sheet .mobile-avatar-editor-card,
+  #mobile-bot-editor-sheet .mobile-bot-info-card {
+    padding: 12px;
   }
 
   #mobile-bot-editor-sheet .mobile-shapes-grid {
-    gap: 8px;
-    padding: 4px 2px;
+    gap: 6px;
   }
 }
 

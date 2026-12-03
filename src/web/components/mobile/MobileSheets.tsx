@@ -141,10 +141,20 @@ export function MobileSheets() {
   const [lanRetrying, setLanRetrying] = useState(false);
   const [pairCode, setPairCode] = useState("");
   const [qrScanning, setQrScanning] = useState(false);
+  const [mobileAvatarTab, setMobileAvatarTab] = useState<"bot" | "generate" | "upload">("bot");
+  const [mobileAvatarPrompt, setMobileAvatarPrompt] = useState("");
+  const [mobileAvatarGenerating, setMobileAvatarGenerating] = useState(false);
 
   useEffect(() => {
     if (!mobilePairModalOpen) setPairCode("");
   }, [mobilePairModalOpen]);
+
+  useEffect(() => {
+    if (mobileSheets.botEditorOpen) {
+      setMobileAvatarTab(mobileBotEditor.imageDataUrl ? "upload" : "bot");
+      setMobileAvatarPrompt("");
+    }
+  }, [mobileSheets.botEditorOpen, mobileBotEditor.sessionId]);
 
   // Derived mobile summary info
   const isMobEnv = isMobileAccountEnvironment({ isMobileClient } as any);
@@ -273,6 +283,105 @@ export function MobileSheets() {
   const cloudAccounts = accounts.filter((a: any) => a.type === "cloud");
 
   const mobileAvatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleUploadMobileAvatarFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const dataUrl = String(await cropImageFileToDataUrl(file, 128, locale));
+      const extracted = await extractThemeColorFromImageDataUrl(dataUrl);
+      setState((prev) => ({
+        mobileBotEditor: {
+          ...prev.mobileBotEditor,
+          imageDataUrl: dataUrl,
+          ...(extracted ? { customColor: extracted } : {}),
+        },
+      }));
+      setMobileAvatarTab("upload");
+      showToast(t("inspector.avatarUploadedToast"));
+    } catch (err: any) {
+      showToast(err?.message || t("actions.requestError"));
+    }
+  };
+
+  const handleGenerateMobileAvatar = async () => {
+    const promptText = mobileAvatarPrompt.trim();
+    if (!promptText) return;
+    setMobileAvatarGenerating(true);
+    try {
+      const data = await apiJson("/api/images/generate", {
+        method: "POST",
+        noLanTimeout: true,
+        body: JSON.stringify({
+          prompt: `Cute minimalist flat vector avatar icon, centered mascot character, clean solid pastel background, no text: ${promptText}`,
+          title: t("inspector.avatarTitlePrefix", { name: promptText.slice(0, 12) }),
+          aspectRatio: "1:1",
+          quality: "standard",
+          sessionId: mobileBotEditor.sessionId || undefined,
+        }),
+      });
+      if (!data?.dataUrl) {
+        throw new Error(data?.error || "generate failed");
+      }
+      const isSvgAvatar =
+        data.mimeType === "image/svg+xml" ||
+        String(data.dataUrl).startsWith("data:image/svg+xml");
+      const avatarDataUrl = isSvgAvatar
+        ? data.dataUrl
+        : await new Promise<string>((resolve) => {
+            const img = new Image();
+            img.onload = () => {
+              const cv = document.createElement("canvas");
+              cv.width = 128;
+              cv.height = 128;
+              const ctx = cv.getContext("2d")!;
+              ctx.drawImage(img, 0, 0, 128, 128);
+              resolve(cv.toDataURL("image/png"));
+            };
+            img.onerror = () => resolve(data.dataUrl);
+            img.src = data.dataUrl;
+          });
+      const extractedColor = await extractThemeColorFromImageDataUrl(avatarDataUrl);
+      setState((prev) => ({
+        mobileBotEditor: {
+          ...prev.mobileBotEditor,
+          imageDataUrl: avatarDataUrl,
+          ...(extractedColor ? { customColor: extractedColor } : {}),
+        },
+      }));
+      setMobileAvatarTab("upload");
+      refreshLibrary();
+      showToast(
+        data.degraded
+          ? t("inspector.avatarDegradedToast", {
+              reason: data.degradedReason || t("inspector.avatarNoImageModel"),
+            })
+          : t("inspector.avatarGeneratedToast")
+      );
+    } catch (err: any) {
+      showToast(
+        t("inspector.avatarFailedToast", {
+          error: err?.message || t("inspector.retryLater"),
+        })
+      );
+    } finally {
+      setMobileAvatarGenerating(false);
+    }
+  };
+
+  const handleResetMobileAvatar = () => {
+    const isPrimary = mobileBotEditor.sessionId === primarySessionId;
+    setState((prev) => ({
+      mobileBotEditor: {
+        ...prev.mobileBotEditor,
+        shape: "blob",
+        color: isPrimary ? "black" : "blue",
+        customColor: null,
+        imageDataUrl: null,
+      },
+    }));
+    setMobileAvatarTab("bot");
+    showToast(t("inspector.avatarResetToast"));
+  };
 
   const handleSaveMobileBot = async () => {
     const title = mobileBotEditor.name.trim() || t("actions.newBotFallback");
@@ -1479,7 +1588,7 @@ export function MobileSheets() {
             <button
               id="mobile-bot-done-btn"
               type="button"
-              className="settings-pill-btn"
+              className="mobile-bot-done-link"
               hidden={!isEditBot}
               onClick={handleSaveMobileBot}
             >
@@ -1487,24 +1596,43 @@ export function MobileSheets() {
             </button>
           </div>
 
-          <div className="mobile-bot-preview-wrap">
-            <div id="mobile-bot-preview-slot" className="mobile-bot-preview-slot">
-              {mobileBotEditor.imageDataUrl ? (
-                <img
-                  id="mobile-bot-preview-img"
-                  className="custom-avatar-img"
-                  src={mobileBotEditor.imageDataUrl}
-                  alt={mobileBotEditor.name || "Bot"}
-                />
-              ) : (
-                <MascotSvg
-                  shapeKey={mobileBotEditor.shape}
-                  colorKey={mobileBotEditor.color}
-                  customColor={mobileBotEditor.customColor}
-                />
-              )}
+          <div className="mobile-bot-editor-scroll">
+            <div className="mobile-bot-preview-wrap">
+              <button
+                id="mobile-bot-preview-slot"
+                type="button"
+                className="mobile-bot-preview-slot"
+                title={t("inspector.editAvatarBtn")}
+                aria-label={t("inspector.editAvatarBtn")}
+                onClick={() => {
+                  if (mobileAvatarTab === "upload") {
+                    mobileAvatarInputRef.current?.click();
+                  } else {
+                    setMobileAvatarTab("upload");
+                  }
+                }}
+              >
+                {mobileBotEditor.imageDataUrl ? (
+                  <img
+                    id="mobile-bot-preview-img"
+                    className="custom-avatar-img"
+                    src={mobileBotEditor.imageDataUrl}
+                    alt={mobileBotEditor.name || "Bot"}
+                  />
+                ) : (
+                  <MascotSvg
+                    shapeKey={mobileBotEditor.shape}
+                    colorKey={mobileBotEditor.color}
+                    customColor={mobileBotEditor.customColor}
+                  />
+                )}
+                <span className="mobile-bot-preview-badge" aria-hidden="true">
+                  <UiIcon name="pencil" />
+                </span>
+              </button>
             </div>
-            <div className="mobile-bot-avatar-actions">
+
+            <section className="mobile-avatar-editor-card" aria-label={t("inspector.avatarEditorAria")}>
               <input
                 ref={mobileAvatarInputRef}
                 id="mobile-bot-avatar-file-input"
@@ -1514,201 +1642,304 @@ export function MobileSheets() {
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
                   e.target.value = "";
-                  if (!file) return;
-                  try {
-                    const dataUrl = String(await cropImageFileToDataUrl(file, 128, locale));
-                    const extracted = await extractThemeColorFromImageDataUrl(dataUrl);
-                    setState((prev) => ({
-                      mobileBotEditor: {
-                        ...prev.mobileBotEditor,
-                        imageDataUrl: dataUrl,
-                        ...(extracted ? { customColor: extracted } : {}),
-                      },
-                    }));
-                  } catch (err: any) {
-                    showToast(err?.message || t("actions.requestError"));
-                  }
+                  await handleUploadMobileAvatarFile(file);
                 }}
               />
-              <button
-                id="mobile-bot-upload-avatar-btn"
-                type="button"
-                className="settings-pill-btn"
-                onClick={() => mobileAvatarInputRef.current?.click()}
-              >
-                {mobileBotEditor.imageDataUrl
-                  ? t("mobile.botReplaceAvatarBtn")
-                  : t("mobile.botUploadAvatarBtn")}
-              </button>
-              {mobileBotEditor.imageDataUrl && (
-                <>
-                  <button
-                    id="mobile-bot-extract-color-btn"
-                    type="button"
-                    className="settings-pill-btn"
-                    onClick={async () => {
-                      const imgUrl = mobileBotEditor.imageDataUrl;
-                      if (!imgUrl) return;
-                      const extracted = await extractThemeColorFromImageDataUrl(imgUrl);
-                      if (!extracted) {
-                        showToast(t("inspector.avatarExtractColorFailedToast"));
-                        return;
+              <div className="mobile-avatar-editor-header">
+                <div
+                  className="mobile-avatar-source-tabs"
+                  role="tablist"
+                  aria-label={t("inspector.avatarSourceAria")}
+                >
+                  {(
+                    [
+                      ["bot", "Bot"],
+                      ["generate", t("inspector.avatarTabGenerate")],
+                      ["upload", t("inspector.avatarTabUpload")],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      className={`mobile-avatar-source-tab${mobileAvatarTab === key ? " is-active" : ""}`}
+                      data-mobile-avatar-tab={key}
+                      aria-selected={mobileAvatarTab === key ? "true" : "false"}
+                      onClick={() => setMobileAvatarTab(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  id="mobile-bot-reset-avatar-btn"
+                  type="button"
+                  className="avatar-reset-btn"
+                  aria-label={t("inspector.avatarResetAria")}
+                  onClick={handleResetMobileAvatar}
+                >
+                  {t("inspector.avatarResetBtn")}
+                </button>
+              </div>
+
+              <div id="mobile-avatar-tab-bot" hidden={mobileAvatarTab !== "bot"}>
+                <div
+                  id="mobile-bot-shapes-grid"
+                  className="mobile-shapes-grid"
+                  role="group"
+                  aria-label={t("mobile.botShapeAria")}
+                >
+                  {BOT_SHAPES.map((s) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      className={`mobile-shape-btn${s.key === mobileBotEditor.shape && !mobileBotEditor.imageDataUrl ? " is-active" : ""}`}
+                      aria-label={getBotShapeLabel(s.key, locale)}
+                      onClick={() =>
+                        setState((prev) => ({
+                          mobileBotEditor: {
+                            ...prev.mobileBotEditor,
+                            shape: s.key,
+                            imageDataUrl: null,
+                          },
+                        }))
                       }
-                      setState((prev) => ({
-                        mobileBotEditor: { ...prev.mobileBotEditor, customColor: extracted },
-                      }));
-                      showToast(t("inspector.avatarExtractColorToast"));
-                    }}
-                  >
-                    {t("inspector.avatarExtractColorBtn")}
-                  </button>
-                  <button
-                    id="mobile-bot-remove-avatar-btn"
-                    type="button"
-                    className="settings-pill-btn"
-                    onClick={() =>
-                      setState((prev) => ({
-                        mobileBotEditor: {
-                          ...prev.mobileBotEditor,
-                          imageDataUrl: null,
-                          customColor: null,
-                        },
-                      }))
-                    }
-                  >
-                    {t("mobile.botRemoveAvatarBtn")}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
+                    >
+                      <MascotSvg
+                        shapeKey={s.key}
+                        colorKey={mobileBotEditor.color}
+                        customColor={mobileBotEditor.customColor}
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-          <input
-            id="mobile-bot-name-input"
-            type="text"
-            className="mobile-bot-name-pill"
-            maxLength={40}
-            placeholder={t("mobile.botNamePlaceholder")}
-            aria-label={t("inspector.botNameAria")}
-            value={mobileBotEditor.name}
-            onChange={(e) =>
-              setState((prev) => ({
-                mobileBotEditor: { ...prev.mobileBotEditor, name: e.target.value },
-              }))
-            }
-          />
-
-          <input
-            id="mobile-bot-role-input"
-            type="text"
-            className="inline-text-input"
-            placeholder={t("mobile.botRolePlaceholder")}
-            aria-label={t("mobile.botRoleAria")}
-            value={mobileBotEditor.rolePrompt}
-            onChange={(e) =>
-              setState((prev) => ({
-                mobileBotEditor: { ...prev.mobileBotEditor, rolePrompt: e.target.value },
-              }))
-            }
-          />
-
-          <div
-            id="mobile-bot-shapes-grid"
-            className="mobile-shapes-grid"
-            role="group"
-            aria-label={t("mobile.botShapeAria")}
-          >
-            {BOT_SHAPES.map((s) => (
-              <button
-                key={s.key}
-                type="button"
-                className={`mobile-shape-btn${s.key === mobileBotEditor.shape && !mobileBotEditor.imageDataUrl ? " is-active" : ""}`}
-                aria-label={getBotShapeLabel(s.key, locale)}
-                onClick={() =>
-                  setState((prev) => ({
-                    mobileBotEditor: {
-                      ...prev.mobileBotEditor,
-                      shape: s.key,
-                      imageDataUrl: null,
-                    },
-                  }))
-                }
-              >
-                <MascotSvg
-                  shapeKey={s.key}
-                  colorKey={mobileBotEditor.color}
-                  customColor={mobileBotEditor.customColor}
+              <div id="mobile-avatar-tab-generate" hidden={mobileAvatarTab !== "generate"}>
+                <textarea
+                  id="mobile-avatar-prompt-input"
+                  className="mobile-avatar-prompt-textarea"
+                  rows={3}
+                  placeholder={t("inspector.avatarPromptPlaceholder")}
+                  aria-label={t("inspector.avatarPromptAria")}
+                  value={mobileAvatarPrompt}
+                  onChange={(e) => setMobileAvatarPrompt(e.target.value)}
                 />
-              </button>
-            ))}
+                <button
+                  id="mobile-avatar-generate-submit"
+                  type="button"
+                  className="avatar-generate-btn"
+                  disabled={mobileAvatarGenerating || !mobileAvatarPrompt.trim()}
+                  onClick={handleGenerateMobileAvatar}
+                >
+                  {mobileAvatarGenerating
+                    ? t("inspector.avatarGeneratingBtn")
+                    : t("inspector.avatarGenerateBtn")}
+                </button>
+              </div>
+
+              <div id="mobile-avatar-tab-upload" hidden={mobileAvatarTab !== "upload"}>
+                {mobileBotEditor.imageDataUrl ? (
+                  <div className="mobile-avatar-upload-card">
+                    <img
+                      id="mobile-bot-upload-preview-img"
+                      className="mobile-avatar-upload-thumb"
+                      src={mobileBotEditor.imageDataUrl}
+                      alt={t("inspector.avatarCurrentCustomLabel")}
+                    />
+                    <div className="mobile-avatar-upload-meta">
+                      <span className="mobile-avatar-upload-label">
+                        {t("inspector.avatarCurrentCustomLabel")}
+                      </span>
+                      <div className="mobile-avatar-upload-actions">
+                        <button
+                          id="mobile-bot-upload-avatar-btn"
+                          type="button"
+                          className="settings-pill-btn"
+                          onClick={() => mobileAvatarInputRef.current?.click()}
+                        >
+                          {t("inspector.avatarReplaceBtn")}
+                        </button>
+                        <button
+                          id="mobile-bot-remove-avatar-btn"
+                          type="button"
+                          className="avatar-upload-remove-btn"
+                          onClick={() => {
+                            setState((prev) => ({
+                              mobileBotEditor: {
+                                ...prev.mobileBotEditor,
+                                imageDataUrl: null,
+                                customColor: null,
+                              },
+                            }));
+                            setMobileAvatarTab("bot");
+                          }}
+                        >
+                          {t("inspector.avatarRemoveCustomBtn")}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mobile-avatar-upload-dropzone">
+                    <p className="upload-dropzone-title">{t("inspector.uploadDropTitle")}</p>
+                    <p className="upload-dropzone-sub">{t("inspector.uploadDropSub")}</p>
+                    <button
+                      id="mobile-bot-upload-avatar-btn"
+                      type="button"
+                      className="settings-pill-btn"
+                      onClick={() => mobileAvatarInputRef.current?.click()}
+                    >
+                      {t("inspector.uploadPickBtn")}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div
+                id="mobile-bot-theme-section"
+                className="mobile-avatar-theme-section"
+                hidden={mobileAvatarTab === "generate"}
+              >
+                <div className="mobile-avatar-theme-header">
+                  <span className="mobile-avatar-theme-label">
+                    {t("inspector.avatarThemeColorLabel")}
+                  </span>
+                  {mobileBotEditor.imageDataUrl && (
+                    <button
+                      id="mobile-bot-extract-color-btn"
+                      type="button"
+                      className="avatar-extract-btn"
+                      onClick={async () => {
+                        const imgUrl = mobileBotEditor.imageDataUrl;
+                        if (!imgUrl) return;
+                        const extracted = await extractThemeColorFromImageDataUrl(imgUrl);
+                        if (!extracted) {
+                          showToast(t("inspector.avatarExtractColorFailedToast"));
+                          return;
+                        }
+                        setState((prev) => ({
+                          mobileBotEditor: { ...prev.mobileBotEditor, customColor: extracted },
+                        }));
+                        showToast(t("inspector.avatarExtractColorToast"));
+                      }}
+                    >
+                      {t("inspector.avatarExtractColorBtn")}
+                    </button>
+                  )}
+                </div>
+                <div
+                  id="mobile-bot-colors-grid"
+                  className="mobile-colors-grid"
+                  role="group"
+                  aria-label={t("mobile.botColorAria")}
+                >
+                  {BOT_COLORS.map((c) => (
+                    <button
+                      key={c.key}
+                      type="button"
+                      className={`mobile-color-dot${!mobileBotEditor.customColor && c.key === mobileBotEditor.color ? " is-active" : ""}`}
+                      aria-label={getBotColorLabel(c.key, locale)}
+                      onClick={() =>
+                        setState((prev) => ({
+                          mobileBotEditor: {
+                            ...prev.mobileBotEditor,
+                            color: c.key,
+                            customColor: null,
+                          },
+                        }))
+                      }
+                    >
+                      <span className="mobile-color-swatch" style={{ background: c.swatch }} />
+                    </button>
+                  ))}
+                  <label
+                    className={`mobile-color-custom-wrap${mobileBotEditor.customColor ? " is-active" : ""}`}
+                    title={t("inspector.avatarCustomColorTitle")}
+                    aria-label={t("inspector.avatarCustomColorAria")}
+                  >
+                    <span
+                      className="mobile-color-custom-swatch"
+                      style={
+                        mobileBotEditor.customColor
+                          ? { background: mobileBotEditor.customColor }
+                          : undefined
+                      }
+                    />
+                    <input
+                      id="mobile-bot-custom-color-input"
+                      type="color"
+                      className="avatar-custom-color-native"
+                      aria-label={t("inspector.avatarCustomColorAria")}
+                      value={
+                        mobileBotEditor.customColor ||
+                        normalizeHexColor(getResolvedColorMeta(mobileBotEditor.color).swatch) ||
+                        "#1e86fc"
+                      }
+                      onChange={(e) => {
+                        const hex = normalizeHexColor(e.target.value);
+                        if (!hex) return;
+                        setState((prev) => ({
+                          mobileBotEditor: { ...prev.mobileBotEditor, customColor: hex },
+                        }));
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <section className="mobile-bot-info-card">
+              <div className="mobile-bot-field">
+                <label className="mobile-bot-field-label" htmlFor="mobile-bot-name-input">
+                  {t("inspector.botNameAria")}
+                </label>
+                <input
+                  id="mobile-bot-name-input"
+                  type="text"
+                  className="mobile-bot-name-input"
+                  maxLength={40}
+                  placeholder={t("mobile.botNamePlaceholder")}
+                  aria-label={t("inspector.botNameAria")}
+                  value={mobileBotEditor.name}
+                  onChange={(e) =>
+                    setState((prev) => ({
+                      mobileBotEditor: { ...prev.mobileBotEditor, name: e.target.value },
+                    }))
+                  }
+                />
+              </div>
+              <div className="mobile-bot-field">
+                <label className="mobile-bot-field-label" htmlFor="mobile-bot-role-input">
+                  {t("mobile.botRoleAria")}
+                </label>
+                <textarea
+                  id="mobile-bot-role-input"
+                  className="mobile-bot-role-textarea"
+                  rows={3}
+                  placeholder={t("mobile.botRolePlaceholder")}
+                  aria-label={t("mobile.botRoleAria")}
+                  value={mobileBotEditor.rolePrompt}
+                  onChange={(e) =>
+                    setState((prev) => ({
+                      mobileBotEditor: { ...prev.mobileBotEditor, rolePrompt: e.target.value },
+                    }))
+                  }
+                />
+              </div>
+            </section>
           </div>
 
-          <div
-            id="mobile-bot-colors-grid"
-            className="mobile-colors-grid"
-            role="group"
-            aria-label={t("mobile.botColorAria")}
-          >
-            {BOT_COLORS.map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                className={`mobile-color-dot${!mobileBotEditor.customColor && c.key === mobileBotEditor.color ? " is-active" : ""}`}
-                style={{ background: c.swatch }}
-                aria-label={getBotColorLabel(c.key, locale)}
-                onClick={() =>
-                  setState((prev) => ({
-                    mobileBotEditor: {
-                      ...prev.mobileBotEditor,
-                      color: c.key,
-                      customColor: null,
-                    },
-                  }))
-                }
-              />
-            ))}
-            <label
-              className={`mobile-color-custom-wrap${mobileBotEditor.customColor ? " is-active" : ""}`}
-              title={t("inspector.avatarCustomColorTitle")}
-              aria-label={t("inspector.avatarCustomColorAria")}
+          <div className="mobile-bot-editor-footer">
+            <button
+              id="mobile-bot-save-btn"
+              type="button"
+              className="mobile-primary-cta"
+              onClick={handleSaveMobileBot}
             >
-              <span
-                className="mobile-color-custom-swatch"
-                style={
-                  mobileBotEditor.customColor
-                    ? { background: mobileBotEditor.customColor }
-                    : undefined
-                }
-              />
-              <input
-                id="mobile-bot-custom-color-input"
-                type="color"
-                className="avatar-custom-color-native"
-                aria-label={t("inspector.avatarCustomColorAria")}
-                value={
-                  mobileBotEditor.customColor ||
-                  normalizeHexColor(getResolvedColorMeta(mobileBotEditor.color).swatch) ||
-                  "#1e86fc"
-                }
-                onChange={(e) => {
-                  const hex = normalizeHexColor(e.target.value);
-                  if (!hex) return;
-                  setState((prev) => ({
-                    mobileBotEditor: { ...prev.mobileBotEditor, customColor: hex },
-                  }));
-                }}
-              />
-            </label>
+              {isEditBot ? t("mobile.saveChanges") : t("mobile.createBtn")}
+            </button>
           </div>
-
-          <button
-            id="mobile-bot-save-btn"
-            type="button"
-            className="mobile-primary-cta"
-            onClick={handleSaveMobileBot}
-          >
-            {isEditBot ? t("mobile.saveChanges") : t("mobile.createBtn")}
-          </button>
         </div>
       </div>
     </>
