@@ -733,14 +733,24 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
     }));
   };
 
+  const isInvalidQqAuthCode = (editing: boolean) => {
+    const cleanCode = qqAuthCode.replace(/\s+/g, "");
+    return editing ? cleanCode.length > 0 && cleanCode.length < 8 : cleanCode.length < 8;
+  };
+
   const handleMailSave = async (provider: "qqmail" | "custom-mail", e: FormEvent) => {
     e.preventDefault();
     const formEl = provider === "qqmail" ? qqFormRef.current : cmFormRef.current;
+    const wasEditing = Boolean(editingMailAccountId);
+    if (provider === "qqmail" && isInvalidQqAuthCode(wasEditing)) {
+      setProviderMailFeedback("qqmail", `❌ ${t("skills.qqAuthCodeError")}`, "error");
+      (formEl?.querySelector("#qqmail-authcode-input") as HTMLElement | null)?.focus();
+      return;
+    }
     if (formEl && !formEl.checkValidity()) {
       (formEl.querySelector(":invalid") as HTMLElement | null)?.focus();
       return;
     }
-    const wasEditing = Boolean(editingMailAccountId);
     setMailBusyBtn(`${provider}-save`);
     setProviderMailFeedback(provider, t("skills.mailConnectingFeedback"), "info");
     try {
@@ -792,6 +802,11 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
 
   const handleMailTest = async (provider: "qqmail" | "custom-mail", sendTestMail = false) => {
     const formEl = provider === "qqmail" ? qqFormRef.current : cmFormRef.current;
+    if (!sendTestMail && provider === "qqmail" && isInvalidQqAuthCode(Boolean(editingMailAccountId))) {
+      setProviderMailFeedback("qqmail", `❌ ${t("skills.qqAuthCodeError")}`, "error");
+      (formEl?.querySelector("#qqmail-authcode-input") as HTMLElement | null)?.focus();
+      return;
+    }
     if (!sendTestMail && formEl && !formEl.checkValidity()) {
       (formEl.querySelector(":invalid") as HTMLElement | null)?.focus();
       return;
