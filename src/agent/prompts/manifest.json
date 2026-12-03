@@ -5,177 +5,177 @@
   "entries": [
     {
       "path": "app-capabilities.md",
-      "sha256": "611152de7e31aff8b3e41a374d26f1ba51d201438dcbcc4c19d729a150e11b04",
+      "sha256": "1a314e3c07f0b221bb416fbf46afd48fce10a531aded6cd1eefdf3b7dab4c32d",
       "kind": "system"
     },
     {
       "path": "auxiliary/context-summary.md",
-      "sha256": "70861adeaaa775ca55c016f072b2ff52cd64c16eb41eb6cac84ff6753db64615",
+      "sha256": "680005f4d7d32edab460e78f6d1b3425a0bb7cadb9824088225e3b73395a7d41",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/experience-reflector.md",
-      "sha256": "dd635aba6061646d30976d0a59d7fbf2cffc5b8c661a2c1be95193324f66c5bf",
+      "sha256": "311f8beab0e9c69c6538cb116afeac46ed7229bc8ede7b1685294e605e04364a",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/harness-evaluator.md",
-      "sha256": "57a3a1f5b938e35f6d29a75fcf8d071dea78392925bf2abbe34dd0baedb20ff5",
+      "sha256": "f8f8625bc02bc992ef02129e9eb2970dc70db9f152d99486f43fab4facc5823e",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/image-fallback-svg.md",
-      "sha256": "63e09b6344377cd3409cb43b82f7fa4597e53dbb951215b49dd550cf2820c248",
+      "sha256": "d80cfb5e594b32300373c383bd7861a8ea1056a921da9326078a5fa1142f8116",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/memory-consolidator.md",
-      "sha256": "0161daa1e87be3b8737a03ed8b232b59894094936a750642cdc4fcf3a733d0d5",
+      "sha256": "91ac7f5804ac160024001806583caa235ad8688f9edfee343398ad79758b73db",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/memory-extractor.md",
-      "sha256": "fe43799807b2f26c1bc7d11d942b59933f6efa240f979f4ff2264d3c75f81067",
+      "sha256": "da31b973f57fe2df53cdb6ecb0073f599fce5ac410a3827b44ee85b168121d94",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/route-planner.md",
-      "sha256": "13a844976935e898d11ecec9d5d68bebf8276254e8dcd1ba5425ee2442578e62",
+      "sha256": "f889d4c0021c80859dce1ca53d137a193b1d5bfd1ee6548fc413b4e654c2d282",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/schedule-optimizer.md",
-      "sha256": "0c7d543f2ee4d6e8d787c55e0183c9ace7fa2227b5b8b9d22e6609008250a13d",
+      "sha256": "bf8c1b5f14cca5a9cdea942088fac7464415325e7214761f201ebee661f55814",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/stop-detector.md",
-      "sha256": "ff67a60b2eacc7f5282d8e66fa40f26b1e4648e89c9699538717eb9e8f8de5dd",
+      "sha256": "23c87cb83e8151ff7b1f54258e80859e666cd849090a2f63975cc45c6a001d7f",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/subtask-runner.md",
-      "sha256": "f1626a9f1f2f6ca659aa3e05afbb2bc87cdee518a653de14ac2dd1c8e571410c",
+      "sha256": "a593d29f78c5c1ea920c24da7a5a461becf7b1eefe430347b067e09da9ff85ac",
       "kind": "auxiliary"
     },
     {
       "path": "auxiliary/thinking-summarizer.md",
-      "sha256": "d6e5d4f85d8988f4b5aeb5c7ab19941b5cbf44a7a944582bcf6a88224e727be4",
+      "sha256": "4372fd23bdebf646b6f220ac84ca9c7b2f5526d760a1f4eb8f4dfc0edbb642ad",
       "kind": "auxiliary"
     },
     {
       "path": "dual-computer.md",
-      "sha256": "589df13344e9ae5fe746c1a439279daeb809c6a7c099b40395d9830f05fd3a97",
+      "sha256": "0f8b0c2b00ee2f01c58fef1ad02ae5e091bcd336d26e9dcf3e4f0dd89d37e487",
       "kind": "system"
     },
     {
       "path": "knowledge/accounts-relay-and-updates.md",
-      "sha256": "74de90e4f180bf1163c86c290bd381ea9c4c3e275a6a58f497df6ffd2a6dd62f",
+      "sha256": "0282fe3fb40baad4010c69e8dfce754d80d3952a92caec432a9193df05962280",
       "kind": "knowledge"
     },
     {
       "path": "knowledge/chat-cards-and-workflows.md",
-      "sha256": "1e0ce71eff72239db7ea6f52061c164d666aa65149bfc822654f99c872bf525d",
+      "sha256": "967addbf729aaf0c8867569b7cf4148a82df43988ac8067c81c0a331980a9b68",
       "kind": "knowledge"
     },
     {
       "path": "knowledge/computers-and-memory.md",
-      "sha256": "3114ed1f4d0c58ab834e062acec4d48e2d6e5ba04145ec5009bb27d366d385d2",
+      "sha256": "4de6c9f9a210f5e37eb49be45f71fb0ecb0ac6a1a79d6d05ef30ba031c034095",
       "kind": "knowledge"
     },
     {
       "path": "knowledge/skills-channels-and-vault.md",
-      "sha256": "2d20aa92d19d3fa7795d5078cead13b8eb649baa9f4ee4c19f613c00a79ad175",
+      "sha256": "1b2c1fabe05e88b506e42fadd580a78fc45125cae79ba3faf8a2e30160ef9ef4",
       "kind": "knowledge"
     },
     {
       "path": "knowledge/ui-navigation-desktop.md",
-      "sha256": "685ea4eb7209dfed3deedf4f33ccdf1c55eade5952522e98c0c0d78a4204c085",
+      "sha256": "4d2755d16767085bfc8fed1f6cf0a676987f820feab5f67b7fb1e7cfc1dc8d38",
       "kind": "knowledge"
     },
     {
       "path": "knowledge/ui-navigation-mobile.md",
-      "sha256": "81b764c9cde23d58f08728eb50cfdf453cdecb45fd0ada927440db34ca6aad30",
+      "sha256": "c4dabf1ccfb578ab35a7769b62d07efa1c1aa6191823b1d3ef96b292e83b494b",
       "kind": "knowledge"
     },
     {
       "path": "memory-and-skills.md",
-      "sha256": "44085b3cb735de9bf03fa637df373af0131e2b0160ba3f2216cd8d7a173c8bd1",
+      "sha256": "cf9d63ea661045fb190ee552a89195d8e3f02d1cfa4250bc77dd282a7a63fe35",
       "kind": "system"
     },
     {
       "path": "safety-and-style.md",
-      "sha256": "daa149971d2075e2c8c2e4235cc4a52c71a56513d0b9d04aef904c28f3d178d0",
+      "sha256": "3b3e322042378bf468f1924b14e3b825b3a83359724994f63840ab480983e86f",
       "kind": "system"
     },
     {
       "path": "store-skills/code-audit-checklist.md",
-      "sha256": "8e6f93514c3778b6d75a705bf3a996349dffde52cf01f3b4967b433fa84b0321",
+      "sha256": "1576f05ba8ac92366727bebd4c4459a1b1f417c572243c5adacd5ec50481f17b",
       "kind": "store-skill"
     },
     {
       "path": "store-skills/daily-briefing.md",
-      "sha256": "2138f9ed541230f672d2a1014a669f8d8bad131bd7af29999006d410bcf6201f",
+      "sha256": "1f8d89ac5f7a65a0972b38d584a6d24bb84096d77f8cb28933e40e1ded14fa16",
       "kind": "store-skill"
     },
     {
       "path": "store-skills/index.json",
-      "sha256": "9e913f4a0d58e1fd927693cc05b5b48ee316c968bebc69009e464c1fefd0874f",
+      "sha256": "44c7ca26f7a096e1701e24ca418fe62f689038b29f38c7b8943afd850d8051d9",
       "kind": "store-skill"
     },
     {
       "path": "store-skills/meeting-notes.md",
-      "sha256": "cd0f8e13089a1c13cfbdd624f9c7fb6da3b37840c3553cbaf43481fc4b5d29d4",
+      "sha256": "9e8313d659d3cafd43f1adb7c94aabf1fe015ba2032271e3b290cfd935b0121b",
       "kind": "store-skill"
     },
     {
       "path": "system/capabilities-browser.md",
-      "sha256": "4d22522e553b4af357b0219ef074b2578fb3db4b8e67ad155f2f0a80eaa2ea05",
+      "sha256": "72961c5e07845f3ead554442feb0519d3001b21171240406750f4616cce2eab3",
       "kind": "system"
     },
     {
       "path": "system/capabilities-host.md",
-      "sha256": "01bdc777e64a6ad9da6c3cc16371ee44f41942971798f130a6e9ad17780d6a99",
+      "sha256": "1fdb1a53f47db74dfe34592527308a40c73a75021d8d485748bf89ed40f86ffe",
       "kind": "system"
     },
     {
       "path": "system/capabilities-image.md",
-      "sha256": "95f23b85ca807cef55c62f07d999afcef9965f3e4e1846045c2c7c85462d917c",
+      "sha256": "3d9a86bd03c174215fac70e48b8028db09be98ffb575ebef4b62ee397134444a",
       "kind": "system"
     },
     {
       "path": "system/capabilities-mail.md",
-      "sha256": "40c05d270d506fd78162578642ec2b115268eb26b1a262738d23cfc0005e8299",
+      "sha256": "e9400ba04f415d0455acf0f00c166e15d24f5c0efa7b98a1678ff19295272a7e",
       "kind": "system"
     },
     {
       "path": "system/capabilities-mcp.md",
-      "sha256": "5e983d2814511483be0055f7ebee55470e338303ea932889ba5e3b7cd331a977",
+      "sha256": "48ab632d4a331a07d35f5971ac0c27c0d3001886b9933ede00a577d3d2290adf",
       "kind": "system"
     },
     {
       "path": "system/capabilities-routing.md",
-      "sha256": "9a567ffc061c1e70dcf73fbafa0060a3c6f1dd561516e5a0fe90c0b73af6f734",
+      "sha256": "961d728149fb66d5499fba955decec5e577a0b8d2a593775e9cbbaeec2fe4750",
       "kind": "system"
     },
     {
       "path": "system/capabilities-vault.md",
-      "sha256": "9034b6d3a842d8c1d4173a2cb596b647fd3a5ccbe3f56e9a5a75c6343d14a58c",
+      "sha256": "88cfc3192e2ac45f2a40605e05e9c5e053fe0d6df15ff27ad8b2c9378163f9a4",
       "kind": "system"
     },
     {
       "path": "system/identity.md",
-      "sha256": "07780bac6988d288b0c10f8faa71637f2e94237536da63d8960e6be7c2aca23d",
+      "sha256": "d77d71c74ea5e0c52ab249ef4b9a22c6a0035161884309b00e2391efa2eb052f",
       "kind": "system"
     },
     {
       "path": "system/workspace-desktop.md",
-      "sha256": "420384c2e0a6c09078e146bf2018cc980e21ab1824944ba5e7f494c87137ff39",
+      "sha256": "994729b9d657378bdd22c36336860d1fd71926a052c7bd82b5f6ab3789fd63e1",
       "kind": "system"
     },
     {
       "path": "web-grounding.md",
-      "sha256": "7757d9b4a94734064da9203754c159915b7a617e2700aadf8a42c91b23f7a206",
+      "sha256": "f7f94c41cc6934da2037a422c5c0d69739ceec44e782726c8c8c9f98d5f26f0c",
       "kind": "system"
     }
   ]

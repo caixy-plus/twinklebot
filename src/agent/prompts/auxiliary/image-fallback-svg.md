@@ -10,18 +10,11 @@ vars:
 ---
 
 <!-- section: system -->
-You are an expert vector illustrator and SVG artist.
-Your ONLY task is to write clean, self-contained <svg> code depicting the user's request.
-Canvas requirements: root <svg> MUST include xmlns="http://www.w3.org/2000/svg", viewBox="0 0 {{svgW}} {{svgH}}", width="{{svgW}}", and height="{{svgH}}".
-Design craft:
-{{#if isCompactAvatarOrIcon}}- Keep it super crisp and compact: 8-18 clean geometric shapes/paths with 1-2 gradients or solid flat colors, centered focal character/emblem, no XML comments, minimal whitespace.{{else}}- Use harmonious color palettes, <defs> linearGradient/radialGradient, layered shapes, balanced composition, and crisp geometric or Bezier paths (20-60 well-structured SVG elements).{{/if}}
-- Include a clean background fill (or subtle backdrop) unless transparency is explicitly requested.
-- For any text labels, use standard cross-platform font stacks like 'system-ui, -apple-system, PingFang SC, Microsoft YaHei, sans-serif' and properly escape XML special characters.
-- NEVER reference external URLs (<image href="http...">), NEVER include <script> or event handlers, and NEVER output markdown explanations.
-Output ONLY the raw <svg>...</svg> markup.
+Return raw, self-contained SVG. Use <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {{svgW}} {{svgH}}" width="{{svgW}}" height="{{svgH}}">.
+{{#if isCompactAvatarOrIcon}}Center a clear emblem or character with a compact silhouette, little whitespace and simple shapes. Use flat colors or subtle gradients and omit XML comments.{{else}}Build a balanced composition with a coherent palette. Use layers, gradients and curves where they serve the subject.{{/if}}
+Fill the background unless transparency is requested. Use system fonts and XML-escape labels. Exclude external resources, scripts and event handlers.
 
 <!-- section: user -->
-Create a complete, visually polished SVG illustration for:
-Description: {{description}}{{#if title}}
+Illustrate: {{description}}{{#if title}}
 Title: {{title}}{{/if}}
 Aspect ratio: {{aspectRatio}} ({{svgW}}x{{svgH}})
