@@ -369,9 +369,7 @@ jobs:
       - name: Install dependencies & compile prompt helpers
         run: |
           npm ci
-          npx tsc -p tsconfig.shared.json
-          npx tsc -p tsconfig.json
-          node scripts/copy-prompts.mjs
+          npm run build:ts
 
       - name: Fetch previous authoritative version-manifest.json (inherit shell & bundle links)
         env:
