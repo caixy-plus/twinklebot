@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -48,8 +49,19 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
   let sharedHarness: {
     mainPort: number;
     relayPort: number;
+    edgeProxyPort: number;
     relayToken: string;
-    hits: { vncHtml: number; css: number; uiJs: number; wsUpgrades: number };
+    hits: {
+      vncHtml: number;
+      css: number;
+      uiJs: number;
+      rfbJs: number;
+      svg: number;
+      wsUpgrades: number;
+    };
+    deniedWithoutToken: string[];
+    edgeLogs: string[];
+    upstreamHasTokenLeak: () => boolean;
     mockLlm: Awaited<ReturnType<typeof startMockLlmServer>>;
     close: () => Promise<void>;
   } | null = null;
@@ -95,15 +107,26 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       enforceAuthOnRelayPort: true,
     });
 
-    const hits = { vncHtml: 0, css: 0, uiJs: 0, wsUpgrades: 0 };
+    const hits = { vncHtml: 0, css: 0, uiJs: 0, rfbJs: 0, svg: 0, wsUpgrades: 0 };
+    const upstreamUrls: string[] = [];
+    const deniedWithoutToken: string[] = [];
+    const edgeLogs: string[] = [];
+    const pushEdgeLog = (entry: string) => {
+      edgeLogs.push(entry);
+      if (edgeLogs.length > 40) edgeLogs.shift();
+    };
     const wsUpgradeSockets = new Set<any>();
     const mockNovncSrv = http.createServer((req, res) => {
-      const p = (req.url || "/").split("?")[0];
+      const reqUrl = String(req.url || "/");
+      upstreamUrls.push(reqUrl);
+      const p = reqUrl.split("?")[0];
       if (p === "/vnc.html") {
         hits.vncHtml += 1;
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(
           `<!doctype html><html><head><link rel="stylesheet" href="app/styles/base.css"></head><body>` +
+            `<input type="image" src="app/images/drag.svg">` +
+            `<div id="noVNC_credentials_dlg">creds</div>` +
             `<div id="noVNC_status">AndroidMock</div>` +
             `<script type="module" crossorigin="anonymous" src="app/ui.js"></script>` +
             `</body></html>`
@@ -113,17 +136,34 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       if (p === "/app/styles/base.css") {
         hits.css += 1;
         res.writeHead(200, { "Content-Type": "text/css" });
-        res.end("body{margin:0}");
+        res.end(`body{margin:0;background:url("../images/info.svg")}#noVNC_credentials_dlg{display:none}`);
+        return;
+      }
+      if (p === "/app/images/drag.svg" || p === "/app/images/info.svg") {
+        hits.svg += 1;
+        res.writeHead(200, { "Content-Type": "image/svg+xml" });
+        res.end(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`);
+        return;
+      }
+      if (p === "/core/rfb.js") {
+        hits.rfbJs += 1;
+        res.writeHead(200, { "Content-Type": "application/javascript" });
+        res.end(`export const RFB_OK = true;`);
         return;
       }
       if (p === "/app/ui.js") {
         hits.uiJs += 1;
         res.writeHead(200, { "Content-Type": "application/javascript" });
         res.end(
-          `const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';` +
-            `const wsPath = (new URLSearchParams(location.search).get('path') || 'novnc/websockify').replace(/^\\/+/, '');` +
-            `const ws = new WebSocket(proto + '//' + location.host + '/' + wsPath);` +
-            `ws.addEventListener('open', () => { window.parent && window.parent.postMessage({ type: 'e2e_novnc_connected' }, '*'); });`
+          `import { RFB_OK } from '../core/rfb.js';\n` +
+            `const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';\n` +
+            `const wsPath = (new URLSearchParams(location.search).get('path') || 'novnc/websockify').replace(/^\\/+/, '');\n` +
+            `const ws = new WebSocket(proto + '//' + location.host + '/' + wsPath);\n` +
+            `ws.addEventListener('open', () => {\n` +
+            `  const dlg = document.getElementById('noVNC_credentials_dlg');\n` +
+            `  const dlgDisplay = dlg ? getComputedStyle(dlg).display : '';\n` +
+            `  window.parent && window.parent.postMessage({ type: 'e2e_novnc_connected', rfbOk: RFB_OK, dlgDisplay }, '*');\n` +
+            `});`
         );
         return;
       }
@@ -131,6 +171,7 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       res.end("not found");
     });
     mockNovncSrv.on("upgrade", (req, socket) => {
+      upstreamUrls.push(String(req.url || ""));
       if (String(req.url || "").startsWith("/websockify")) {
         hits.wsUpgrades += 1;
         wsUpgradeSockets.add(socket);
@@ -219,18 +260,122 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
     }
     assert.ok(relayPort > 0, "Relay listener port must bind dynamically");
 
+    const hasEdgeTokenAuth = (req: http.IncomingMessage, u: URL): boolean => {
+      const authHdr = String(req.headers.authorization || "").trim();
+      const xLocal = String(req.headers["x-local-token"] || "").trim();
+      const queryTok = String(u.searchParams.get("token") || "").trim();
+      return (
+        authHdr === `Bearer ${relayToken}` ||
+        xLocal === relayToken ||
+        queryTok === relayToken
+      );
+    };
+
+    const edgeProxySrv = http.createServer((req, res) => {
+      const u = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+      if (!u.pathname.startsWith("/geminibot/") && u.pathname !== "/geminibot") {
+        pushEdgeLog(`${req.method} ${u.pathname} -> 404`);
+        res.writeHead(404);
+        return res.end("wrong prefix");
+      }
+      if (req.method !== "OPTIONS" && !hasEdgeTokenAuth(req, u)) {
+        deniedWithoutToken.push(u.pathname);
+        pushEdgeLog(`${req.method} ${u.pathname} -> [DENIED]`);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": "0" });
+        return res.end();
+      }
+      const strippedPath = (u.pathname.slice("/geminibot".length) || "/") + u.search;
+      const forwardHeaders: http.OutgoingHttpHeaders = {
+        ...req.headers,
+        "x-forwarded-prefix": "/geminibot",
+        "x-forwarded-proto": "https",
+      };
+      delete forwardHeaders["proxy-connection"];
+      const pReq = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: relayPort,
+          path: strippedPath,
+          method: req.method,
+          headers: forwardHeaders,
+        },
+        (pRes) => {
+          pushEdgeLog(`${req.method} ${u.pathname} -> ${pRes.statusCode || 502}`);
+          res.writeHead(pRes.statusCode || 502, pRes.headers);
+          pRes.pipe(res);
+        }
+      );
+      pReq.on("error", (err) => {
+        pushEdgeLog(`${req.method} ${u.pathname} -> ERR:${err.message}`);
+        if (!res.headersSent) res.writeHead(502);
+        res.end();
+      });
+      req.pipe(pReq);
+    });
+    edgeProxySrv.on("upgrade", (req, socket, head) => {
+      const u = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+      if (
+        (!u.pathname.startsWith("/geminibot/") && u.pathname !== "/geminibot") ||
+        !hasEdgeTokenAuth(req, u)
+      ) {
+        deniedWithoutToken.push(`WS:${u.pathname}`);
+        pushEdgeLog(`UPGRADE ${u.pathname} -> [DENIED]`);
+        socket.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        return socket.destroy();
+      }
+      const strippedPath = (u.pathname.slice("/geminibot".length) || "/") + u.search;
+      const upReq = http.request({
+        hostname: "127.0.0.1",
+        port: relayPort,
+        path: strippedPath,
+        method: "GET",
+        headers: {
+          ...req.headers,
+          "x-forwarded-prefix": "/geminibot",
+          "x-forwarded-proto": "https",
+        },
+      });
+      upReq.on("upgrade", (upRes, upSock, upHead) => {
+        pushEdgeLog(`UPGRADE ${u.pathname} -> 101`);
+        const hdrLines = Object.entries(upRes.headers)
+          .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
+          .join("\r\n");
+        socket.write(`HTTP/1.1 101 Switching Protocols\r\n${hdrLines}\r\n\r\n`);
+        if (upHead?.length) socket.write(upHead);
+        if (head?.length) upSock.write(head);
+        upSock.pipe(socket).pipe(upSock);
+      });
+      upReq.on("response", (upRes) => {
+        pushEdgeLog(`UPGRADE ${u.pathname} -> HTTP ${upRes.statusCode}`);
+        socket.destroy();
+      });
+      upReq.on("error", (err) => {
+        pushEdgeLog(`UPGRADE ${u.pathname} -> ERR:${err.message}`);
+        socket.destroy();
+      });
+      upReq.end();
+    });
+    await new Promise<void>((r) => edgeProxySrv.listen(0, "127.0.0.1", r));
+    const edgeProxyPort = (edgeProxySrv.address() as net.AddressInfo).port;
+
     setupAdbReverse(envInfo.sdk, envInfo.serial, mainPort);
     setupAdbReverse(envInfo.sdk, envInfo.serial, relayPort);
+    setupAdbReverse(envInfo.sdk, envInfo.serial, edgeProxyPort);
 
     sharedHarness = {
       mainPort,
       relayPort,
+      edgeProxyPort,
       relayToken,
       hits,
+      deniedWithoutToken,
+      edgeLogs,
+      upstreamHasTokenLeak: () => upstreamUrls.some((u) => u.includes("token=")),
       mockLlm,
       close: async () => {
         removeAdbReverse(envInfo.sdk, envInfo.serial, mainPort);
         removeAdbReverse(envInfo.sdk, envInfo.serial, relayPort);
+        removeAdbReverse(envInfo.sdk, envInfo.serial, edgeProxyPort);
         for (const s of wsUpgradeSockets) {
           try {
             s.destroy();
@@ -238,6 +383,7 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
         }
         wsUpgradeSockets.clear();
         try {
+          (edgeProxySrv as any).closeAllConnections?.();
           (appSrv as any).closeAllConnections?.();
           (mockNovncSrv as any).closeAllConnections?.();
         } catch {}
@@ -250,6 +396,7 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
             });
           });
         await Promise.all([
+          closeSrvWithTimeout(edgeProxySrv),
           closeSrvWithTimeout(appSrv),
           closeSrvWithTimeout(mockNovncSrv),
           Promise.race([mockLlm.close(), new Promise<void>((r) => setTimeout(r, 1000))]),
@@ -264,18 +411,81 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
     cdp: HeadlessChromeSession,
     accountsJson: string
   ): Promise<void> {
-    await cdp.evalJs(`(async () => {
+    const verifyWrite = await cdp.evalJs<{
+      prefMatched: boolean;
+      hasPreferences: boolean;
+      actual: string | null;
+      attempts: number;
+    }>(`(async () => {
       const val = ${JSON.stringify(accountsJson)};
       localStorage.setItem('twinklebot.accounts.v2', val);
-      if (window.Capacitor?.Plugins?.Preferences) {
-        await window.Capacitor.Plugins.Preferences.set({ key: 'twinklebot.accounts.v2', value: val });
+      let prefMatched = false;
+      let actual = null;
+      let attempts = 0;
+      const hasPreferences = Boolean(window.Capacitor?.Plugins?.Preferences);
+      if (hasPreferences) {
+        for (let i = 0; i < 6; i++) {
+          attempts = i + 1;
+          await window.Capacitor.Plugins.Preferences.set({ key: 'twinklebot.accounts.v2', value: val });
+          const check = await window.Capacitor.Plugins.Preferences.get({ key: 'twinklebot.accounts.v2' });
+          actual = check?.value ?? null;
+          if (actual === val) {
+            prefMatched = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
       }
+      return { prefMatched, hasPreferences, actual, attempts };
     })()`);
-    await cdp.reload(true);
-    await cdp.waitFor(
-      `Boolean(document.querySelector('#app-shell')) && document.documentElement.dataset.realtimeConnected === '1'`,
-      15_000
+    assert.equal(
+      verifyWrite.prefMatched,
+      true,
+      `Capacitor Preferences must persist injected accountsJson before reload (diag=${JSON.stringify(verifyWrite)})`
     );
+    await cdp.reload(true);
+    try {
+      await cdp.waitFor(
+        `Boolean(document.querySelector('#app-shell')) && document.documentElement.dataset.realtimeConnected === '1'`,
+        15_000
+      );
+    } catch (err: any) {
+      const diag = await cdp.evalJs<Record<string, any>>(`(async () => {
+        const ls = localStorage.getItem('twinklebot.accounts.v2') || '';
+        const pref = window.Capacitor?.Plugins?.Preferences
+          ? (await window.Capacitor.Plugins.Preferences.get({ key: 'twinklebot.accounts.v2' }))?.value || ''
+          : '';
+        let activeBaseUrl = '';
+        let activeAuthToken = '';
+        try {
+          const parsed = JSON.parse(pref || ls || '{}');
+          const active = (parsed.accounts || []).find((a) => a.id === parsed.activeAccountId) || parsed.accounts?.[0];
+          activeBaseUrl = String(active?.baseUrl || '').replace(/\\/+$/, '');
+          activeAuthToken = String(active?.authToken || '');
+        } catch {}
+        let probe: Record<string, any> = { skipped: !activeBaseUrl };
+        if (activeBaseUrl) {
+          try {
+            const headers: Record<string, string> = {};
+            if (activeAuthToken) headers.Authorization = 'Bearer ' + activeAuthToken;
+            const r = await fetch(activeBaseUrl + '/api/config', { headers });
+            const txt = await r.text();
+            probe = { status: r.status, ok: r.ok, snippet: txt.slice(0, 180) };
+          } catch (e: any) {
+            probe = { error: String(e?.message || e) };
+          }
+        }
+        return {
+          realtimeConnected: document.documentElement.dataset.realtimeConnected || '',
+          lsActive: ls.slice(0, 220),
+          prefActive: pref.slice(0, 220),
+          probe,
+        };
+      })()`).catch((e: any) => ({ diagError: String(e?.message || e) }));
+      throw new Error(
+        `${err?.message || err} | webviewDiag=${JSON.stringify(diag)} | edgeLogs=${JSON.stringify(sharedHarness?.edgeLogs || [])} | denied=${JSON.stringify(sharedHarness?.deniedWithoutToken || [])}`
+      );
+    }
     const mobileView = await cdp.evalJs<string>(
       `document.querySelector('#app-shell')?.dataset?.mobileView || ''`
     );
@@ -378,6 +588,17 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       });
 
       installAndroidApk(sdk, emulatorSession.serial, targetApkPath);
+      try {
+        execFileSync(
+          sdk.adbPath,
+          ["-s", emulatorSession.serial, "shell", "pm", "clear", "com.twinklebot.mobile"],
+          {
+            env: { ...process.env, ...(sdk.adbEnv || {}) },
+            stdio: "pipe",
+            timeout: 10_000,
+          }
+        );
+      } catch {}
       forceStopTwinkleBotAndroid(sdk, emulatorSession.serial);
       launchTwinkleBotAndroid(sdk, emulatorSession.serial);
 
@@ -529,7 +750,7 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
               id: "android-cloud-relay",
               type: "cloud",
               name: "Android Relay Node",
-              baseUrl: `http://127.0.0.1:${backend.relayPort}`,
+              baseUrl: `http://127.0.0.1:${backend.edgeProxyPort}/geminibot`,
               authToken: backend.relayToken,
             },
           ],
@@ -599,7 +820,7 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
                 id: "android-cloud-relay",
                 type: "cloud",
                 name: "Android Relay Node",
-                baseUrl: `http://127.0.0.1:${backend.relayPort}`,
+                baseUrl: `http://127.0.0.1:${backend.edgeProxyPort}/geminibot`,
                 authToken: backend.relayToken,
               },
             ],
@@ -608,13 +829,21 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       }
 
       const beforeVnc = backend.hits.vncHtml;
+      const beforeCss = backend.hits.css;
       const beforeJs = backend.hits.uiJs;
+      const beforeRfb = backend.hits.rfbJs;
+      const beforeSvg = backend.hits.svg;
       const beforeWs = backend.hits.wsUpgrades;
+      const beforeDenied = backend.deniedWithoutToken.length;
 
       await webviewCdp.evalJs(`(() => {
         window.__e2eNovncConnected = false;
+        window.__e2eNovncResult = null;
         window.addEventListener('message', (ev) => {
-          if (ev?.data?.type === 'e2e_novnc_connected') window.__e2eNovncConnected = true;
+          if (ev?.data?.type === 'e2e_novnc_connected') {
+            window.__e2eNovncConnected = true;
+            window.__e2eNovncResult = ev.data;
+          }
         });
       })()`);
       await webviewCdp.click("#header-bot-pill");
@@ -623,18 +852,36 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       await webviewCdp.waitFor(`!document.querySelector('#bot-screen-overlay')?.hidden`, 6000);
       await webviewCdp.waitFor(`window.__e2eNovncConnected === true`, 12_000);
 
-      assert.ok(
-        backend.hits.vncHtml > beforeVnc && backend.hits.uiJs > beforeJs && backend.hits.wsUpgrades > beforeWs,
-        "Cloud-Relay noVNC + ES module + websockify upgrade must succeed inside Android WebView"
+      const novncResult = await webviewCdp.evalJs<any>(`window.__e2eNovncResult`);
+      assert.equal(
+        backend.deniedWithoutToken.length,
+        beforeDenied,
+        `Strict subpath proxy rejected unauthenticated assets: ${JSON.stringify(backend.deniedWithoutToken.slice(beforeDenied))}`
       );
+      assert.ok(
+        backend.hits.vncHtml > beforeVnc &&
+          backend.hits.css > beforeCss &&
+          backend.hits.uiJs > beforeJs &&
+          backend.hits.rfbJs > beforeRfb &&
+          backend.hits.svg > beforeSvg &&
+          backend.hits.wsUpgrades > beforeWs,
+        "Cloud-Relay noVNC + CSS + ES modules + SVG + websockify upgrade must succeed inside Android WebView"
+      );
+      assert.equal(novncResult?.rfbOk, true, "Nested ES module import ../core/rfb.js must resolve");
+      assert.equal(novncResult?.dlgDisplay, "none", "base.css must apply inside Android WebView iframe");
+      assert.equal(backend.upstreamHasTokenLeak(), false, "Relay token must not leak upstream");
 
       await webviewCdp.click("#exit-fullscreen-btn");
       await webviewCdp.waitFor(`document.querySelector('#bot-screen-overlay')?.hidden`, 4000);
 
       setEvidence("androidCloudRelayNovnc", {
         vncDelta: backend.hits.vncHtml - beforeVnc,
+        cssDelta: backend.hits.css - beforeCss,
         jsDelta: backend.hits.uiJs - beforeJs,
+        rfbDelta: backend.hits.rfbJs - beforeRfb,
+        svgDelta: backend.hits.svg - beforeSvg,
         wsDelta: backend.hits.wsUpgrades - beforeWs,
+        dlgDisplay: novncResult?.dlgDisplay,
       });
     },
     { getChrome: () => webviewCdp }

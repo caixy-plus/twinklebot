@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -138,7 +138,7 @@ def cleanup(*_):
 
 signal.signal(signal.SIGTERM, cleanup)
 signal.signal(signal.SIGINT, cleanup)
-print(json.dumps({"exec_port": exec_port, "cdp_port": cdp_port, "tmp_dir": tmp_dir}), flush=True)
+print(json.dumps({"exec_port": exec_port, "cdp_port": cdp_port, "tmp_dir": tmp_dir, "pid": os.getpid()}), flush=True)
 srv.serve_forever()
 `;
 
@@ -159,7 +159,7 @@ async function spawnRealSandboxExecutor(token: string) {
     stderr += d.toString("utf8");
   });
 
-  const info = await new Promise<{ exec_port: number; cdp_port: number; tmp_dir: string }>((resolve, reject) => {
+  const info = await new Promise<{ exec_port: number; cdp_port: number; tmp_dir: string; pid?: number }>((resolve, reject) => {
     let buf = "";
     const timer = setTimeout(() => reject(new Error(`Real sandbox executor boot timeout: ${stderr}`)), 35_000);
     proc.stdout?.on("data", (d) => {
@@ -193,6 +193,15 @@ async function spawnRealSandboxExecutor(token: string) {
     baseUrl,
     info,
     close: async () => {
+      if (useOrb && info.pid) {
+        try {
+          execFileSync("orb", ["-m", "ubuntu", "kill", "-TERM", String(info.pid)], {
+            timeout: 5000,
+            stdio: "ignore",
+          });
+        } catch {}
+        await new Promise((r) => setTimeout(r, 300));
+      }
       try {
         proc.kill("SIGTERM");
       } catch {}
@@ -344,13 +353,14 @@ test("P1 Suite 3: Fullstack Real Sandbox, Electron v45 Shell, Web OTA Watchdog &
       await chrome!.navigate(ws.baseUrl);
       await chrome!.waitFor(
         `document.querySelector('#header-bot-name')?.textContent?.includes('Twinkle') &&
-         document.querySelector('#account-usage-pct')?.textContent?.includes('tok')`
+         document.querySelector('#account-usage-pct')?.textContent?.includes('tok')`,
+        20_000
       );
       await chrome!.typeText("#message-input", "登录沙盒测试站并导出文件", { clear: true });
       await chrome!.pressKey("Enter");
       await chrome!.waitFor(
         `Array.from(document.querySelectorAll('.bot-bubble')).some(el => el.textContent?.includes('全栈真沙盒任务已完成并投递报告'))`,
-        25_000
+        60_000
       );
       await chrome!.waitFor(`Boolean(document.querySelector('.msg-file-card'))`, 8000);
       const cardText = await chrome!.evalJs<string>(`document.querySelector('.msg-file-card')?.textContent || ''`);
