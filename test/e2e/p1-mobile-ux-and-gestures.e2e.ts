@@ -101,6 +101,7 @@ function buildMobileCapInitScript(wsBaseUrl: string, wsPort: number, extra: { ot
       backListeners: [],
       otaProgressListeners: [],
       otaApplyCalls: [],
+      otaConfirmReadyCalls: [],
       otaRollbackCalls: 0,
     };
     window.Capacitor = {
@@ -149,7 +150,10 @@ function buildMobileCapInitScript(wsBaseUrl: string, wsPort: number, extra: { ot
               builtInNativeKey: '1.0.1(2)',
             };
           },
-          async confirmReady() { return { ok: true }; },
+          async confirmReady(args) {
+            window.__e2eCapCalls.otaConfirmReadyCalls.push({ args: args ?? null, ts: Date.now() });
+            return { ok: true };
+          },
           async fetchManifest() {
             const m = ${otaManifest};
             if (!m) return { ok: false, status: 404, error: 'NO_PUBLISHED_RELEASE' };
@@ -644,6 +648,74 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         await tab.evalJs<boolean>(`Boolean(document.querySelector('#rollback-ota-builtin-btn'))`),
         false
       );
+
+      // Slow Cloud-Relay (>5s /api/config stall) must NOT delay native confirmReady past the 5s watchdog
+      const slowTimers = new Set<ReturnType<typeof setTimeout>>();
+      let configRequestedAt = 0;
+      let slowConfigDone = false;
+      const slowCloudSrv = http.createServer((req, res) => {
+        const p = (req.url || "/").split("?")[0];
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("Access-Control-Allow-Headers", "*");
+        res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+        if (req.method === "OPTIONS") {
+          res.writeHead(204);
+          return res.end();
+        }
+        if (p === "/api/config") {
+          configRequestedAt = Date.now();
+          const tm = setTimeout(() => {
+            slowTimers.delete(tm);
+            slowConfigDone = true;
+            if (!res.writableEnded) {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ novncUrl: "", models: [], deployEnv: "cloud" }));
+            }
+          }, 6000);
+          slowTimers.add(tm);
+          res.on("close", () => {
+            clearTimeout(tm);
+            slowTimers.delete(tm);
+          });
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, sessions: [] }));
+      });
+      await new Promise<void>((r) => slowCloudSrv.listen(0, "127.0.0.1", r));
+      const slowPort = (slowCloudSrv.address() as net.AddressInfo).port;
+      const slowBaseUrl = `http://127.0.0.1:${slowPort}`;
+
+      const slowTab = await chrome!.openNewTab("about:blank");
+      try {
+        await slowTab.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, mobile: true, touch: true });
+        await slowTab.addInitScript(
+          buildMobileCapInitScript(slowBaseUrl, slowPort, { otaNewBuild: "20991231.235959-mobile9999" })
+        );
+        const navStart = Date.now();
+        await slowTab.navigate(mobSrv.origin);
+        await slowTab.waitFor(`window.__e2eCapCalls.otaConfirmReadyCalls.length >= 1`, 2500);
+        const confirmElapsedMs = Date.now() - navStart;
+        assert.ok(
+          confirmElapsedMs < 2500,
+          `confirmReady must fire immediately without waiting for slow Cloud-Relay (${confirmElapsedMs}ms)`
+        );
+        assert.equal(
+          slowConfigDone,
+          false,
+          "confirmReady must resolve while slow /api/config (6s) is still pending"
+        );
+        void configRequestedAt;
+      } finally {
+        for (const tm of slowTimers) clearTimeout(tm);
+        slowTimers.clear();
+        await slowTab.close().catch(() => {});
+        try { (slowCloudSrv as any).closeAllConnections?.(); } catch {}
+        await new Promise<void>((done) => {
+          const tm = setTimeout(done, 1000);
+          slowCloudSrv.close(() => { clearTimeout(tm); done(); });
+        });
+      }
     },
     { getChrome: () => chrome }
   );

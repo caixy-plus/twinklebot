@@ -3580,6 +3580,10 @@ export async function bootstrapApp() {
     void syncMobileStatusBarStyle();
   }
 
+  // Confirm to native 5s OTA watchdog immediately after React mounts and bootstrap begins,
+  // so slow or offline Cloud-Relay backend handshakes never trigger false auto-rollbacks.
+  confirmBootedWebBundleReady().catch(() => {});
+
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
     void syncMobileStatusBarStyle();
     syncDerivedAccent();
@@ -3711,8 +3715,7 @@ export async function bootstrapApp() {
     },
   );
 
-  // Confirm to native watchdog that this booted web bundle rendered cleanly, then run throttled silent update check
-  confirmBootedWebBundleReady().catch(() => {});
+  // Run throttled silent update check after initial account hydration
   setTimeout(() => {
     void checkForAppUpdates({ silent: true });
   }, 1800);

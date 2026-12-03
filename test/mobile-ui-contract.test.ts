@@ -548,6 +548,22 @@ test("SE3 small-screen, keyboard viewport lock, and direct-attach composer contr
     /\.mobile-color-dot\.is-active,\s*\.mobile-color-custom-wrap\.is-active\s*\{[^}]*border-color:\s*var\(--text-primary\)/s
   );
   assert.equal(mobileCss.includes("rgba(255, 255, 255, 0.7)"), false);
+
+  // bootstrapApp must confirm OTA bundle readiness before awaiting remote/cloud account hydration
+  const actionsTs = fs.readFileSync(
+    path.join(PROJECT_ROOT, "src/web/services/actions.ts"),
+    "utf8"
+  );
+  const bootStart = actionsTs.indexOf("export async function bootstrapApp");
+  assert.ok(bootStart >= 0, "bootstrapApp must exist in src/web/services/actions.ts");
+  const bootSlice = actionsTs.slice(bootStart);
+  const confirmIdx = bootSlice.indexOf("confirmBootedWebBundleReady(");
+  const loadAcctsIdx = bootSlice.indexOf("await loadAccountsDirectory(");
+  const switchAcctIdx = bootSlice.indexOf("await switchAccount(");
+  assert.ok(
+    confirmIdx > 0 && loadAcctsIdx > confirmIdx && switchAcctIdx > confirmIdx,
+    "confirmBootedWebBundleReady must run before awaiting loadAccountsDirectory/switchAccount in bootstrapApp"
+  );
 });
 
 test("window traffic dots are hidden on Windows/Web and only reserved as invisible macOS Electron spacer", () => {
