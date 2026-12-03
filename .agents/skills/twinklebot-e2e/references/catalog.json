@@ -63,7 +63,8 @@
         "src/web/components/chat/ChatStage.tsx",
         "src/web/components/chat/Composer.tsx",
         "src/web/services/actions.ts",
-        "src/store/index.ts"
+        "src/store/index.ts",
+        "src/agent/runtime-rules.ts"
       ],
       "cases": [
         {
@@ -430,7 +431,9 @@
         "src/web/components/common/PersonaEditor.tsx",
         "src/web/components/inspector/RightInspector.tsx",
         "src/web/services/realtime.ts",
-        "src/web/preview-utils.ts"
+        "src/web/preview-utils.ts",
+        "src/agent/builtin-skills.ts",
+        "src/agent/skills/*/SKILL.md"
       ],
       "cases": [
         {
@@ -553,7 +556,10 @@
         "src/lib/channel-integrations.ts",
         "src/lib/channel-manager.ts",
         "src/web/components/modals/SkillsStoreModal.tsx",
-        "src/web/styles/05-modals/skills-store.css"
+        "src/web/styles/05-modals/skills-store.css",
+        "src/agent/rules/*/AGENTS.md",
+        "src/shared/agent-skill-format.ts",
+        "src/lib/js-yaml.d.ts"
       ],
       "cases": [
         {
@@ -907,7 +913,8 @@
         "src/agent/prompts/store-skills/*.md",
         "src/agent/prompts/store-skills/index.json",
         "src/agent/secret-resolver.ts",
-        "src/web/components/chat/ComposerVaultPopover.tsx"
+        "src/web/components/chat/ComposerVaultPopover.tsx",
+        "src/agent/store-skills/*/SKILL.md"
       ],
       "cases": [
         {
@@ -1282,7 +1289,8 @@
         "src/server/static.ts",
         "src/server/routes/media-files.ts",
         "src/store/index.ts",
-        "src/web/services/realtime.ts"
+        "src/web/services/realtime.ts",
+        "src/agent/operator-hooks.ts"
       ],
       "cases": [
         {
@@ -1348,6 +1356,14 @@
           "difficulty": "D2",
           "title": "Bot 电脑环境探针与一键热更新状态机(probeBotComputerState / buildMacOrbExecutorDeployScript / updateBotComputer)",
           "module": "Bot Computer Provisioner & Updater"
+        },
+        {
+          "id": "P3-RES-03",
+          "priority": "P3",
+          "featureTier": "F2",
+          "difficulty": "D2",
+          "title": "本机 HTTP 钩子可阻止创建 Bot 并为成功工具提供上下文，事件载荷不含人设",
+          "module": "Tool lifecycle hooks"
         }
       ]
     },
@@ -1371,6 +1387,14 @@
           "difficulty": "D3",
           "title": "可选真实 .env 大模型与真实沙盒端到端冒烟(需配置 TWINKLEBOT_E2E_LIVE=1 与真实 API Key)",
           "module": "Live API Smoke"
+        },
+        {
+          "id": "P3-LIVE-02",
+          "priority": "P3",
+          "featureTier": "F1",
+          "difficulty": "D3",
+          "title": "同一主 Bot 从问候到创建两个专职 Bot，再精简第二个，验证提示词稳定和持久职责",
+          "module": "Specialist Bot Creation"
         }
       ]
     },

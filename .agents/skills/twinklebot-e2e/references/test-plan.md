@@ -1,6 +1,6 @@
 # TwinkleBot 全量分级 E2E 测试计划（SSOT）
 
-> 本文件由技能 `/twinklebot-e2e` 与机器映射源 [catalog.json](./catalog.json) 共同维护。当前共登记 **16 个分级套件 / 133 项原子用例**（P0: 21 · P1: 52 · P2: 32 · P3: 28），覆盖全仓库 6 大静态审计维度 100%（源码文件 / HTTP API 路由 / Bot·宿主机·沙盒工具 / Executor 端点 / Web UI 组件 / API 能力声明）。
+> 本文件由技能 `/twinklebot-e2e` 与机器映射源 [catalog.json](./catalog.json) 共同维护。当前共登记 **16 个分级套件 / 135 项原子用例**（P0: 21 · P1: 52 · P2: 32 · P3: 30），覆盖全仓库 6 大静态审计维度 100%（源码文件 / HTTP API 路由 / Bot·宿主机·沙盒工具 / Executor 端点 / Web UI 组件 / API 能力声明）。
 
 ## 一、二维优先级矩阵（功能层级 × 测试难易度）
 
@@ -31,7 +31,7 @@
    - 按单套件 / 单用例精准执行：`node scripts/run-e2e.mjs --suite=<id>` 或 `node scripts/run-e2e.mjs --case=<ID>`
    - 校验目录双向一致性：`node --test dist-server/test/e2e-skill-sync.test.js`
 
-## 四、全量原子用例总表（133 项）
+## 四、全量原子用例总表（135 项）
 
 | 优先级 | 用例 ID | 维度 | 所属套件 | 模块 | 用例标题 |
 | :---: | :--- | :---: | :--- | :--- | :--- |
@@ -146,12 +146,14 @@
 | **P3** | `P3-ELEC-02` | `F3×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | Electron Tray & Menu Commands | Electron 托盘 UI(electron/tray.html)实时状态推送/全按钮交互 + 全部 8 项原生菜单指令联动渲染层 |
 | **P3** | `P3-RES-01` | `F2×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | Agent Loop Resilience | Agent 死循环重复检测告警(repeatCount>=2)、finishReason='length' 截断工具拦截重试、markInterrupted 与孤立调用清洗 |
 | **P3** | `P3-RES-02` | `F2×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | Built-in Tools & Security Headers | web_search(DDG→Bing 回退)、web_fetch 正文抽取、workspace_search / library_manage 及 /api/workspace/file(.html/.svg/download)安全响应头 |
+| **P3** | `P3-RES-03` | `F2×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | Tool lifecycle hooks | 主循环工具调用前拒绝、调用后反馈与最小事件载荷 |
 | **P3** | `P3-CHAOS-01` | `F3×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | Security Redteam (SSRF & Traversal) | 安全红队：web_fetch 内网/元数据 SSRF 拦截、URL 空字节 \\0、静态目录 .. 穿越与非法截图路径拦截 |
 | **P3** | `P3-CHAOS-02` | `F3×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | Auth Redteam & Vertex Gate | 认证红队：配对码 5 次输错销毁锁定 403、已配对设备吊销即时 401 与非 GCP 伪造 Vertex 强制阻断 |
 | **P3** | `P3-CHAOS-03` | `F3×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | Storage Resilience & Body Limits | 存储损坏容错(.ndjson 混入半截非法行跳过不丢数据) + 超大 JSON 请求体拦截返回 413 |
 | **P3** | `P3-CHAOS-04` | `F3×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | WebSocket Reconnect Sync | WebSocket 强制断线自动重连并无损追平断线期间产生的新消息 |
 | **P3** | `P3-CHAOS-05` | `F3×D2` | `test/e2e/p3-tray-resilience-and-chaos.e2e.ts` | Bot Computer Provisioner & Updater | Bot 电脑环境探针与一键热更新状态机(probeBotComputerState / buildMacOrbExecutorDeployScript / updateBotComputer) |
 | **P3** | `P3-LIVE-01` | `F1×D3` | `test/e2e/p3-live-smoke.e2e.ts` | Live API Smoke | 可选真实 .env 大模型与真实沙盒端到端冒烟(需配置 TWINKLEBOT_E2E_LIVE=1 与真实 API Key) |
+| **P3** | `P3-LIVE-02` | `F1×D3` | `test/e2e/p3-live-smoke.e2e.ts` | Specialist Bot Creation | 真实问候、按需读技能创建两个 Bot、定点精简第二个；核对逐次系统提示词、输入用量和实际保存的职责 |
 | **P3** | `P3-DESK-01` | `F3×D1` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Boot & Discovery | 已安装程序启动、userData 发现与 Electron 主界面就绪校验 |
 | **P3** | `P3-DESK-02` | `F3×D3` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Live Model Chat | 本地账号已配置真实模型核心对话(隔离克隆/单轮$0.25上限/零密钥泄漏) |
 | **P3** | `P3-DESK-03` | `F3×D2` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop File Upload | 本地账号核心附件上传暂存链路(真实 Electron 窗口/零门禁误锁/零报错) |

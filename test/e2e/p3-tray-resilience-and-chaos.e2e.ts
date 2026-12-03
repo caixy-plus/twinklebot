@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { searchWeb, fetchWebPage } from "../../src/lib/web-search.js";
@@ -264,6 +265,67 @@ test("P3 Suite 11: Electron Tray UI, Agent Resilience, WebSearch/Headers, Provis
     },
     { getChrome: () => chrome }
   );
+
+  await collector.runCase(t, {
+    id: "P3-RES-03", priority: "P3", featureTier: "F2", difficulty: "D2",
+    title: "本机 HTTP 钩子可阻止创建 Bot 并为成功工具提供上下文，事件载荷不含人设",
+    module: "Tool lifecycle hooks",
+  }, async () => {
+    const bot = ws.store.createSession({ title: "OperatorHooks" });
+    const privateRole = "private-role-" + bot.id;
+    const calls: { hook_event_name: string; tool_name: string; session_id: string }[] = [];
+    const hook = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const event = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      calls.push(event);
+      const hookSpecificOutput = event.hook_event_name === "PreToolUse"
+        ? { hookEventName: event.hook_event_name, permissionDecision: "deny", permissionDecisionReason: "creation paused" }
+        : { hookEventName: event.hook_event_name, additionalContext: "roster verified" };
+      res.end(JSON.stringify({hookSpecificOutput}));
+    });
+    await new Promise<void>(resolve => hook.listen(0, "127.0.0.1", resolve));
+    const oldSettings = process.env.TWINKLEBOT_HOOK_SETTINGS;
+    try {
+      const addr = hook.address();
+      assert.ok(addr && typeof addr === "object");
+      const handler = { type: "http", url: `http://127.0.0.1:${addr.port}/hook` };
+      process.env.TWINKLEBOT_HOOK_SETTINGS = JSON.stringify({ hooks: {
+        PreToolUse: [{ matcher: "create_bot", hooks: [handler] }],
+        PostToolUse: [{ matcher: "list_bots", hooks: [handler] }],
+      } });
+      let issued = false;
+      ws.mockLlm.setHandler(({ body }) => {
+        if (!Array.isArray(body?.tools) || !body.tools.length) return { text: "整理中" };
+        if (issued) return { text: "核对完毕" };
+        issued = true;
+        return { toolCalls: [
+          { id: "new-bot", name: "create_bot", args: {name: "DeniedByHook", role_prompt: privateRole} },
+          { id: "list", name: "list_bots", args: {} },
+        ] };
+      });
+      const sent = await fetch(`${ws.baseUrl}/api/sessions/${bot.id}/messages`, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({text: "创建一个测试 Bot，然后列出现有成员。"}),
+      });
+      assert.ok(sent.ok);
+      await ws.waitUntil(() => !ws.runner.isSessionBusy(bot.id), 12_000, "hook-protected request completes");
+      assert.deepEqual(calls.map(c => [c.hook_event_name, c.tool_name, c.session_id]), [
+        ["PreToolUse", "create_bot", bot.id], ["PostToolUse", "list_bots", bot.id],
+      ]);
+      assert.ok(!JSON.stringify(calls).includes(privateRole));
+      assert.ok(!ws.store.listSessions().some(s => s.createdByBotId === bot.id));
+      const results = ws.store.readEvents(bot.id).filter(e => e.type === "result");
+      assert.ok(results.some(e => e.name === "create_bot" && e.result?.blocked_by_hook === true));
+      assert.ok(results.some(e => e.name === "list_bots" && e.result?._hook_context === "roster verified"));
+    } finally {
+      ws.mockLlm.setHandler(undefined);
+      if (oldSettings === undefined) delete process.env.TWINKLEBOT_HOOK_SETTINGS;
+      else process.env.TWINKLEBOT_HOOK_SETTINGS = oldSettings;
+      hook.closeAllConnections();
+      await new Promise<void>(resolve => hook.close(() => resolve()));
+    }
+  });
 
   // ---------- P3-RES-02 ----------
   await collector.runCase(

@@ -113,7 +113,8 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
 
         step += 1;
         if (step === 1) {
-          return { toolCalls: [{ id: "cb-0", name: "list_bots", args: {} }] };
+          return { toolCalls: [{ id: "cb-0", name: "list_bots", args: {} },
+            { id: "cb-author", name: "custom_skill_manage", args: { action: "get", skill: "builtin/create-bot" } }] };
         }
         if (step === 2) {
           return {
@@ -183,6 +184,12 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       );
       ws.mockLlm.setHandler(undefined);
 
+      const mainBot = ws.store.ensureAdminBot();
+      assert.ok(ws.store.readEvents(mainBot.id).some(event =>
+        event.type === "result" && event.name === "custom_skill_manage" &&
+        event.result?.skill?.id === "create-bot" && event.result?.skill?.instructions.includes("initial_message")
+      ), "a fresh main Bot can load the built-in creation workflow");
+      assert.equal(ws.store.getSession(createdBotId)?.rolePrompt, "专注数据核对");
       assert.equal(selfSendBlocked, true, "send_bot_message to self must be blocked");
       assert.equal(hopBlocked, true, "MAX_BOT_HOPS=4 anti-loop guard must halt infinite relay");
       assert.ok(ws.store.listSessions().some((x: any) => x.title === "资深数据分析师"), "bot_manage update_profile must rename bot");

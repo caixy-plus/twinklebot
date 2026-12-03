@@ -218,6 +218,10 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       });
 
       const gemSession = ws.store.createSession({ title: "GeminiVerify" });
+      const scopedRules = path.join(ws.dataDir, "agent-rules", "bots", gemSession.id);
+      fs.mkdirSync(scopedRules, { recursive: true });
+      const botRule = "Report the date before the experiment result.";
+      fs.writeFileSync(path.join(scopedRules, "AGENTS.md"), botRule);
       ws.store.saveHistory(gemSession.id, [
         { type: "user_input", content: [{ type: "text", text: "prior" }] },
         { type: "thought", text: "old thought", signature: "stale-bad-sig" },
@@ -267,6 +271,9 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
         });
         setEvidence("interactionsRequests", intReqs.length);
         assert.equal(intReqs.length, 2, "Must retry once after stripping thought signature");
+        for (const request of intReqs) {
+          assert.ok(String(request.body.system_instruction).includes(botRule), "Both provider requests must carry this Bot’s operator rule");
+        }
         assert.ok(
           JSON.stringify(intReqs[0].body.input).includes("stale-bad-sig"),
           "First attempt should send prior signed thought"

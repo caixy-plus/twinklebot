@@ -489,4 +489,113 @@ test("P3 Suite 12: Optional Live .env LLM & Sandbox Smoke", async (t) => {
     },
     { getChrome: () => chrome }
   );
+
+  await collector.runCase(t, {
+    id: "P3-LIVE-02", priority: "P3", featureTier: "F1", difficulty: "D3",
+    title: "同一主 Bot 从问候到创建两个专职 Bot，再精简第二个，验证提示词稳定和持久职责",
+    module: "Specialist Bot Creation",
+  }, async (ctx) => {
+    if (process.env.TWINKLEBOT_E2E_LIVE !== "1") throw new EnvSkipSignal("Live LLM opt-in required");
+    const config = await resolveLiveProviderConfig();
+    if (!config) throw new EnvSkipSignal("No live provider configured");
+    const ws = await createE2EWorkspace({seedDefaultProvider: false, maxSteps: 8});
+    t.after(() => ws.close());
+    if (config.oauthState) {
+      createLocalCrypto(ws.dataDir, {forceKeyfile: true}).writeEncryptedJsonFile(
+        path.join(ws.dataDir, "openai-oauth.json"), config.oauthState
+      );
+    }
+    ws.store.writeSettings({onboardingCompleted: true, providers: config.providers as any, routing: config.routing as any});
+    const admin = ws.store.ensureAdminBot();
+    const mainCalls: Array<{
+      turn: string;
+      model: string;
+      promptHash: string;
+      chars: number;
+      tools: number;
+      input?: number;
+      cached?: number;
+    }> = [];
+    const guideVisibleWhenDrafting: boolean[] = [];
+    let currentTurn = "";
+    const originalNextTurn = ws.model.nextTurn.bind(ws.model);
+    ws.model.nextTurn = async (request: Record<string, any>) => {
+      const result = await originalNextTurn(request);
+      if (Array.isArray(request.tools)) {
+        if (result.calls?.some((call: any) => call.name === "create_bot")) {
+          const getCalls = request.input.filter((step: any) =>
+            step.type === "function_call" && step.name === "custom_skill_manage" &&
+            step.arguments?.action === "get" && step.arguments?.skill === "builtin/create-bot"
+          );
+          guideVisibleWhenDrafting.push(request.input.some((step: any) => {
+            if (step.type !== "function_result" || !getCalls.some((call: any) => call.id === step.call_id)) return false;
+            const skill = JSON.parse(step.result)?.skill;
+            return skill?.id === "create-bot" && Boolean(skill.instructions?.trim());
+          }));
+        }
+        mainCalls.push({
+          turn: currentTurn,
+          model: String(result.usedModel || request.model).split("::").pop() || "",
+          promptHash: crypto.createHash("sha256").update(request.systemInstruction).digest("hex"),
+          chars: request.systemInstruction.length,
+          tools: request.tools.length,
+          input: result.usage?.input,
+          cached: result.usage?.cached,
+        });
+      }
+      return result;
+    };
+    const runTurn = async (turn: string, message: string) => {
+      currentTurn = turn;
+      const offset = ws.store.readEvents(admin.id).length;
+      ws.runner.start(admin.id, message);
+      await ws.waitUntil(() => !ws.runner.isSessionBusy(admin.id), 120000, turn);
+      ctx.setEvidence("mainCalls", mainCalls);
+      ctx.setEvidence("guideVisibleWhenDrafting", guideVisibleWhenDrafting);
+      const events = ws.store.readEvents(admin.id).slice(offset);
+      assert.ok(events.some(e => e.type === "answer" && String(e.text || "").trim()), `No answer for ${turn}`);
+      assert.ok(!events.some(e => e.type === "error"), `Runtime error during ${turn}`);
+      return events;
+    };
+    const greeting = await runTurn("greeting", "你好");
+    assert.ok(!greeting.some(e => e.type === "action"), "a simple greeting should require no tools");
+    const events = await runTurn("creation", "请帮我创建两个专职 Bot。一个叫票据员，负责核对发票金额，遇到差额给我列出明细；另一个叫采访编辑，把采访素材整理为带引语的提纲。现在只建好，以后我再发素材。");
+    const profiles = ws.store.listSessions().filter(s => s.createdByBotId === admin.id);
+    ctx.setEvidence("createdRoles", profiles.map(s => ({name:s.title, role:s.rolePrompt})));
+    assert.equal(profiles.length, 2);
+    const roleOf = (name: string) => profiles.find(s => s.title === name)?.rolePrompt || "";
+    const roles = [roleOf("票据员"), roleOf("采访编辑")];
+    assert.match(roles[0], /发票/);
+    assert.match(roles[0], /差[额异]|差价/);
+    assert.doesNotMatch(roles[0], /原因|归因/, "listing differences does not assign responsibility for diagnosing them");
+    assert.match(roles[1], /采访/);
+    assert.match(roles[1], /引语|引用|引述|原话/);
+    assert.match(roles[1], /提纲|大纲/);
+    assert.doesNotMatch(roles[1], /标注出处|注明出处|标明出处/, "the user did not request source annotations");
+    for (const r of roles) {
+      assert.ok(r.length <= 150, `Expected a concise role for this simple assignment, got ${r.length} characters`);
+      const clauses = r.split(/[。；！\n]/u).map(v => v.trim()).filter(Boolean);
+      assert.equal(new Set(clauses).size, clauses.length);
+    }
+    const loaded = events.findIndex(e => e.type === "result" && e.name === "custom_skill_manage" &&
+      e.result?.skill?.id === "create-bot");
+    const firstCreate = events.findIndex(e => e.type === "action" && e.name === "create_bot");
+    assert.ok(loaded >= 0 && firstCreate > loaded, "load the creation skill before drafting roles");
+    assert.ok(guideVisibleWhenDrafting.length && guideVisibleWhenDrafting.every(Boolean),
+      "each role-drafting request must already include the matching skill call's completed instructions");
+    assert.ok(events.filter(e => e.type === "action" && e.name === "create_bot")
+      .every(e => !String(e.args?.initial_message || "").trim()), "no one-off assignment requested");
+    const edits = await runTurn("follow-up", "第二个再简洁点");
+    const updated = ws.store.listSessions().filter(s => s.createdByBotId === admin.id);
+    assert.deepEqual(updated.map(s => s.id).sort(), profiles.map(s => s.id).sort());
+    const after = updated.find(s => s.title === "采访编辑")!.rolePrompt || "";
+    ctx.setEvidence("editedRole", after);
+    assert.ok(edits.some(e => e.type === "result" && e.name === "bot_manage" && e.result?.ok));
+    assert.equal(updated.find(s => s.title === "票据员")?.rolePrompt, roles[0]);
+    assert.ok(after.length < roles[1].length, "shorten the second Bot's saved role");
+    assert.match(after, /引语|引用|引述|原话/);
+    assert.match(after, /提纲|大纲/);
+    assert.deepEqual([...new Set(mainCalls.map(c => c.turn))], ["greeting", "creation", "follow-up"]);
+    assert.equal(new Set(mainCalls.map(c => c.promptHash)).size, 1, "same system instruction across all three turns");
+  });
 });
