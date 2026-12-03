@@ -52,6 +52,7 @@ import {
   SKILL_NOT_ADDED_ERROR,
   getInstalledSkillIds,
 } from "./declarations.js";
+import { CREATE_BOT_SKILL, createBotSkillIndexEntry, readCreateBotSkill } from "../builtin-skills.js";
 import { getOfficialPromptStoreSkill } from "../prompt-registry.js";
 
 export const UNHANDLED_BOT_TOOL = Symbol.for("twinklebot.unhandled_bot_tool");
@@ -749,6 +750,18 @@ export async function handleIntegrationBotTool(
       const botSession = targetBotId ? store.getSession?.(targetBotId) : null;
       const creatorBotName = senderBot?.title || botSession?.title || "TwinkleBot";
 
+      const isAdmin = Boolean(botSession?.isAdmin || senderBot?.isAdmin);
+      const canAccessScope = (scope?: string) => !scope || scope === "global" || scope === targetBotId || isAdmin;
+      const requestedScope = String(args.scope || "").trim();
+      if ((action === "create" || action === "update") && !canAccessScope(requestedScope)) {
+        return { ok: false, error: "无法管理其他 Bot 的专属技能" };
+      }
+      const selected = selector && selector !== CREATE_BOT_SKILL && action !== "list" && action !== "create"
+        ? store.getCustomSkill?.(selector) : undefined;
+      if (selected && !canAccessScope(selected.scope)) {
+        return { ok: false, error: "未找到可用的自定义技能" };
+      }
+
       const slimSkillSummary = (s: any) => ({
         id: s.id,
         name: s.name,
@@ -777,14 +790,14 @@ export async function handleIntegrationBotTool(
             : {}),
         }) || [];
         const filteredList =
-          String(args.scope || "").trim() === "global"
-            ? list.filter((s: any) => !s.scope || s.scope === "global")
-            : list;
+          list.filter((s: any) => canAccessScope(s.scope) &&
+            (requestedScope !== "global" || !s.scope || s.scope === "global"));
         return {
           ok: true,
           count: filteredList.length,
           enabledCount: filteredList.filter((s: any) => s.enabled !== false).length,
           skills: filteredList.map(slimSkillSummary),
+          builtInSkills: [createBotSkillIndexEntry()],
         };
       }
 
@@ -792,7 +805,10 @@ export async function handleIntegrationBotTool(
         if (!selector) {
           return { ok: false, error: "get 操作需要提供 skill 或 id" };
         }
-        const found = store.getCustomSkill?.(selector);
+        if (selector === CREATE_BOT_SKILL) {
+          return { ok: true, skill: readCreateBotSkill() };
+        }
+        const found = selected;
         if (!found) {
           const official = getOfficialPromptStoreSkill(selector);
           if (official) {
@@ -835,6 +851,19 @@ export async function handleIntegrationBotTool(
             filePath: found.filePath,
           },
         };
+      }
+
+      if (action === "read_resource") {
+        const found = selected;
+        if (!found?.isPackage) {
+          return { ok: false, error: "没有可读取的技能包资源" };
+        }
+        try {
+          const content = store.readCustomSkillResource(found.id, String(args.resource_path || ""));
+          return { ok: true, id: found.id, content };
+        } catch (err: any) {
+          return { ok: false, error: err?.message || "无法读取技能资源" };
+        }
       }
 
       if (action === "create") {
@@ -881,7 +910,7 @@ export async function handleIntegrationBotTool(
         if (!selector) {
           return { ok: false, error: "update 操作需要提供要修改的 skill 或 id" };
         }
-        const existing = store.getCustomSkill?.(selector);
+        const existing = selected;
         if (!existing) {
           const official = getOfficialPromptStoreSkill(selector);
           if (official) {
@@ -929,7 +958,7 @@ export async function handleIntegrationBotTool(
         if (!scriptName || typeof scriptContent !== "string") {
           return { ok: false, error: "save_script 需要提供 script_name 与 script_content" };
         }
-        if (!store.getCustomSkill?.(selector)) {
+        if (!selected) {
           const official = getOfficialPromptStoreSkill(selector);
           if (official) {
             return {
@@ -956,7 +985,7 @@ export async function handleIntegrationBotTool(
         if (!selector || !args.script_name) {
           return { ok: false, error: "read_script 需要提供 skill 与 script_name" };
         }
-        if (!store.getCustomSkill?.(selector)) {
+        if (!selected) {
           const official = getOfficialPromptStoreSkill(selector);
           if (official) {
             return {
@@ -977,7 +1006,7 @@ export async function handleIntegrationBotTool(
         if (!selector || !args.script_name) {
           return { ok: false, error: "delete_script 需要提供 skill 与 script_name" };
         }
-        if (!store.getCustomSkill?.(selector)) {
+        if (!selected) {
           const official = getOfficialPromptStoreSkill(selector);
           if (official) {
             return {
@@ -1003,7 +1032,7 @@ export async function handleIntegrationBotTool(
         if (!selector) {
           return { ok: false, error: "toggle 操作需要提供 skill 或 id" };
         }
-        const existing = store.getCustomSkill?.(selector);
+        const existing = selected;
         if (!existing) {
           const official = getOfficialPromptStoreSkill(selector);
           if (official) {
@@ -1029,7 +1058,7 @@ export async function handleIntegrationBotTool(
         if (!selector) {
           return { ok: false, error: "delete 操作需要提供 skill 或 id" };
         }
-        const existing = store.getCustomSkill?.(selector);
+        const existing = selected;
         if (!existing) {
           const official = getOfficialPromptStoreSkill(selector);
           if (official) {

@@ -89,6 +89,9 @@ test("store encrypts vault.json & mail-auth.json on disk and policy denies readi
   assert.ok(!sysPrompt.includes("UltraSecretPassword!2026"));
   assert.ok(sysPrompt.includes("vault_manage get_secret"));
   assert.match(sysPrompt, /For an authorized login.*verified.*vault_manage.*before.*request_credential/);
+  assert.match(sysPrompt, /only (?:to|into) the verified password field/i);
+  assert.match(sysPrompt, /focus (?:it|the field) before `type_text`/i);
+  assert.match(sysPrompt, /request live OTPs separately (?:via|with) `request_credential`/i);
 
   // Policy guardrails deny vault.json, .vault.key, and .vault.dpapi
   for (const sensitivePath of [

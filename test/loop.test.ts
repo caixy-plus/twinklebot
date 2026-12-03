@@ -1768,6 +1768,60 @@ test("P1-2 & P1-4: non-Admin filtering hides privileged tools, trivial chat trim
   }
 });
 
+test("same Bot keeps one system instruction across greeting, task with planner fallback, and a short edit", async () => {
+  const { store, dir, cleanup } = createTestStore();
+  try {
+    const bot = store.ensureAdminBot();
+    const answer = (text: string) => ({
+      text, thoughts: [], calls: [], outputSteps: [{ type: "model_output", content: [{ type: "text", text }] }],
+    });
+    const toolsTurn = (...calls: Array<{ id: string; name: string; args: object }>) => ({
+      text: "", thoughts: [], calls,
+      outputSteps: calls.map(call => ({ type: "function_call", id: call.id, name: call.name, arguments: call.args })),
+    });
+    const model = {
+      ...createFakeModel([
+        answer("你好！"),
+        toolsTurn({ id: "read-guide", name: "custom_skill_manage", args: { action: "get", skill: "builtin/create-bot" } }),
+        toolsTurn(
+          { id: "first", name: "create_bot", args: { name: "审稿员", role_prompt: "校对稿件。" } },
+          { id: "second", name: "create_bot", args: { name: "简报员", role_prompt: "每周汇总稿件进度，生成简报。" } },
+        ),
+        answer("已创建审稿员和简报员。"),
+        toolsTurn({ id: "edit-second", name: "bot_manage", args: { action: "update_profile", target_bot: "简报员", role_prompt: "汇总稿件进度。" } }),
+        answer("已精简简报员职责。"),
+      ]),
+      // A planner outage on the nontrivial request must not alter the Bot's instructions.
+      async planTurn() { throw new Error("planner unavailable"); },
+    };
+    const deps = {
+      model, store, executor: createFakeExecutor(), enableBotTools: true, autoRoute: true, smartRouter: true,
+      config: { maxSteps: 6, settleMs: 0, writeRoots: [dir] },
+    };
+    for (const userText of ["你好", "创建两个 Bot，第一个校对稿件，第二个汇总稿件进度做简报", "第二个再简短点"]) {
+      assert.equal((await runTask({ sessionId: bot.id, userText, deps })).status, "done");
+    }
+
+    const requests = model.historyCalls;
+    assert.equal(requests.length, 6);
+    assert.equal(new Set(requests.map(r => r.systemInstruction)).size, 1, "changing the task or routing fallback rewrote the system instruction");
+    const names = (request: any) => request.tools.map((t: any) => t.name);
+    assert.ok(names(requests[0]).includes("custom_skill_manage"));
+    assert.ok(!names(requests[0]).includes("create_bot"));
+    assert.ok(names(requests[1]).includes("create_bot"));
+    const guideResult = requests[2].input.find((s: any) => s.type === "function_result" && s.call_id === "read-guide");
+    const guide = JSON.parse(guideResult.result).skill.instructions;
+    assert.ok(guide.length > 0 && !requests[0].systemInstruction.includes(guide));
+    assert.ok(names(requests[4]).includes("bot_manage"));
+    assert.ok(requests[4].input.some((s: any) => s.type === "function_result" && s.call_id === "second" && s.result.includes("简报员")));
+    const roles = new Map(store.listSessions().map(s => [s.title, s.rolePrompt]));
+    assert.equal(roles.get("审稿员"), "校对稿件。");
+    assert.equal(roles.get("简报员"), "汇总稿件进度。");
+  } finally {
+    cleanup();
+  }
+});
+
 test("Phase 3 P2-2: pause suspends queued tool calls until resume and long-thinking short-reply triggers 1 self-check", async () => {
   const { store, cleanup } = createTestStore();
   try {
@@ -2360,3 +2414,72 @@ test("loop reloads live settings.policy per call so clicking Always Allow takes 
 });
 
 
+
+test("operator HTTP lifecycle hooks can deny a tool and annotate real tool outcomes without exposing payloads", async (t) => {
+  const { createServer } = await import("node:http");
+  const { store, cleanup } = createTestStore();
+  t.after(cleanup);
+  const requests: any[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const event = JSON.parse(Buffer.concat(chunks).toString());
+    requests.push(event);
+    const hookSpecificOutput = event.hook_event_name === "PreToolUse"
+      ? { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "operator denied this tool" }
+      : { hookEventName: event.hook_event_name, additionalContext: "operator observed the outcome" };
+    res.end(JSON.stringify({ hookSpecificOutput }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const hook = { type: "http", url: `http://127.0.0.1:${address.port}/hooks` };
+  const envKey = "TWINKLEBOT_HOOK_SETTINGS";
+  const saved = process.env[envKey];
+  process.env[envKey] = JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: "write_file", hooks: [hook] }],
+    PostToolUse: [{ matcher: "read_file", hooks: [hook] }],
+    PostToolUseFailure: [{ matcher: "read_file|list_bots", hooks: [hook] }],
+  } });
+  t.after(() => { if (saved === undefined) delete process.env[envKey]; else process.env[envKey] = saved; });
+  const privateText = "private-" + Date.now();
+  const calls = [
+    { id: "a", name: "write_file", args: { path: "/tmp/demo.txt", content: privateText } },
+    { id: "b", name: "read_file", args: { path: "/tmp/demo.txt" } },
+    { id: "c", name: "read_file", args: { path: "/tmp/missing.txt" } },
+  ];
+  const executor = createFakeExecutor({ routes: { "/read": (body: any) => {
+    if (body.path.endsWith("missing.txt")) throw new Error(privateText);
+    return { ok: true, content: privateText };
+  } } });
+  const events: any[] = [];
+  const session = store.createSession({ title: "Operator hook test" });
+  const model = createFakeModel([{ calls, outputSteps: calls.map(c => ({ type: "function_call", ...c })) }]);
+  await runTask({ sessionId: session.id, userText: "Use the three tools.", deps: {
+    model, executor, store, config: { maxSteps: 2, settleMs: 0 }, emit: (e: any) => events.push(e),
+  } });
+  assert.deepEqual(requests.map(r => r.hook_event_name), ["PreToolUse", "PostToolUse", "PostToolUseFailure"]);
+  assert.ok(!JSON.stringify(requests).includes(privateText));
+  assert.ok(!executor.calls.some(c => c.route === "/write"));
+  assert.match(events.find(e => e.type === "result" && e.callId === "a").result.error, /operator denied/);
+  assert.match(JSON.stringify(model.historyCalls[1].input), /operator observed the outcome/);
+
+  const thrown = new Error(privateText);
+  for (const stopDuringCall of [false, true]) {
+    requests.length = 0;
+    const control = createControl();
+    const badStore = { ...store, listSessions() {
+      if (stopDuringCall) control.stop();
+      throw thrown;
+    } };
+    const call = { id: "d", name: "list_bots", args: {} };
+    await assert.rejects(runTask({ sessionId: session.id, userText: "List the Bots.", control, deps: {
+      store: badStore, executor, enableBotTools: true,
+      model: createFakeModel([{ calls: [call], outputSteps: [{type: "function_call", ...call}] }]),
+    } }), error => error === thrown);
+    assert.deepEqual(requests.map(r => [r.hook_event_name, r.tool_name]),
+      stopDuringCall ? [] : [["PostToolUseFailure", "list_bots"]]);
+    assert.ok(!JSON.stringify(requests).includes(privateText));
+  }
+});

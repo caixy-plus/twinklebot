@@ -39,6 +39,22 @@ function setup(t: any, installedSkills?: string[]) {
 
 const accountsOf = (store: any) => normalizeMailAuthStore(store.readMailAuth()).accounts;
 
+test("a built-in workflow exposes its package description on discovery and its instructions on get", async (t) => {
+  const { ctx } = setup(t);
+  const selector = "builtin/create-bot";
+  const directory = await runBotCollabTool("custom_skill_manage", { action: "list" }, ctx());
+  const loaded = await runBotCollabTool("custom_skill_manage", { action: "get", skill: selector }, ctx());
+  assert.equal(loaded.ok, true);
+  const { description, instructions } = loaded.skill;
+  assert.ok(description && instructions);
+  assert.deepEqual(directory.builtInSkills.find((item: any) => item.selector === selector), { selector, description });
+
+  const prompt = buildSystemInstruction({ enableBotTools: true });
+  assert.ok(prompt.includes(selector) && prompt.includes(description));
+  assert.ok(!prompt.includes(instructions));
+  assert.ok(!buildSystemInstruction({ enableBotTools: false }).includes(selector));
+});
+
 test("skill tools are declared and mail tools are filtered when no mail skill is added", () => {
   const names = BOT_COLLAB_TOOL_DECLARATIONS.map((d) => d.name);
   assert.ok(names.includes("skill_list"));

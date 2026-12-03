@@ -395,3 +395,101 @@ test("directory skill packages support scripts, bot scope filtering, rename, and
   assert.equal(deletedPkg?.id, "csv-etl");
   assert.equal(fs.existsSync(path.join(tmpDir, "custom-skills", "csv-etl")), false);
 });
+
+test("Agent Skills packages use matching machine names, preserve metadata, and load text resources on demand", async (t) => {
+  const { tmpDir, store } = await bootServer(t);
+  const bot = store.createSession({ title: "Skill tester", avatar: "bot" });
+  const skill = store.saveCustomSkill({ id: "quarterly-report", name: "季度报告", description: "Prepare reports", instructions: "Use references/checks.md" });
+  const dir = path.join(tmpDir, "custom-skills", skill.id);
+  const file = path.join(dir, "SKILL.md");
+  assert.equal(fs.existsSync(file), true, "a newly authored skill is a portable directory package");
+  const yaml = '---\nname: quarterly-report\ndescription: >-\n  Prepare quarterly reports\n  when finance asks.\nlicense: MIT\nmetadata:\n  team: finance\nallowed-tools: Read\n---\nUse references/checks.md\n';
+  fs.writeFileSync(file, yaml);
+  fs.mkdirSync(path.join(dir, "references"));
+  fs.writeFileSync(path.join(dir, "references/checks.md"), "Reconcile totals.");
+  assert.equal(store.getCustomSkill(skill.id)?.description, "Prepare quarterly reports when finance asks.");
+  store.toggleCustomSkill(skill.id, true);
+  const rewritten = fs.readFileSync(file, "utf8");
+  assert.match(rewritten, /license: .*MIT/);
+  assert.match(rewritten, /team: .*finance/);
+  assert.match(rewritten, /allowed-tools: .*Read/);
+  const invoke = (action: string, resource_path = "") => runBotCollabTool("custom_skill_manage",
+    { action, skill: skill.id, resource_path }, { store, senderSessionId: bot.id, senderBot: bot });
+  assert.ok(!JSON.stringify(await invoke("list")).includes("Reconcile totals."));
+  assert.equal((await invoke("read_resource", "references/checks.md")).content, "Reconcile totals.");
+  assert.equal((await invoke("read_resource", "../outside.md")).ok, false);
+  fs.symlinkSync(file, path.join(dir, "references/linked.md"));
+  assert.equal((await invoke("read_resource", "references/linked.md")).ok, false);
+});
+
+test("legacy slugs and permissive descriptions survive edits; older cores keep filtering private and disabled packages", t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-skill-compat-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = createStore(tmpDir);
+  const root = path.join(tmpDir, "custom-skills");
+  fs.mkdirSync(root, { recursive: true });
+  const legacy = path.join(root, "老_skill.md");
+  fs.writeFileSync(legacy, "---\nid: 老_skill\nname: 原技能\ndescription: workflow: details\nscope: bot-1\n---\nBody");
+  assert.equal(store.getCustomSkill("老_skill")?.description, "workflow: details");
+  store.saveCustomSkill({ id: "老_skill", instructions: "Updated" });
+  assert.equal(store.getCustomSkill("老_skill")?.instructions, "Updated");
+  const scoped = store.saveCustomSkill({ id: "private-report", name: "私有", description: "Check", instructions: "Body", scope: "bot-1", enabled: false });
+  const doc = fs.readFileSync(path.join(root, scoped.id, "SKILL.md"), "utf8");
+  assert.match(doc, /^scope: "bot-1"$/m);
+  assert.match(doc, /^enabled: false$/m);
+  assert.equal(store.listCustomSkills({ botId: "bot-2" }).length, 0);
+});
+
+test("Bot tool scopes apply to skill discovery, instructions and script reads", async t => {
+  const { store } = await bootServer(t);
+  const owner = store.createSession({ title: "Owner" });
+  const peer = store.createSession({ title: "Peer" });
+  store.saveCustomSkill({ id: "private-workflow", name: "Private", description: "Review work", instructions: "Scoped material", scope: owner.id });
+  store.saveCustomSkillScript("private-workflow", "check.py", "print(1)");
+  const invoke = (action: string, bot: typeof owner, extra: Record<string, any> = {}) => runBotCollabTool("custom_skill_manage",
+    { action, skill: "private-workflow", script_name: "check.py", ...extra }, { store, senderSessionId: bot.id, senderBot: bot });
+  assert.equal((await invoke("list", peer, { scope: "all" })).skills.some((s: any) => s.id === "private-workflow"), false);
+  for (const action of ["get", "read_script", "delete"]) assert.equal((await invoke(action, peer)).ok, false);
+  assert.equal((await invoke("get", owner)).skill.instructions, "Scoped material");
+  const admin = store.createSession({ title: "Administrator", isAdmin: true });
+  assert.equal((await invoke("get", admin)).skill.instructions, "Scoped material");
+});
+
+test("invalid portable package metadata does not hide other installed skills", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tb-skill-validation-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = createStore(root);
+  for (const [id, field] of [["valid", "license: MIT"], ["bad-map", "metadata: text"], ["bad-compat", "compatibility: " + "A".repeat(501)]]) {
+    const dir = path.join(root, "custom-skills", id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${id}\ndescription: Load example\n${field}\n---\nBody`);
+  }
+  const missing = path.join(root, "custom-skills", "missing-header");
+  fs.mkdirSync(missing);
+  fs.writeFileSync(path.join(missing, "SKILL.md"), "Body without required metadata");
+  assert.deepEqual(store.listCustomSkills().map(s => s.id), ["valid"]);
+});
+
+test("unlisted skill files reserve their ids and cannot be overwritten by creation or rename", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tb-skill-occupied-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = createStore(root);
+  const dir = path.join(root, "custom-skills");
+  const raw = Buffer.from("---\nname: report\ndescription: [unterminated\n---\nKeep my draft!\n");
+  fs.mkdirSync(path.join(dir, "report"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "report", "SKILL.md"), raw);
+  const original = path.join(root, "external-draft.md");
+  fs.writeFileSync(original, raw);
+  fs.symlinkSync(original, path.join(dir, "report-2.md"));
+  const fields = { name: "Report", description: "Create report", instructions: "Run." };
+  assert.deepEqual(store.listCustomSkills(), []);
+  assert.throws(() => store.saveCustomSkill({ ...fields, id: "report", mode: "create" }));
+  const created = store.saveCustomSkill(fields);
+  assert.equal(created.id, "report-3");
+  for (const newId of ["report", "report-2"]) {
+    assert.throws(() => store.saveCustomSkill({ id: created.id, newId, mode: "update" }));
+  }
+  assert.deepEqual(fs.readFileSync(path.join(dir, "report", "SKILL.md")), raw);
+  assert.equal(fs.lstatSync(path.join(dir, "report-2.md")).isSymbolicLink(), true);
+  assert.deepEqual(fs.readFileSync(path.join(dir, "report-2.md")), raw);
+});

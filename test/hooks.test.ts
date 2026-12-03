@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   createTurnHookState,
+  type ToolHookContext,
   runPreToolHooks,
   runPostToolHooks,
   verifyWrittenContent,
@@ -96,4 +97,89 @@ test("PostToolUse write verification flags broken JSON, SVG, HTML, and SKILL.md 
     { ok: true, path: badJsonPath }
   );
   assert.match(String(postHostEdit.verifyWarning || ""), /JSON/);
+});
+
+test("browser lock recovery is limited to sandbox Chrome errors, outside the standing prompt", () => {
+  const run = (name: string, error: string, mode: string) => runPostToolHooks(
+    createTurnHookState(), { sessionId: "s", toolName: name, args: {}, stepNo: 1, browserMode: mode } as ToolHookContext,
+    { ok: false, error }
+  ).hint || "";
+  assert.match(run("browser_snapshot", "profile SingletonLock", "bot_computer"), /systemctl restart twinklebot-browser/);
+  assert.doesNotMatch(run("browser_snapshot", "profile SingletonLock", "local_debug"), /systemctl/);
+  assert.doesNotMatch(run("browser_snapshot", "timeout", "bot_computer"), /systemctl/);
+});
+
+test("operator hooks reject unsupported or remote configurations and never execute commands", async () => {
+  const { parseOperatorHooks } = await import("../src/agent/operator-hooks.js");
+  for (const handler of [
+    { type: "command", command: "exit 0" },
+    { type: "http", url: "http://example.com/hook" },
+    { type: "http", url: "http://127.0.0.1:8080/local", headers: { Authorization: "unsupported" } },
+  ]) {
+    assert.throws(() => parseOperatorHooks(JSON.stringify({ hooks: { PreToolUse: [{ hooks: [handler] }] } })));
+  }
+  assert.deepEqual(parseOperatorHooks(undefined), []);
+  assert.throws(() => parseOperatorHooks('{"hooks":{"Stop":[]}}'));
+});
+
+test("operator hook transport bounds responses and deadlines, rejects redirects and preserves stop", async (t) => {
+  const { createServer } = await import("node:http");
+  const { parseOperatorHooks, dispatchOperatorHooks } = await import("../src/agent/operator-hooks.js");
+  const visits: string[] = [];
+  const server = createServer((req, res) => {
+    visits.push(req.url!);
+    if (req.url === "/redirect") res.writeHead(307, { Location: "/followed" }).end();
+    else if (req.url === "/large") res.end(" ".repeat(8193));
+    else if (req.url === "/invalid") res.end("[]");
+    else if (req.url === "/typo") res.end('{"hookSpecificOutput":{"hookEventName":"PreToolUse","permisionDecision":"deny"}}');
+    else if (req.url === "/slow") return;
+    else res.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const origin = `http://127.0.0.1:${address.port}`;
+  for (const suffix of ["redirect", "large", "slow", "invalid", "typo"]) {
+    const hooks = parseOperatorHooks(JSON.stringify({ hooks: { PreToolUse: [
+      { matcher: "read_file|browser_.*", hooks: [{ type: "http", url: origin + "/" + suffix, timeout: 0.1 }] },
+    ] } }));
+    const signal = new AbortController().signal;
+    assert.deepEqual(await dispatchOperatorHooks(hooks, "PreToolUse", "write_file", "s", signal), {});
+    assert.match((await dispatchOperatorHooks(hooks, "PreToolUse", "browser_click", "s", signal)).deny!, /failed/);
+    assert.deepEqual(await dispatchOperatorHooks(hooks, "PreToolUse", "read_file", "s", AbortSignal.abort()), {});
+  }
+  assert.deepEqual(visits, ["/redirect", "/large", "/slow", "/invalid", "/typo"]);
+});
+
+test("opaque pages and verification challenges on host Chrome use host controls", () => {
+  for (const result of [{ challenge_detected: true }, { iframes: [{ cross_origin: true }] }]) {
+    const hint = runPostToolHooks(createTurnHookState(), {
+      sessionId: "s", toolName: "browser_snapshot", args: {}, stepNo: 1, browserMode: "local_debug",
+    }, { ok: true, ...result }).hint;
+    assert.match(hint || "", /host Chrome/);
+    assert.doesNotMatch(hint || "", /Bot 的电脑|screenshot → click/);
+  }
+});
+
+test("only explicit bounded operator files outside agent write roots supply hook definitions", async (t) => {
+  const { loadOperatorHooks: load } = await import("../src/agent/operator-hooks.js");
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tb-operator-hooks-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, "workspace");
+  fs.mkdirSync(root);
+  const cfg = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "http", url: "http://127.0.0.1:8765/policy" }] }] } });
+  const file = path.join(dir, "hooks.json");
+  fs.writeFileSync(file, cfg);
+  const fromFile = (p: string) => load({ TWINKLEBOT_HOOK_SETTINGS_FILE: p }, [root]);
+  assert.equal(fromFile(file).length, 1);
+  fs.writeFileSync(path.join(root, "hooks.json"), cfg);
+  assert.throws(() => fromFile(path.join(root, "hooks.json")));
+  fs.symlinkSync(file, path.join(dir, "link"));
+  assert.throws(() => fromFile(path.join(dir, "link")));
+  assert.throws(() => fromFile("hooks.json"));
+  assert.throws(() => fromFile(dir));
+  assert.throws(() => load({TWINKLEBOT_HOOK_SETTINGS: cfg, TWINKLEBOT_HOOK_SETTINGS_FILE: file}, [root]));
+  fs.writeFileSync(file, " ".repeat(16385));
+  assert.throws(() => fromFile(file));
 });

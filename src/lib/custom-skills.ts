@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { load, FAILSAFE_SCHEMA } from "js-yaml";
+import { formatSkillDocument, skillPackageName, targetSkillPackageName, type SkillFrontmatter } from "../shared/agent-skill-format.js";
 
 const SAFE_SLUG_RE = /^[a-z0-9\u4e00-\u9fa5][a-z0-9\u4e00-\u9fa5_-]{0,63}$/i;
 export const SAFE_SCRIPT_NAME_RE =
@@ -29,6 +31,7 @@ export interface CustomSkill {
   createdAt: string;
   updatedAt: string;
   filePath?: string;
+  packageFields?: Pick<SkillFrontmatter, "license" | "compatibility" | "allowed-tools" | "metadata">;
 }
 
 function writeTextAtomic(filePath: string, content: string): void {
@@ -113,72 +116,72 @@ function normalizeScope(raw: unknown): string {
   return s.slice(0, 80);
 }
 
-function unquoteYamlScalar(raw = ""): string {
-  const s = String(raw || "").trim();
-  if (!s) return "";
-  if (
-    (s.startsWith('"') && s.endsWith('"')) ||
-    (s.startsWith("'") && s.endsWith("'"))
-  ) {
-    if (s.startsWith('"')) {
-      try {
-        return JSON.parse(s);
-      } catch {
-        return s.slice(1, -1);
-      }
-    }
-    return s.slice(1, -1).replace(/''/g, "'");
+function parseSkillHeader(raw: string, legacyLayout: boolean): Record<string, unknown> {
+  try {
+    const fields = load(raw, { schema: FAILSAFE_SCHEMA });
+    if (!fields || typeof fields !== "object" || Array.isArray(fields)) throw new Error("Invalid skill frontmatter");
+    return fields as Record<string, unknown>;
+  } catch (err) {
+    // Early TwinkleBot files accepted unquoted colons, e.g. "description: flow: details".
+    // Keep the permissive line reader only for files identified by their legacy id.
+    if (!legacyLayout && !/^id:\s*\S/m.test(raw)) throw err;
+    return Object.fromEntries(raw.split("\n").flatMap(line => {
+      const entry = /^([a-zA-Z0-9_]+)\s*:\s*(.*)$/.exec(line);
+      if (!entry) return [];
+      let value = entry[2].trim();
+      try { value = JSON.parse(value); } catch { value = value.replace(/^'(.*)'$/, "$1").replace(/''/g, "'"); }
+      return [[entry[1], value]];
+    }));
   }
-  return s;
 }
 
-/**
- * Parses a SKILL.md document containing optional YAML frontmatter and Markdown body.
- */
-export function parseCustomSkillMarkdown(rawText = "", fallbackId = ""): CustomSkill {
-  const text = String(rawText || "").replace(/\r\n/g, "\n");
-  const fmMatch = text.match(/^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/);
-  const meta: Record<string, any> = {};
-  let body = text.trim();
-
-  if (fmMatch) {
-    const fmLines = fmMatch[1].split("\n");
-    for (const line of fmLines) {
-      const m = line.match(/^([a-zA-Z0-9_]+)\s*:\s*(.*)$/);
-      if (!m) continue;
-      const key = m[1];
-      const val = m[2].trim();
-      if (val === "true") meta[key] = true;
-      else if (val === "false") meta[key] = false;
-      else if (val.startsWith("[") && val.endsWith("]")) {
-        try {
-          meta[key] = JSON.parse(val);
-        } catch {
-          meta[key] = val;
-        }
-      } else {
-        meta[key] = unquoteYamlScalar(val);
+/** Read both portable Agent Skills and existing TwinkleBot frontmatter. */
+export function parseCustomSkillMarkdown(rawText = "", fallbackId = "", legacyLayout = false): CustomSkill {
+  const text = String(rawText || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const match = text.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)([\s\S]*)$/);
+  if (!match && !legacyLayout) throw new Error("Missing SKILL.md YAML frontmatter");
+  const header = match ? parseSkillHeader(match[1], legacyLayout) : {};
+  const metadata = Object.fromEntries(Object.entries(header.metadata ?? {}).filter(([, v]) => typeof v === "string")) as Record<string, string>;
+  const meta: Record<string, unknown> = { ...header };
+  for (const key of ["name", "icon", "enabled", "scope", "triggers", "createdBy", "createdByBotId", "createdByBotName", "createdAt", "updatedAt"]) {
+    if (Object.hasOwn(metadata, `twinklebot-${key}`)) meta[key] = metadata[`twinklebot-${key}`];
+  }
+  const body = (match ? match[2] : text).trim();
+  const id = fallbackId || String(header.id || header.name || "");
+  if (match && !legacyLayout && !Object.hasOwn(header, "id")) {
+    if (typeof header.name !== "string" || skillPackageName(header.name) !== header.name ||
+        (fallbackId && header.name !== fallbackId) || typeof header.description !== "string" ||
+        !header.description.trim() || header.description.length > 1024) {
+      throw new Error("Invalid Agent Skills package name or description");
+    }
+    if (header.metadata !== undefined && (!header.metadata || typeof header.metadata !== "object" ||
+        Array.isArray(header.metadata) || Object.values(header.metadata).some(v => typeof v !== "string"))) {
+      throw new Error("Agent Skills metadata requires string keys and values");
+    }
+    for (const key of ["license", "compatibility", "allowed-tools"]) {
+      if (header[key] !== undefined && (typeof header[key] !== "string" || !header[key].trim())) {
+        throw new Error(`Invalid Agent Skills ${key}`);
       }
     }
-    body = String(fmMatch[2] || "").trim();
+    if (typeof header.compatibility === "string" && header.compatibility.length > 500) {
+      throw new Error("Agent Skills compatibility exceeds 500 characters");
+    }
   }
-
-  const id = isValidCustomSkillId(meta.id)
-    ? String(meta.id)
-    : isValidCustomSkillId(fallbackId)
-      ? String(fallbackId)
-      : normalizeCustomSkillSlug(meta.name || fallbackId);
-
+  const packageFields: CustomSkill["packageFields"] = { metadata };
+  for (const key of ["license", "compatibility", "allowed-tools"] as const) {
+    if (typeof header[key] === "string") packageFields[key] = header[key];
+  }
   const scope = normalizeScope(meta.scope);
   const triggers = normalizeTriggers(meta.triggers);
 
   return {
     id,
+    packageFields,
     name: String(meta.name || id).trim().slice(0, 64) || id,
     icon: String(meta.icon || "🧩").trim().slice(0, 8) || "🧩",
-    description: String(meta.description || "").trim().slice(0, 240),
+    description: String(meta.description || "").trim().slice(0, 1024),
     instructions: body,
-    enabled: meta.enabled !== false,
+    enabled: meta.enabled !== false && meta.enabled !== "false",
     ...(scope !== "global" ? { scope } : { scope: "global" }),
     ...(triggers.length > 0 ? { triggers } : {}),
     createdBy: meta.createdBy === "bot" ? "bot" : "user",
@@ -193,10 +196,10 @@ export function parseCustomSkillMarkdown(rawText = "", fallbackId = ""): CustomS
  * Serializes a custom skill object to standard SKILL.md text (YAML frontmatter + Markdown body).
  */
 export function serializeCustomSkillMarkdown(skill: Partial<CustomSkill> = {}): string {
-  const id = normalizeCustomSkillSlug(skill.id || skill.name);
+  const id = skill.id || skillPackageName(skill.name || "");
   const name = String(skill.name || id).trim().slice(0, 64) || id;
   const icon = String(skill.icon || "🧩").trim().slice(0, 8) || "🧩";
-  const description = String(skill.description || "").trim().slice(0, 240);
+  const description = String(skill.description || "").trim().slice(0, 1024);
   const instructions = String(skill.instructions || "").replace(/\r\n/g, "\n").trim();
   const enabled = skill.enabled !== false;
   const scope = normalizeScope(skill.scope);
@@ -207,24 +210,25 @@ export function serializeCustomSkillMarkdown(skill: Partial<CustomSkill> = {}): 
   const createdAt = String(skill.createdAt || new Date().toISOString());
   const updatedAt = String(skill.updatedAt || createdAt);
 
-  const lines = [
-    "---",
-    `id: ${JSON.stringify(id)}`,
-    `name: ${JSON.stringify(name)}`,
-    `icon: ${JSON.stringify(icon)}`,
-    `description: ${JSON.stringify(description)}`,
-    `enabled: ${enabled ? "true" : "false"}`,
-    `createdBy: ${JSON.stringify(createdBy)}`,
-  ];
-  if (scope !== "global") lines.push(`scope: ${JSON.stringify(scope)}`);
-  if (triggers.length > 0) lines.push(`triggers: ${JSON.stringify(triggers)}`);
-  if (createdByBotId) lines.push(`createdByBotId: ${JSON.stringify(createdByBotId)}`);
-  if (createdByBotName) lines.push(`createdByBotName: ${JSON.stringify(createdByBotName)}`);
-  lines.push(`createdAt: ${JSON.stringify(createdAt)}`);
-  lines.push(`updatedAt: ${JSON.stringify(updatedAt)}`);
-  lines.push("---", "");
-  if (instructions) lines.push(instructions, "");
-  return lines.join("\n");
+  const metadata: Record<string, string> = { ...skill.packageFields?.metadata };
+  for (const [key, value] of Object.entries({
+    name, icon, enabled: String(enabled), createdBy, createdByBotId, createdByBotName, createdAt, updatedAt,
+    scope: scope !== "global" ? scope : "", triggers: triggers.length ? JSON.stringify(triggers) : "",
+  })) {
+    if (value) metadata[`twinklebot-${key}`] = value;
+    else delete metadata[`twinklebot-${key}`];
+  }
+  return formatSkillDocument({ ...skill.packageFields, name: id, description, metadata }, instructions);
+}
+
+/** Old cores only see top-level enabled/scope. Preserve their restrictions on
+ * managed storage; portable serialization above always uses the standard keys. */
+function managedSkillMarkdown(skill: CustomSkill): string {
+  const guards: string[] = [];
+  if (skill.scope && skill.scope !== "global") guards.push(`scope: ${JSON.stringify(skill.scope)}`);
+  if (!skill.enabled) guards.push("enabled: false");
+  if (skill.id !== skillPackageName(skill.id)) guards.push(`id: ${JSON.stringify(skill.id)}`);
+  return serializeCustomSkillMarkdown(skill).replace(/^---\n/, ["---", ...guards, ""].join("\n"));
 }
 
 function findMatchingSkill(skills: CustomSkill[], selector: unknown): CustomSkill | null {
@@ -254,6 +258,18 @@ export function createCustomSkillsRepo(
 ) {
   const rootDir = path.resolve(customSkillsDir);
 
+  function rejectSymlink(target: string): string {
+    const relative = path.relative(rootDir, target);
+    let cursor = rootDir;
+    for (const component of ["", ...relative.split(path.sep)]) {
+      cursor = path.join(cursor, component);
+      if (fs.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error("技能路径不支持符号链接");
+      }
+    }
+    return target;
+  }
+
   function assertValidId(id: string): void {
     if (!isValidCustomSkillId(id)) {
       throw new Error("无效的自定义技能标识（id）");
@@ -266,7 +282,7 @@ export function createCustomSkillsRepo(
     if (!target.startsWith(rootDir + path.sep)) {
       throw new Error("非法的技能文件路径");
     }
-    return target;
+    return rejectSymlink(target);
   }
 
   function packageDirPath(id: string): string {
@@ -275,15 +291,15 @@ export function createCustomSkillsRepo(
     if (!target.startsWith(rootDir + path.sep)) {
       throw new Error("非法的技能目录路径");
     }
-    return target;
+    return rejectSymlink(target);
   }
 
   function packageSkillFilePath(id: string): string {
-    return path.join(packageDirPath(id), "SKILL.md");
+    return rejectSymlink(path.join(packageDirPath(id), "SKILL.md"));
   }
 
   function packageScriptsDir(id: string): string {
-    return path.join(packageDirPath(id), "scripts");
+    return rejectSymlink(path.join(packageDirPath(id), "scripts"));
   }
 
   function packageScriptPath(id: string, scriptName: string): string {
@@ -298,7 +314,7 @@ export function createCustomSkillsRepo(
     if (!target.startsWith(scriptsDir + path.sep)) {
       throw new Error("非法的技能脚本路径");
     }
-    return target;
+    return rejectSymlink(target);
   }
 
   function scanPackageScripts(id: string): CustomSkillScriptMeta[] {
@@ -325,11 +341,11 @@ export function createCustomSkillsRepo(
   }
 
   function readSkillEntry(slug: string, isPkg: boolean): CustomSkill | null {
-    const filePath = isPkg ? packageSkillFilePath(slug) : skillFilePath(slug);
-    if (!fs.existsSync(filePath)) return null;
     try {
+      const filePath = isPkg ? packageSkillFilePath(slug) : skillFilePath(slug);
+      if (!fs.lstatSync(filePath, { throwIfNoEntry: false })?.isFile()) return null;
       const raw = fs.readFileSync(filePath, "utf-8");
-      const parsed = parseCustomSkillMarkdown(raw, slug);
+      const parsed = parseCustomSkillMarkdown(raw, slug, !isPkg);
       const stat = fs.statSync(filePath);
       if (!parsed.createdAt) parsed.createdAt = stat.mtime.toISOString();
       if (!parsed.updatedAt) parsed.updatedAt = stat.mtime.toISOString();
@@ -405,10 +421,10 @@ export function createCustomSkillsRepo(
 
   function saveCustomSkill(input: Record<string, any> = {}): CustomSkill & { updated: boolean } {
     const all = listCustomSkills();
-    const existing = input.id
-      ? all.find((s) => s.id === input.id) || findMatchingSkill(all, input.id)
+    const existing = input.id && input.mode !== "create"
+      ? all.find((s) => s.id === input.id)
       : null;
-    const isUpdate = Boolean(existing && input.mode !== "create");
+    const isUpdate = Boolean(existing);
 
     const name = String(
       input.name !== undefined ? input.name : existing?.name || ""
@@ -423,7 +439,7 @@ export function createCustomSkillsRepo(
           : existing?.description || ""
     )
       .trim()
-      .slice(0, 240);
+      .slice(0, 1024);
     const instructions = String(
       input.instructions !== undefined
         ? input.instructions
@@ -436,36 +452,16 @@ export function createCustomSkillsRepo(
     if (!description) throw new Error("请填写技能触发场景或简介（description）");
     if (!instructions) throw new Error("请填写技能操作步骤正文（instructions）");
 
-    let targetId: string;
-    if (isUpdate && existing) {
-      if (input.newId !== undefined && /[\/\\]|\.\./.test(String(input.newId))) {
-        throw new Error("非法的技能标识，不允许包含路径符号");
-      }
-      const requestedNewId =
-        input.newId !== undefined ? normalizeCustomSkillSlug(input.newId, "") : existing.id;
-      if (!requestedNewId || !isValidCustomSkillId(requestedNewId)) {
-        throw new Error("无效的技能标识（slug）");
-      }
-      if (requestedNewId !== existing.id && all.some((s) => s.id === requestedNewId)) {
-        throw new Error(`技能标识「${requestedNewId}」已存在，请换一个标识`);
-      }
-      targetId = requestedNewId;
-    } else {
-      const explicitSlug = input.newId || input.slug || input.id;
-      if (explicitSlug && /[\/\\]|\.\./.test(String(explicitSlug))) {
-        throw new Error("非法的技能标识，不允许包含路径符号");
-      }
-      const baseSlug = normalizeCustomSkillSlug(explicitSlug || name);
-      if (explicitSlug && all.some((s) => s.id === baseSlug)) {
-        throw new Error(`技能标识「${baseSlug}」已存在`);
-      }
-      let candidate = baseSlug;
-      let idx = 2;
-      while (all.some((s) => s.id === candidate)) {
-        candidate = `${baseSlug.slice(0, 56)}-${idx++}`;
-      }
-      targetId = candidate;
-    }
+    const occupied = (id: string) => Boolean(
+      all.some(skill => skill.id === id) ||
+      fs.lstatSync(path.join(rootDir, id), { throwIfNoEntry: false }) ||
+      fs.lstatSync(path.join(rootDir, id + ".md"), { throwIfNoEntry: false })
+    );
+    const requested = String(input.newId ?? (existing ? "" : input.slug || input.id || "")).trim();
+    if (/[\/\\]|\.\./.test(requested)) throw new Error("非法的技能标识，不允许包含路径符号");
+    const targetId = targetSkillPackageName(name, requested, existing?.id, occupied);
+    if (targetId !== existing?.id && occupied(targetId)) throw new Error(`技能标识「${targetId}」已存在`);
+    if (input.mode === "update" && !existing) throw new Error("未找到待修改的技能");
 
     const scope =
       input.scope !== undefined
@@ -479,6 +475,7 @@ export function createCustomSkillsRepo(
     const nowIso = getIsoNow();
     const nextSkill: CustomSkill = {
       id: targetId,
+      packageFields: existing?.packageFields,
       name,
       icon:
         String(input.icon !== undefined ? input.icon : existing?.icon || "🧩")
@@ -501,38 +498,47 @@ export function createCustomSkillsRepo(
       updatedAt: nowIso,
     };
 
-    const isPackage = Boolean(isUpdate && existing?.isPackage);
-    if (isPackage && existing) {
-      if (existing.id !== targetId) {
-        fs.renameSync(packageDirPath(existing.id), packageDirPath(targetId));
-      }
-      writeTextAtomic(packageSkillFilePath(targetId), serializeCustomSkillMarkdown(nextSkill));
-      const scripts = scanPackageScripts(targetId);
-      return {
-        ...nextSkill,
-        isPackage: true,
-        ...(scripts.length > 0 ? { scripts } : {}),
-        filePath: `custom-skills/${targetId}/SKILL.md`,
-        updated: true,
-      };
+    // Preserve a legacy id until the owner explicitly renames it to a portable slug.
+    if (existing && targetId !== skillPackageName(targetId)) {
+      const legacyPath = existing.isPackage ? packageSkillFilePath(targetId) : skillFilePath(targetId);
+      writeTextAtomic(legacyPath, managedSkillMarkdown(nextSkill));
+      return { ...existing, ...nextSkill, updated: true };
     }
 
-    const nextPath = skillFilePath(targetId);
-    writeTextAtomic(nextPath, serializeCustomSkillMarkdown(nextSkill));
-
-    if (isUpdate && existing && existing.id !== targetId) {
-      const oldPath = skillFilePath(existing.id);
-      if (fs.existsSync(oldPath)) {
-        fs.unlinkSync(oldPath);
-      }
+    // Keep legacy flat consumers working for plain skills. The flat file links to
+    // the package's inode and is retired once a helper script is attached.
+    const keepFlat = !existing || (isUpdate && fs.existsSync(skillFilePath(existing.id)));
+    const oldId = isUpdate && existing ? existing.id : targetId;
+    const targetDir = packageDirPath(targetId);
+    if (isUpdate && existing?.isPackage && oldId !== targetId) {
+      fs.renameSync(packageDirPath(oldId), targetDir);
+    } else if (!existing?.isPackage) {
+      fs.mkdirSync(rootDir, { recursive: true });
+      fs.mkdirSync(targetDir);
     }
+    const out = packageSkillFilePath(targetId);
+    writeTextAtomic(out, managedSkillMarkdown(nextSkill));
+    if (keepFlat) refreshFlatLink(targetId);
+    if (oldId !== targetId) fs.rmSync(skillFilePath(oldId), { force: true });
+    const scripts = scanPackageScripts(targetId);
+    return { ...nextSkill, isPackage: true, ...(scripts.length ? { scripts } : {}),
+      filePath: `custom-skills/${targetId}/SKILL.md`, updated: isUpdate };
+  }
 
-    return {
-      ...nextSkill,
-      isPackage: false,
-      filePath: `custom-skills/${targetId}.md`,
-      updated: isUpdate,
-    };
+  function refreshFlatLink(id: string): void {
+    const flat = skillFilePath(id);
+    const temp = `${flat}.${process.pid}.link`;
+    try {
+      try {
+        fs.linkSync(packageSkillFilePath(id), temp);
+      } catch (error: any) {
+        if (!["ENOTSUP", "EOPNOTSUPP", "EPERM", "EXDEV"].includes(error?.code)) throw error;
+        fs.copyFileSync(packageSkillFilePath(id), temp, fs.constants.COPYFILE_EXCL);
+      }
+      fs.renameSync(temp, flat);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
   }
 
   function toggleCustomSkill(selector: unknown, enabled?: boolean): CustomSkill {
@@ -551,7 +557,8 @@ export function createCustomSkillsRepo(
     const targetPath = isPkg
       ? packageSkillFilePath(existing.id)
       : skillFilePath(existing.id);
-    writeTextAtomic(targetPath, serializeCustomSkillMarkdown(updated));
+    writeTextAtomic(targetPath, managedSkillMarkdown(updated));
+    if (isPkg && fs.existsSync(skillFilePath(existing.id))) refreshFlatLink(existing.id);
     return {
       ...updated,
       isPackage: isPkg,
@@ -605,7 +612,7 @@ export function createCustomSkillsRepo(
       };
       writeTextAtomic(
         packageSkillFilePath(existing.id),
-        serializeCustomSkillMarkdown(promoted)
+        managedSkillMarkdown(promoted)
       );
       const legacyFile = skillFilePath(existing.id);
       if (fs.existsSync(legacyFile)) {
@@ -614,6 +621,7 @@ export function createCustomSkillsRepo(
     }
 
     writeTextAtomic(targetPath, content);
+    fs.rmSync(skillFilePath(existing.id), { force: true });
     const st = fs.statSync(targetPath);
     const updatedSkill = getCustomSkill(existing.id)!;
     return {
@@ -650,6 +658,27 @@ export function createCustomSkillsRepo(
     };
   }
 
+  function readCustomSkillResource(id: string, relative: string): string {
+    const parts = relative.split("/");
+    if (!["references", "assets"].includes(parts[0]) || parts.length < 2 ||
+        parts.some((s) => !s || s === "." || s === ".." || /[\\:\x00-\x1f]/.test(s))) {
+      throw new Error("资源路径必须位于技能的 references/ 或 assets/ 内");
+    }
+    const target = rejectSymlink(path.join(packageDirPath(id), ...parts));
+    const fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1 || st.size > MAX_SCRIPT_BYTES) throw new Error("仅支持 128 KiB 以内的普通文本文件");
+      const buffer = Buffer.alloc(st.size);
+      const count = fs.readSync(fd, buffer);
+      const bytes = buffer.subarray(0, count);
+      if (bytes.includes(0)) throw new Error("仅支持 UTF-8 文本资源");
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
   function deleteCustomSkillScript(
     selector: unknown,
     scriptName: unknown
@@ -677,6 +706,7 @@ export function createCustomSkillsRepo(
     deleteCustomSkill,
     saveCustomSkillScript,
     readCustomSkillScript,
+    readCustomSkillResource,
     deleteCustomSkillScript,
   };
 }

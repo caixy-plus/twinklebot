@@ -122,6 +122,8 @@ npm run cli -- "帮我整理今天的发布日志"
 
 ## 开发者参考
 
+运行时的共享或专属规则、HTTP 生命周期钩子和 SKILL.md 技能包的用法见[智能体扩展说明](docs/agent-extensions.md)。
+
 <details>
 <summary><b>系统架构概览</b></summary>
 

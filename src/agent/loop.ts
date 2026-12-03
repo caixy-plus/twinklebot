@@ -119,6 +119,7 @@ import {
   runPostTurnExperienceReflection,
   type TurnTraceEntry,
 } from "./experience-reflector.js";
+import { dispatchOperatorHooks, loadOperatorHooks } from "./operator-hooks.js";
 import { createTurnHookState, runPreToolHooks, runPostToolHooks } from "./hooks.js";
 import { USD_TO_CNY } from "./pricing.js";
 import { stripVaultItemSecret } from "../store/index.js";
@@ -1175,6 +1176,7 @@ async function runTaskInner({
         : [];
     const scopedRuntimeConfig: Record<string, any> = {
       ...config,
+      dataDir: store?.dataDir || config.dataDir,
       ...(botWriteRoots.length > 0 ? { writeRoots: botWriteRoots } : {}),
       ...(baseWorkspaceRoot ? { baseWorkspaceRoot } : {}),
       ...(botWorkspaceRoot ? { botWorkspaceRoot } : {}),
@@ -1922,11 +1924,32 @@ async function runTaskInner({
     let turnToolErrors = 0;
     const turnTraceEntries: TurnTraceEntry[] = [];
     const turnHookState = createTurnHookState();
+    const operatorHooks = loadOperatorHooks(process.env,
+      [...rawConfiguredWriteRoots, store?.dataDir || config.dataDir].filter(Boolean));
+    const dispatchTool = async <T>(toolName: string, execute: () => T | Promise<T>): Promise<T> => {
+      try {
+        return await execute();
+      } catch (error) {
+        // A thrown exception never reaches the ordinary tool-result post hook.
+        if (operatorHooks.length && !ctrl.signal.aborted) {
+          await dispatchOperatorHooks(operatorHooks, "PostToolUseFailure", toolName, sessionId, ctrl.signal);
+        }
+        throw error;
+      }
+    };
+    const addOperatorContext = async (toolName: string, result: any) => {
+      const failed = result?.error || result?.ok === false || (typeof result?.exit_code === "number" && result.exit_code !== 0);
+      const { context } = await dispatchOperatorHooks(operatorHooks,
+        failed ? "PostToolUseFailure" : "PostToolUse", toolName, sessionId, ctrl.signal);
+      if (!context) return result;
+      return { ...result, _hook_context: scrubTurnSecretsInText(context) };
+    };
     const attachPostHookDiagnostics = (
       currentStepNo: number,
       toolName: string,
       toolArgs: Record<string, any> | undefined,
-      rawResult: any
+      rawResult: any,
+      browserMode?: string
     ) => {
       const rawErr =
         rawResult && typeof rawResult === "object"
@@ -1959,6 +1982,7 @@ async function runTaskInner({
           toolName,
           args: toolArgs || {},
           stepNo: currentStepNo,
+          browserMode,
           botWorkspaceRoot,
           isExternalChannel: Boolean(userMeta?.channelMeta),
         },
@@ -2227,7 +2251,8 @@ async function runTaskInner({
         enableBotTools,
         isAdminBot: Boolean(sessionObj?.isAdmin),
         deployEnv: config?.deployEnv || "local",
-        smartRouterActive: Boolean(smart),
+        // Planner fallback changes this step's tools, not the Bot's standing instructions.
+        smartRouterActive: smartCandidate && typeof model?.planTurn === "function",
         hostExecutionMode,
         policy: settings.policy || config.policy,
         browserAutomationMode:
@@ -3016,15 +3041,38 @@ async function runTaskInner({
           continue;
         }
 
+        if (operatorHooks.length) {
+          const { deny } = await dispatchOperatorHooks(operatorHooks, "PreToolUse", call.name, sessionId, ctrl.signal);
+          if (ctrl.isPaused?.()) await ctrl.waitIfPaused();
+          if (ctrl.stopped) {
+            setStatus("stopped");
+            return { status: "stopped", text: "" };
+          }
+          if (ctrl.hasSteeredMessages() || deny) {
+            const blocked = deny
+              ? { ok: false, blocked_by_hook: true, error: scrubTurnSecretsInText(deny) }
+              : { error: "skipped due to user's new follow-up message" };
+            emitTagged({ type: "result", callId: call.id, name: call.name, result: blocked });
+            history.push(...toolResultSteps(call, blocked, null));
+            if (deny) {
+              consecutiveErrors += 1;
+              if (smart) recordToolOutcome(smart.runtime, { name: call.name, args: call.args, result: blocked });
+              if (BATCHED_GUI_ACTIONS.has(call.name) || isBrowserAutomationTool(call.name)) abortRemainingGuiBatch = true;
+            }
+            continue;
+          }
+        }
+
         // Smart Router v2: model self-escalation request (handled host-side, no executor round-trip)
         if (call.name === "route_escalate") {
           fullToolsUnlocked = true;
-          const escResult = smart
+          let escResult = await dispatchTool(call.name, () => smart
             ? requestEscalation(smart.runtime, call.args || {}, {
                 budget: smart.budget,
                 deepCap: smart.deepCap,
               })
-            : { ok: false, granted: false, reason: "智能路由未启用" };
+            : { ok: false, granted: false, reason: "智能路由未启用" });
+          if (operatorHooks.length) escResult = await addOperatorContext(call.name, escResult);
           emitTagged({
             type: "result",
             callId: call.id,
@@ -3106,7 +3154,7 @@ async function runTaskInner({
             vaultRef: string;
             secretsToRedact: Array<{ value: string; replacement: string }>;
           }> = [];
-          const collabResult: any = await runBotCollabTool(call.name, call.args, {
+          const collabResult: any = await dispatchTool(call.name, () => runBotCollabTool(call.name, call.args, {
             store,
             model,
             executor,
@@ -3157,7 +3205,7 @@ async function runTaskInner({
             broadcastGlobal,
             onDispatchBotTurn,
             onDispatchGroupTurn,
-          });
+          }));
           if (capturedInCall.length > 0) {
             const allPairs: SecretRedactionPair[] = [];
             const seenSecretVals = new Set<string>();
@@ -3322,12 +3370,13 @@ async function runTaskInner({
 
           const scrubbedCollabResult = scrubDeepWithTurnAndVaultSecrets(collabResult);
 
-          const modelCollabResult = attachPostHookDiagnostics(
+          let modelCollabResult = attachPostHookDiagnostics(
             stepNo,
             call.name,
             call.args,
             scrubbedCollabResult
           );
+          if (operatorHooks.length) modelCollabResult = await addOperatorContext(call.name, modelCollabResult);
           const displayCollab = truncateForDisplay(modelCollabResult);
           emitTagged({
             type: "result",
@@ -3369,7 +3418,9 @@ async function runTaskInner({
         const needsScreenLock =
           SCREEN_REQUIRED_TOOLS.has(call.name) && !useLocalBrowser;
 
-        const executeApprovedCall = async (approvedByUser = false): Promise<{ result: any; screenshot: Buffer | null }> => {
+        let dispatched = false;
+        const performApprovedCall = async (approvedByUser: boolean): Promise<{ result: any; screenshot: Buffer | null }> => {
+          dispatched = true;
           executedToolCount += 1;
           recentExecutedTools.push(call.name);
           if (isHostTool(call.name)) {
@@ -3517,6 +3568,8 @@ async function runTaskInner({
           }
           return sandboxOut;
         };
+        const executeApprovedCall = (approvedByUser: boolean) =>
+          dispatchTool(call.name, () => performApprovedCall(approvedByUser));
 
         const DRAFT_REUSE_ELIGIBLE_TOOLS = new Set([
           "browser_click",
@@ -3712,7 +3765,8 @@ async function runTaskInner({
         }
 
         toolResult = scrubDeepWithTurnAndVaultSecrets(toolResult);
-        toolResult = attachPostHookDiagnostics(stepNo, call.name, call.args, toolResult);
+        toolResult = attachPostHookDiagnostics(stepNo, call.name, call.args, toolResult, policyConfig.browserAutomationMode);
+        if (dispatched && operatorHooks.length) toolResult = await addOperatorContext(call.name, toolResult);
         const displayResult = truncateForDisplay(toolResult);
         emitTagged({
           type: "result",

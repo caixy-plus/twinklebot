@@ -1,3 +1,4 @@
+import { formatSkillDocument, targetSkillPackageName } from "../../../shared/agent-skill-format.js";
 import {
   memo,
   useEffect,
@@ -1167,14 +1168,8 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
 
   const buildCustomPreviewMd = () => {
     const name = csName.trim() || t("skills.customUnnamedFallback");
-    const slug =
-      csSlug.trim() ||
-      editingCustomSkillId ||
-      name
-        .toLowerCase()
-        .replace(/[^a-z0-9-]+/g, "-")
-        .replace(/^-+|-+$/g, "") ||
-      "custom-skill";
+    const slug = targetSkillPackageName(name, csSlug.trim(), editingCustomSkillId || undefined,
+      id => customSkills.some((s: any) => s.id === id));
     const icon = csIcon.trim() || "⚡";
     const desc = csDesc.trim() || t("skills.customDescMissingFallback");
     const body = csInstructions.trim() || t("skills.customBodyMissingFallback");
@@ -1182,20 +1177,17 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
       ? customSkills.find((s: any) => s.id === editingCustomSkillId)
       : null;
     const createdBy = existing?.createdBy === "bot" ? "bot" : "user";
-    const lines = [
-      "---",
-      `id: ${slug}`,
-      `name: ${name}`,
-      `icon: ${icon}`,
-      `description: ${desc}`,
-      `enabled: ${csEnabled}`,
-      `createdBy: ${createdBy}`,
-    ];
-    if (existing?.createdByBotName) {
-      lines.push(`createdByBotName: ${existing.createdByBotName}`);
-    }
-    lines.push("---", "", body);
-    return lines.join("\n");
+    return formatSkillDocument({
+      name: slug,
+      description: desc,
+      metadata: {
+        "twinklebot-name": name,
+        "twinklebot-icon": icon,
+        "twinklebot-enabled": String(csEnabled),
+        "twinklebot-createdBy": createdBy,
+        ...(existing?.createdByBotName ? { "twinklebot-createdByBotName": existing.createdByBotName } : {}),
+      },
+    }, body);
   };
 
   const handleSaveCustomSkill = async (e: FormEvent) => {

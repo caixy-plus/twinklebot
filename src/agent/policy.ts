@@ -711,6 +711,13 @@ function isPathDenied(filePath: unknown, dataDir?: string): boolean {
   const resolved = normalizeCandidatePath(filePath);
   if (!resolved) return false;
   const resolvedLower = resolved.toLowerCase();
+  const hookSettingsFile = process.env.TWINKLEBOT_HOOK_SETTINGS_FILE?.trim();
+  if (hookSettingsFile && path.isAbsolute(hookSettingsFile) &&
+      resolvedLower === normalizeCandidatePath(hookSettingsFile).toLowerCase()) return true;
+  if (dataDir) {
+    const rulesRoot = path.resolve(dataDir, "agent-rules").toLowerCase();
+    if (resolvedLower === rulesRoot || resolvedLower.startsWith(rulesRoot + path.sep)) return true;
+  }
 
   for (const deniedDir of DENIED_DIRS) {
     const deniedLower = deniedDir.toLowerCase();

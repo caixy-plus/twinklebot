@@ -1,0 +1,1 @@
+Ground host actions in the latest observation. Discover the app and window, then use the element or pixel reference accepted by the live tool schema. Prefer background interaction; use foreground focus only when required. Do not target TwinkleBot itself (`com.twinklebot.desktop`).

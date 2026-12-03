@@ -5,7 +5,7 @@
   "entries": [
     {
       "path": "app-capabilities.md",
-      "sha256": "1a314e3c07f0b221bb416fbf46afd48fce10a531aded6cd1eefdf3b7dab4c32d",
+      "sha256": "eb7d9a0fdac161432675d7d13b656ccd11a3277a901cecd975e17e6c5612a77f",
       "kind": "system"
     },
     {
@@ -65,7 +65,7 @@
     },
     {
       "path": "dual-computer.md",
-      "sha256": "0f8b0c2b00ee2f01c58fef1ad02ae5e091bcd336d26e9dcf3e4f0dd89d37e487",
+      "sha256": "dfc36c30968001c39ad901e7351d1742806a2ad2d5f869d33f00977ab61a0dfc",
       "kind": "system"
     },
     {
@@ -75,12 +75,12 @@
     },
     {
       "path": "knowledge/chat-cards-and-workflows.md",
-      "sha256": "967addbf729aaf0c8867569b7cf4148a82df43988ac8067c81c0a331980a9b68",
+      "sha256": "1e394a5a6007f5cba7b09359e33e72b4649d21c493fa2b30e98eaf2089841ad4",
       "kind": "knowledge"
     },
     {
       "path": "knowledge/computers-and-memory.md",
-      "sha256": "4de6c9f9a210f5e37eb49be45f71fb0ecb0ac6a1a79d6d05ef30ba031c034095",
+      "sha256": "4d74f24fd671ce5c9a8bdbffa5836446e5ad865de1bccf352d6b21ccd32e3430",
       "kind": "knowledge"
     },
     {
@@ -100,12 +100,12 @@
     },
     {
       "path": "memory-and-skills.md",
-      "sha256": "cf9d63ea661045fb190ee552a89195d8e3f02d1cfa4250bc77dd282a7a63fe35",
+      "sha256": "89d3561962393d7a92d5f374dc900268d1c8a9f6d987172cebf0e16f52447980",
       "kind": "system"
     },
     {
       "path": "safety-and-style.md",
-      "sha256": "3b3e322042378bf468f1924b14e3b825b3a83359724994f63840ab480983e86f",
+      "sha256": "8a4a23712664c461e64710792a1b4acebe963f40af5be1769233390e3842caab",
       "kind": "system"
     },
     {
@@ -130,37 +130,37 @@
     },
     {
       "path": "system/capabilities-browser.md",
-      "sha256": "72961c5e07845f3ead554442feb0519d3001b21171240406750f4616cce2eab3",
+      "sha256": "72b6b9d2c8e5922d4b30fb4a0bc01ab9098af0570c02d44bb9bcb840357c5939",
       "kind": "system"
     },
     {
       "path": "system/capabilities-host.md",
-      "sha256": "1fdb1a53f47db74dfe34592527308a40c73a75021d8d485748bf89ed40f86ffe",
+      "sha256": "0aab20fc35aa870be80ad701ae25b0047c410c1c4c85a0517cc1f57aea96a80f",
       "kind": "system"
     },
     {
       "path": "system/capabilities-image.md",
-      "sha256": "3d9a86bd03c174215fac70e48b8028db09be98ffb575ebef4b62ee397134444a",
+      "sha256": "696810ff877a88b5fac14d45b7347b23631ceaef2fc298fb304018a1f209e4c3",
       "kind": "system"
     },
     {
       "path": "system/capabilities-mail.md",
-      "sha256": "e9400ba04f415d0455acf0f00c166e15d24f5c0efa7b98a1678ff19295272a7e",
+      "sha256": "a9a4dffb4e35813731ba3dbd442b6b801e2635bf7b62c314cd0ba0afb2765c06",
       "kind": "system"
     },
     {
       "path": "system/capabilities-mcp.md",
-      "sha256": "48ab632d4a331a07d35f5971ac0c27c0d3001886b9933ede00a577d3d2290adf",
+      "sha256": "da683b3643507d839fc89f3fa595c13108ef6335d21415412ddc1b7fec681b13",
       "kind": "system"
     },
     {
       "path": "system/capabilities-routing.md",
-      "sha256": "961d728149fb66d5499fba955decec5e577a0b8d2a593775e9cbbaeec2fe4750",
+      "sha256": "cf30dc06f3b40aa65d06b97a6e0be7d14dd5d22897c9b29278122bb20de02ddc",
       "kind": "system"
     },
     {
       "path": "system/capabilities-vault.md",
-      "sha256": "88cfc3192e2ac45f2a40605e05e9c5e053fe0d6df15ff27ad8b2c9378163f9a4",
+      "sha256": "c052065fba053c2b372931404f5ef14a0856a5928d557bf7b64dd76ac6c7e0ee",
       "kind": "system"
     },
     {
@@ -170,12 +170,12 @@
     },
     {
       "path": "system/workspace-desktop.md",
-      "sha256": "994729b9d657378bdd22c36336860d1fd71926a052c7bd82b5f6ab3789fd63e1",
+      "sha256": "d27f7019a405df19071afcbb77e09d2d930b6ca4265a98473cbe6716c9a8172b",
       "kind": "system"
     },
     {
       "path": "web-grounding.md",
-      "sha256": "f7f94c41cc6934da2037a422c5c0d69739ceec44e782726c8c8c9f98d5f26f0c",
+      "sha256": "e3ece0a295ac9210e766b4fe4943efcc84aebe36d6122d37211cbd5dbc45b653",
       "kind": "system"
     }
   ]

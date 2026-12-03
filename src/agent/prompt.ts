@@ -1,80 +1,38 @@
 import path from "node:path";
-import type { McpDiscoveredToolSummary, McpRuntimeProfile } from "../lib/mcp-client.js";
+import fs from "node:fs";
+import { createBotSkillIndexEntry } from "./builtin-skills.js";
+import { readOperatorRules } from "./runtime-rules.js";
+import type { McpRuntimeProfile } from "../lib/mcp-client.js";
 import { renderPromptTemplate } from "./prompt-loader.js";
 import { renderPromptSection } from "./prompt-registry.js";
 
 export const MAX_PROMPT_MEMORY_SECTION_CHARS = 2500;
 export const MAX_PROMPT_VAULT_ITEMS = 20;
 export const MAX_PROMPT_VAULT_SECTION_CHARS = 1800;
-export const PROMPT_BUDGET_SOFT_LIMIT_CHARS = 21500;
+// Regression budget for the bundled admin instructions, before user-authored context.
+export const PROMPT_BUDGET_SOFT_LIMIT_CHARS = 5500;
 
 export function buildKimiCuPromptSection(
   profile?: McpRuntimeProfile | null,
   autoAuditEnabled = true
 ): string {
   const tools = Array.isArray(profile?.tools) ? profile.tools : [];
-  const byName = new Map<string, McpDiscoveredToolSummary>(
-    tools.map((t) => [t.name, t])
-  );
-  const verLabel = profile?.serverInfo?.version
-    ? ` (${profile.serverInfo.name || "kimi-cu"} v${profile.serverInfo.version}, ${tools.length} live tools)`
-    : "";
-  const rc = profile?.runtimeCapabilities || null;
-  const rtTags: string[] = [];
-  if (rc && typeof rc === "object") {
-    if (typeof rc.input_mode === "string" && rc.input_mode) rtTags.push(rc.input_mode);
-    if (rc.moves_real_pointer === false) rtTags.push("cursor-safe");
-    if (rc.state_diff === true) rtTags.push("state-diff");
-    if (rc.supports_rich_paste === true) rtTags.push("rich-paste");
-    if (rc.foreground_fallback_supported === true) rtTags.push("foreground-fallback");
-  }
-  const rtLine = rtTags.length > 0 ? ` Runtime capabilities: ${rtTags.join(", ")}.` : "";
-
-  const clickParams = byName.get("click")?.params || [];
-  const usesLegacyElementId =
-    clickParams.includes("element_id") && !clickParams.includes("index");
-
-  const hasTool = (name: string) => (byName.size === 0 ? true : byName.has(name));
-
-  const locateTools = ["`mcp__kimi_cu__list_apps`"];
-  if (hasTool("list_windows")) locateTools.push("`mcp__kimi_cu__list_windows`");
-  if (hasTool("launch_app")) locateTools.push("`mcp__kimi_cu__launch_app`");
-
-  const observeTools = ["`mcp__kimi_cu__get_app_state`"];
-  if (hasTool("get_window_state")) observeTools.push("`mcp__kimi_cu__get_window_state`");
-  if (byName.has("subscribe_system_state") && byName.has("get_system_state")) {
-    observeTools.push("`mcp__kimi_cu__subscribe_system_state`/`get_system_state`");
-  }
-
-  const groundingText = usesLegacyElementId
-    ? "`snapshot_id` + `element_id` (preferred) or `screenshot_id` + `point`"
-    : "`snapshot_id` + `index` (AX element index from latest `get_app_state`, preferred) or `screenshot_id` + `x`, `y` (pixel coordinates, plus `window_id` when targeting a specific window)";
-
-  const actExtras: string[] = [];
-  if (hasTool("paste")) {
-    actExtras.push(
-      "Prefer `mcp__kimi_cu__paste` (supports background/rich paste and CJK text when `type_text` cannot verify AX insertion) before `mcp__kimi_cu__press_key` in a subsequent turn"
-    );
-  }
-  if (byName.has("drag_paths")) {
-    actExtras.push("use `mcp__kimi_cu__drag_paths` for multi-stroke drags");
-  }
-  if (byName.has("js")) {
-    actExtras.push(
-      "legacy `mcp__kimi_cu__js` is available on this runtime for batched `@kimi/cu` scripting"
-    );
-  }
-
+  const server = profile?.serverInfo;
   const lines = [
-    `- KimiCU macOS GUI Control${verLabel} (\`mcp__kimi_cu__*\` — Optional Platform Skill ACTIVE): Controls macOS desktop apps in the background WITHOUT moving or hijacking the user's physical mouse cursor!${rtLine} Follow these Grounding & Forward-Compatibility Rules:`,
-    `  1. Discover apps/windows first via ${locateTools.join(", ")} (never guess bundle IDs).`,
-    `  2. Observe state via ${observeTools.join(", ")} (returns \`snapshot_id\` and/or \`screenshot_id\`; use \`rect\` crop when dense UI is downscaled).`,
-    `  3. Act with schema-exact Grounding IDs: pass ${groundingText} to \`mcp__kimi_cu__click\` / \`type_text\` / \`scroll\` / \`set_value\`.${actExtras.length > 0 ? " " + actExtras.join("; ") + "." : ""} Always follow each live ` + "`mcp__kimi_cu__*`" + ` tool's declared JSON schema and parameter names rather than guessing unavailable tools or parameters.`,
-    `  4. Background-first & Safety: avoid \`activate: true\` or \`mcp__kimi_cu__activate_window\` unless foreground focus is strictly required, NEVER target \`com.twinklebot.desktop\`${autoAuditEnabled ? ", and omit `risk` for normal app clicks/typing/saving while passing `risk: \"high\"` only on the final irreversible Send/Pay/Delete action" : ""}.`,
+    `KimiCU macOS GUI control${server?.version ? ` (${server.name || "kimi-cu"} v${server.version})` : ""}:`,
+    fs.readFileSync(new URL("./rules/kimi-cu/AGENTS.md", import.meta.url), "utf8").trim(),
   ];
-  if (tools.length > 0) {
-    lines.push(`  - Live discovered tools (${tools.length}): ${tools.map((t) => t.name).join(", ")}.`);
+  if (tools.length) {
+    lines.push("Live tools: " + tools.map(tool => tool.fullName || `mcp__kimi_cu__${tool.name}`).join(", "));
+    const click = tools.find(tool => tool.name === "click");
+    if (click?.params.length) lines.push("Click fields: " + click.params.map(key => `\`${key}\``).join(", "));
+  } else if (!profile) {
+    lines.push("If listed, use `mcp__kimi_cu__list_apps` and `mcp__kimi_cu__get_app_state` for current snapshot_id or screenshot_id.");
   }
+  const capabilities = profile?.runtimeCapabilities;
+  if (capabilities?.input_mode) lines.push("Input mode: " + capabilities.input_mode);
+  if (capabilities?.moves_real_pointer === false) lines.push("The physical pointer remains free.");
+  if (autoAuditEnabled) lines.push('Reserve `risk: "high"` for the final irreversible action.');
   if (profile?.instructions) {
     lines.push(`  - Server instructions: ${String(profile.instructions).slice(0, 1200)}`);
   }
@@ -373,6 +331,10 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
         addedLine,
       })
     );
+    const { selector, description } = createBotSkillIndexEntry();
+    sections.push(
+      `Built-in workflow: \`${selector}\` — ${description}\nRead a matching workflow via custom_skill_manage(action: "get", skill: "<selector>") before doing that work.`
+    );
 
     sections.push(renderPromptSection("system/capabilities-vault.md", "vault_guidance"));
 
@@ -449,7 +411,7 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       })
       .join("\n");
     sections.push(
-      `Shared Custom Workflow Skills (Progressive Disclosure Index):\n${skillIndexLines}\n- IMPORTANT: Only lightweight summaries are shown above. Whenever a user request matches or invokes one of these skills, ALWAYS call \`custom_skill_manage(action: "get", skill: "<id>")\` FIRST to load its full \`SKILL.md\` workflow instructions and bundled script paths before executing.`
+      `Shared Custom Workflow Skills (Progressive Disclosure Index):\n${skillIndexLines}\n- For a matching skill, call \`custom_skill_manage(action: "get", skill: "<id>")\` to read its SKILL.md before use.`
     );
   }
 
@@ -468,7 +430,7 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       })
       .join("\n");
     sections.push(
-      `Official Store Workflow Skills (Progressive Disclosure Index):\n${promptStoreLines}\n- IMPORTANT: Only lightweight summaries are shown above. Whenever a user request matches or invokes one of these official workflow skills, call \`custom_skill_manage(action: "get", skill: "<id>")\` first to load its full workflow instructions before executing.`
+      `Official Store Workflow Skills (Progressive Disclosure Index):\n${promptStoreLines}\n- For a matching store skill, call \`custom_skill_manage(action: "get", skill: "<id>")\` to read its instructions.`
     );
   }
 
@@ -515,6 +477,9 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       `Your Scheduled Routines (${botName} — Managed via \`schedule_manage\`, shown under "即将进行"):\n${schedLines}`
     );
   }
+
+  const operatorRules = readOperatorRules(config.dataDir, botIdentity?.id);
+  if (operatorRules) sections.push(operatorRules);
 
   return sections.join("\n\n");
 }

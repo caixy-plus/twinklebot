@@ -122,6 +122,8 @@ npm run cli -- "Summarize today's release notes"
 
 ## For Developers
 
+Configure runtime rules, lifecycle hooks, and portable workflow skills in the [agent extensions guide](docs/agent-extensions.md) and [HTTP hook reference](docs/agent-hooks.md).
+
 <details>
 <summary><b>Architecture Overview</b></summary>
 

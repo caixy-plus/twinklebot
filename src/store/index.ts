@@ -1652,6 +1652,7 @@ export function createStore(dataDir: string) {
     deleteCustomSkill: customSkillsRepo.deleteCustomSkill,
     saveCustomSkillScript: customSkillsRepo.saveCustomSkillScript,
     readCustomSkillScript: customSkillsRepo.readCustomSkillScript,
+    readCustomSkillResource: customSkillsRepo.readCustomSkillResource,
     deleteCustomSkillScript: customSkillsRepo.deleteCustomSkillScript,
     listExperienceProposals,
     addExperienceProposal,

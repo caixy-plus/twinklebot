@@ -22,6 +22,12 @@ platforms: [desktop, mobile, web]
 2. 本机 Chrome Headless：临时空白 Profile，无个人登录态，不占虚拟屏幕、不在 noVNC 显示。
 3. 本机 Chrome Debug：独立调试 Profile（默认端口 9223），可在宿主机窗口登录后复用，日常浏览器资料隔离。
 
+### 浏览器与沙盒操作
+
+沿用已打开的标签页，通过 `browser_wait` 等待状态变化。跨域框架或画布隐藏目标时，先确认浏览器实际所在的电脑，再截屏或请求接管。本机 Headless 需要可见窗口时，可切换到 Bot 电脑 Chrome 或本机 Chrome Debug。
+
+沙盒已安装 Chrome 和 Firefox，可用 `browser_snapshot(url)` 或 `open_url(url)` 打开。通过 shell 在桌面启动后台 GUI 程序时，使用 `DISPLAY=:1 nohup <app> >/dev/null 2>&1 &` 让程序在调用结束后继续运行。
+
 ## 专属记忆、全局记忆、定时任务与资料库
 
 右栏「专属记忆」可启停或编辑当前 Bot 规则；「设置 → 通用 → 全局共享记忆」适用于所有 Bot。明确要求记住的内容直接保存，对话结束也可静默提炼长期事实、去重。

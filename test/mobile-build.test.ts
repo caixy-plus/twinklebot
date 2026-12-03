@@ -14,6 +14,7 @@ test("package.json keeps pure-JS runtime dependencies only and defines mobile sc
     "@google/genai",
     "@larksuiteoapi/node-sdk",
     "grammy",
+    "js-yaml",
   ]);
   assert.ok(pkg.scripts["mobile:build:web"]);
   assert.ok(pkg.scripts["mobile:sync"]);

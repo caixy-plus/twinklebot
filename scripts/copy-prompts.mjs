@@ -34,6 +34,15 @@ function copyDirRecursive(srcDir, outDir) {
   }
 }
 
+// These Core assets ship beside the worker, outside the separately replaceable prompt pack.
+export function stageCoreAgentAssets(outDir) {
+  for (const name of ["rules", "skills"]) {
+    const target = path.join(outDir, name);
+    fs.rmSync(target, { recursive: true, force: true });
+    copyDirRecursive(path.join(ROOT, "src", "agent", name), target);
+  }
+}
+
 function copyFlatMarkdownAssets(srcDir, outDir) {
   if (!fs.existsSync(srcDir)) return;
   fs.rmSync(outDir, { recursive: true, force: true });
@@ -124,4 +133,5 @@ if (
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
 ) {
   stagePromptsBundle({ mirrorKnowledge: true });
+  stageCoreAgentAssets(path.join(ROOT, "dist-server", "src", "agent"));
 }

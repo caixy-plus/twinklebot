@@ -59,7 +59,9 @@
     "e2e:report:archive": "node .agents/skills/twinklebot-e2e/scripts/generate-report.mjs --archive",
     "hooks:install": "git config core.hooksPath .githooks",
     "eval:harness": "npm run build:ts && node scripts/eval-harness.mjs",
-    "test:integration": "npm run test:py && npm test && npm run test:e2e:chrome"
+    "test:integration": "npm run test:py && npm test && npm run test:e2e:chrome",
+    "skills:sync": "node scripts/sync-store-skill-packages.mjs --write",
+    "prebuild:ts": "node scripts/sync-store-skill-packages.mjs"
   },
   "build": {
     "appId": "com.twinklebot.desktop",
@@ -165,7 +167,8 @@
   "dependencies": {
     "@google/genai": "^2.29.1",
     "@larksuiteoapi/node-sdk": "^1.77.0",
-    "grammy": "^1.48.0"
+    "grammy": "^1.48.0",
+    "js-yaml": "^4.3.2"
   },
   "devDependencies": {
     "@capacitor/android": "^8.6.2",

@@ -96,7 +96,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "create_bot",
     description:
-      "Create a brand-new specialist Bot with its own name, mascot shape/color, and dedicated role instructions, optionally sending it an initial task handoff message.",
+      "Create a specialist Bot. Before drafting roles, load the built-in workflow once per task with custom_skill_manage(action: \"get\", skill: \"builtin/create-bot\").",
     parameters: {
       type: "object",
       properties: {
@@ -106,7 +106,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
         },
         role_prompt: {
           type: "string",
-          description: "Dedicated system persona and responsibilities for this Bot.",
+          description: "Brief standing remit and requested deliverable, usually one or two sentences. Preserve user-specified constraints; leave one-off tasks to initial_message.",
         },
         shape: {
           type: "string",
@@ -716,7 +716,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "custom_skill_manage",
     description:
-      "Manage TwinkleBot's Custom Workflow Skills (`SKILL.md` playbooks & optional bundled `scripts/` stored in `custom-skills/`): list, get (load full SKILL.md instructions & scripts on demand), create, update, toggle (enable/disable), delete, or save/read/delete helper scripts (`save_script` | `read_script` | `delete_script`). Use this tool for reusable multi-step workflows, SOPs, templates, or deterministic scripts — NEVER use it for simple facts/contacts/preferences (use `memory_manage` for those). When asked to create/edit/delete a skill, execute directly and summarize in chat.",
+      "Manage reusable SKILL.md workflows. List metadata, get instructions by ID, read referenced text with read_resource, or manage skills and helper scripts. Store simple facts and preferences with memory_manage.",
     parameters: {
       type: "object",
       properties: {
@@ -731,6 +731,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
             "delete",
             "save_script",
             "read_script",
+            "read_resource",
             "delete_script",
           ],
           description: "Operation to perform on custom skills and their bundled scripts.",
@@ -777,6 +778,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
           items: { type: "string" },
           description: "Optional trigger keywords/phrases for progressive disclosure matching.",
         },
+        resource_path: { type: "string", description: "Relative UTF-8 text path in references/ or assets/ for read_resource." },
         script_name: {
           type: "string",
           description:
@@ -1034,7 +1036,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "bot_manage",
     description:
-      "Manage your own Bot profile or another Bot / Bot Group: update name, dedicated role & persona (`role_prompt`, shown in right sidebar under 「职责与人设」), or mascot shape/color (`action: 'update_profile'`); clone an existing Bot (`action: 'clone'`); or add/remove members in a Bot Group (`action: 'update_group_members'`).",
+      "Manage your own Bot profile or another Bot / Bot Group: update name, dedicated role & persona (`role_prompt`, shown in right sidebar under 「职责与人设」), or mascot shape/color (`action: 'update_profile'`); clone an existing Bot (`action: 'clone'`; consult builtin/create-bot when drafting a new remit); or add/remove members in a Bot Group (`action: 'update_group_members'`).",
     parameters: {
       type: "object",
       properties: {

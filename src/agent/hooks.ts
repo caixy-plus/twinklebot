@@ -20,6 +20,7 @@ export interface ToolHookContext {
   stepNo: number;
   botWorkspaceRoot?: string;
   isExternalChannel?: boolean;
+  browserMode?: string;
 }
 
 export interface PreToolHookResult {
@@ -110,23 +111,30 @@ export function runPreToolHooks(
 function deriveErrorOrContextHint(
   toolName: string,
   result: any,
-  errorText: string
+  errorText: string,
+  browserMode?: string
 ): string | undefined {
   const lowerErr = errorText.toLowerCase();
 
   if (toolName.startsWith("browser_")) {
+    if (browserMode === "bot_computer" && lowerErr.includes("singletonlock")) {
+      return "Bot’s Computer Chrome reported a profile lock. Recover the managed browser with systemctl restart twinklebot-browser.";
+    }
     if (lowerErr.includes("target_id not found") || lowerErr.includes("target not found")) {
       return "提示：错误载荷通常附带当前 live tabs 列表，请直接选用其中的有效 target_id 调用 browser_tabs(action: \"switch\") 或新建标签。";
     }
     if (toolName === "browser_snapshot" && result && typeof result === "object") {
+      const hostBrowser = browserMode === "local_headless" || browserMode === "local_debug";
       if (result.challenge_detected === true) {
+        if (hostBrowser) return "Verification challenge: pause automation. Ask the user to take over visible host Chrome, or switch headless Chrome to a visible browser first.";
         return "提示：检测到人机验证/风控挑战，请立即停止重复刷新，引导用户在「Bot 的电脑」点击「取得控制权」完成验证后再继续。";
       }
       if (
         Array.isArray(result.iframes) &&
         result.iframes.some((f: any) => f && f.cross_origin === true)
       ) {
-        return "提示：页面存在 cross_origin: true iframe；若目标输入框/按钮位于跨源 iframe 内，请直接切换 screenshot → click(x, y) → type_text。";
+        if (hostBrowser) return "A cross-origin iframe is opaque to DOM tools. If its contents are needed, use available controls for visible host Chrome or switch a headless session to a visible browser.";
+        return "提示：页面存在 cross_origin: true iframe；若目标输入框/按钮位于跨源 iframe 内，可用 screenshot 检查目标，再按需点击或输入。";
       }
     }
   }
@@ -259,7 +267,7 @@ export function runPostToolHooks(
     state.recentCalls.splice(0, state.recentCalls.length - MAX_RECENT_CALLS);
   }
 
-  const hint = deriveErrorOrContextHint(ctx.toolName, toolResult, status.errorText);
+  const hint = deriveErrorOrContextHint(ctx.toolName, toolResult, status.errorText, ctx.browserMode);
   const verifyWarning = runPostWriteVerification(ctx, toolResult);
   return {
     ...(hint ? { hint: hint.slice(0, 260) } : {}),

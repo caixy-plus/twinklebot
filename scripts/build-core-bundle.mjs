@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
+import { stageCoreAgentAssets } from "./copy-prompts.mjs";
 import {
   buildWebBundle,
   computeBundleContentHash,
@@ -167,6 +168,8 @@ export async function buildCoreBundle({
       "utf8"
     );
   }
+
+  stageCoreAgentAssets(resolvedOut);
 
   // 2b. Stage Self-Knowledge Docs alongside server-bundle.mjs (`MODULE_DIR/knowledge/*.md`)
   const knowledgeSrc = path.join(promptsSrc, "knowledge");
