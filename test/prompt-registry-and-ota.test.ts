@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -56,6 +57,29 @@ import { judgeContrastivePair } from "../src/agent/harness-evaluator.js";
 const _UP_ONE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = path.basename(_UP_ONE) === "dist-server" ? path.dirname(_UP_ONE) : _UP_ONE;
 const SRC_PROMPTS_DIR = path.join(ROOT, "src", "agent", "prompts");
+
+test("Windows-style Git checkout preserves prompt checksums and packaged agent instructions", (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "twinkle-prompt-crlf-"));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+  git("init", "--quiet");
+  if (fs.existsSync(path.join(ROOT, ".gitattributes"))) {
+    fs.copyFileSync(path.join(ROOT, ".gitattributes"), path.join(repo, ".gitattributes"));
+  }
+  for (const name of ["prompts", "store-skills", "skills", "rules"]) {
+    const relative = path.join("src", "agent", name);
+    fs.cpSync(path.join(ROOT, relative), path.join(repo, relative), { recursive: true });
+  }
+  git("-c", "core.autocrlf=false", "add", ".");
+  fs.rmSync(path.join(repo, "src"), { recursive: true });
+  git("-c", "core.autocrlf=true", "checkout-index", "--all", "--force");
+  const files = git("ls-files", "-z", "--", "src/agent").split("\0").filter(Boolean);
+  for (const file of files) {
+    assert.deepEqual(fs.readFileSync(path.join(repo, file)), fs.readFileSync(path.join(ROOT, file)), file);
+  }
+  const result = preflightValidatePromptDir(path.join(repo, "src/agent/prompts"), "1.1.0");
+  assert.equal(result.ok, true, result.errors.join("; "));
+});
 
 function copyDirSync(src: string, dest: string): void {
   fs.mkdirSync(dest, { recursive: true });
