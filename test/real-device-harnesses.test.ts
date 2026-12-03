@@ -206,12 +206,20 @@ test("E2E catalog registers Layer 1 & Layer 3 opt-in real-device suites cleanly"
   assert.ok(desk, "p3-real-desktop must be registered in catalog.json");
   assert.equal(desk.liveOnly, true);
   assert.equal(desk.realDeviceLayer, "desktop");
-  assert.equal(desk.cases.length, 7);
+  assert.equal(desk.cases.length, 8);
+  assert.ok(
+    desk.cases.some((c: any) => c.id === "P3-DESK-08"),
+    "P3-DESK-08 must be registered in p3-real-desktop"
+  );
 
   assert.ok(andr, "p3-real-android must be registered in catalog.json");
   assert.equal(andr.liveOnly, true);
   assert.equal(andr.realDeviceLayer, "android");
-  assert.equal(andr.cases.length, 7);
+  assert.equal(andr.cases.length, 8);
+  assert.ok(
+    andr.cases.some((c: any) => c.id === "P3-AND-08"),
+    "P3-AND-08 must be registered in p3-real-android"
+  );
 
   assert.equal(typeof readInstalledLiveProviderConfig, "function");
 });

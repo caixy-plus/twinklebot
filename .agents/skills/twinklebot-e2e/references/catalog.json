@@ -356,6 +356,14 @@
           "module": "Electron Prefs & Desktop Control Routes"
         },
         {
+          "id": "P1-ELEC-04",
+          "priority": "P1",
+          "featureTier": "F2",
+          "difficulty": "D3",
+          "title": "Electron 桌面壳 Track A/B 全链路：prompt-ota-v1 / vault-inline-v1 能力宣告、promptOtaStatus、#composer-vault-btn / ⌘⇧K 暂存加密与 #prompt-store-skills-section 渲染",
+          "module": "Electron Track A/B Capabilities & Vault"
+        },
+        {
           "id": "P1-OTA-01",
           "priority": "P1",
           "featureTier": "F1",
@@ -402,8 +410,11 @@
         "src/agent/prompt.ts",
         "src/agent/prompt-loader.ts",
         "src/agent/prompts/*.md",
+        "src/agent/prompts/system/*.md",
+        "src/agent/prompts/auxiliary/*.md",
+        "src/agent/prompts/knowledge/*.md",
+        "src/agent/prompts/manifest.json",
         "src/agent/knowledge-loader.ts",
-        "src/agent/knowledge/*.md",
         "src/agent/scheduler.ts",
         "src/shared/cron.ts",
         "src/lib/file-attachments.ts",
@@ -857,6 +868,14 @@
           "difficulty": "D2",
           "title": "移动端(390×844 dist-web)云端中继账号(:3231 __twinkleRelayIngress)跨源打开 Bot 电脑桌面(noVNC 子资源免 Cookie 401 + WebSocket 鉴权建连)",
           "module": "Mobile Cloud-Relay Bot Computer noVNC"
+        },
+        {
+          "id": "P1-MOB-10",
+          "priority": "P1",
+          "featureTier": "F2",
+          "difficulty": "D2",
+          "title": "移动端 dist-web (375×667) Track A/B：#composer-vault-btn 零溢出暂存、零明文发送、.vault-capsule-pill 跳设置暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载",
+          "module": "Mobile Track A/B Composer Vault & Prompt Store"
         }
       ]
     },
@@ -882,7 +901,13 @@
         "src/server/routes/relay.ts",
         "src/lib/relay-manager.ts",
         "src/shared/qr-svg.ts",
-        "src/web/services/ota-updater.ts"
+        "src/web/services/ota-updater.ts",
+        "src/agent/prompt-registry.ts",
+        "src/lib/prompt-ota.ts",
+        "src/agent/prompts/store-skills/*.md",
+        "src/agent/prompts/store-skills/index.json",
+        "src/agent/secret-resolver.ts",
+        "src/web/components/chat/ComposerVaultPopover.tsx"
       ],
       "cases": [
         {
@@ -964,6 +989,22 @@
           "difficulty": "D2",
           "title": "设置·外网中继(remote-relay-v1)：独立菜单(位于通用下方)、样式护栏、配置保存(/api/relay/config)、二维码配对(/api/relay/invite)、VPS模板(/api/relay/templates)、探活(/api/relay/control|ping)与共享账号目录(/api/accounts)",
           "module": "Settings Relay / Remote Relay"
+        },
+        {
+          "id": "P2-SET-11",
+          "priority": "P2",
+          "featureTier": "F2",
+          "difficulty": "D2",
+          "title": "Track A 纯提示词商店技能(#prompt-store-skills-section 安装/管理/卸载与 capability 门控) + 独立静默提示词 OTA(/api/system/diagnostics promptOtaStatus、loopback 热重载与回滚重置)",
+          "module": "Prompt Store Skills & Prompt OTA"
+        },
+        {
+          "id": "P2-SET-12",
+          "priority": "P2",
+          "featureTier": "F2",
+          "difficulty": "D2",
+          "title": "Track B 输入框手动保险箱(#composer-vault-btn / ⌘⇧K / Escape)、零明文发送、消息胶囊跳转暂存区、编辑转正清空(POST /api/vault/stage|promote, DELETE /api/vault/staging)与 Agent capture_secret 实时脱敏/secret_refs 隔离",
+          "module": "Composer Inline Vault, Staging & Secret Isolation"
         },
         {
           "id": "P2-SSR-01",
@@ -1399,6 +1440,14 @@
           "difficulty": "D3",
           "title": "桌面端云端中继账号切换、严格子路径对话与 Bot 电脑桌面(noVNC)建连实机校验",
           "module": "Real Desktop Cloud-Relay & noVNC"
+        },
+        {
+          "id": "P3-DESK-08",
+          "priority": "P3",
+          "featureTier": "F3",
+          "difficulty": "D2",
+          "title": "桌面端已安装程序实机 Track A/B 核心流程：#composer-vault-btn 暂存/零明文发送/胶囊跳暂存区转正与 #prompt-store-skills-section / promptOtaStatus 校验(隔离实例/零费用)",
+          "module": "Real Desktop Track A/B Core Flows"
         }
       ]
     },
@@ -1468,6 +1517,14 @@
           "difficulty": "D3",
           "title": "Android 真机多账号断线门禁拦截(AccountDisconnectedGate)与一键切换云端中继恢复校验",
           "module": "Android Real-APK Multi-Account & Offline Gate Recovery"
+        },
+        {
+          "id": "P3-AND-08",
+          "priority": "P3",
+          "featureTier": "F3",
+          "difficulty": "D3",
+          "title": "Android 真机 APK WebView Track A/B 核心流程：#composer-vault-btn 暂存/零明文发送/胶囊跳暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载",
+          "module": "Android Real-APK Track A/B Core Flows"
         }
       ]
     }

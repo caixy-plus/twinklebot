@@ -80,7 +80,7 @@ function buildMobileCapInitScript(wsBaseUrl: string, wsPort: number, extra: { ot
         backend: {
           latestVersion: "1.0.1",
           minCompatibleVersion: "1.0.0",
-          apiCapabilities: ["core-v1", "vault-patch-v1", "gemini-vertex-gate-v1", "ota-v1", "multi-display-v1", "vault-secret-v1", "memory-suggest-v1"],
+          apiCapabilities: ["core-v1", "vault-patch-v1", "gemini-vertex-gate-v1", "ota-v1", "multi-display-v1", "vault-secret-v1", "memory-suggest-v1", "prompt-ota-v1", "vault-inline-v1"],
         },
         bundles: {
           mobile: {
@@ -1276,6 +1276,161 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
 
       await tab.click("#exit-fullscreen-btn");
       await tab.waitFor(`document.querySelector('#bot-screen-overlay')?.hidden`, 4000);
+    },
+    { getChrome: () => chrome }
+  );
+
+  // ---------- P1-MOB-10 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P1-MOB-10",
+      priority: "P1",
+      featureTier: "F2",
+      difficulty: "D2",
+      title: "移动端 dist-web (375×667) Track A/B：#composer-vault-btn 零溢出暂存、零明文发送、.vault-capsule-pill 跳设置暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载",
+      module: "Mobile Track A/B Composer Vault & Prompt Store",
+    },
+    async ({ setEvidence }) => {
+      ws.store.ensureAdminBot();
+      const tab = await chrome!.openNewTab("about:blank");
+      t.after(() => tab.close());
+      await tab.setViewport({ width: 375, height: 667, deviceScaleFactor: 2, mobile: true, touch: true });
+      await tab.addInitScript(`
+        ${buildMobileCapInitScript(ws.baseUrl, ws.port)}
+        window.__e2eMobMsgReqs = [];
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          try {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = (init && init.method) || (input && input.method) || 'GET';
+            if (url.includes('/api/sessions/') && url.includes('/messages') && String(method).toUpperCase() === 'POST') {
+              window.__e2eMobMsgReqs.push(typeof init?.body === 'string' ? init.body : '');
+            }
+          } catch {}
+          return origFetch(input, init);
+        };
+      `);
+      await tab.navigate(mobSrv.origin);
+      await tab.waitFor(
+        `document.querySelector('#app-shell')?.dataset?.mobileView === 'list' && document.documentElement.dataset.realtimeConnected === '1'`,
+        10_000
+      );
+      await tab.click("#pinned-primary-bot");
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 6000);
+
+      // 1. Mobile #composer-vault-btn -> open #composer-vault-popover with zero horizontal overflow -> stage token
+      await tab.waitFor(`Boolean(document.querySelector('#composer-vault-btn'))`, 6000);
+      await tab.click("#composer-vault-btn");
+      await tab.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+
+      const popoverOverflow = await tab.evalJs<{ scrollW: number; winW: number }>(
+        `({ scrollW: document.documentElement.scrollWidth, winW: window.innerWidth })`
+      );
+      assert.ok(
+        popoverOverflow.scrollW <= popoverOverflow.winW + 1,
+        `Mobile vault popover must not cause horizontal overflow (${popoverOverflow.scrollW} > ${popoverOverflow.winW})`
+      );
+
+      const mobSecret = "tok-mobile-e2e-888";
+      await tab.click('#composer-vault-popover button[data-vault-kind="token"]');
+      await tab.fill("#composer-vault-secret-input", mobSecret);
+      await tab.fill("#composer-vault-title-input", "Mobile Token");
+      await tab.fill("#composer-vault-env-input", "MOB_TOKEN");
+      await tab.click("#composer-vault-submit-btn");
+      await tab.waitFor(
+        `document.querySelector('#composer-vault-popover')?.hidden && /\\{\\{vault:sec_[a-f0-9]+\\}\\}/.test(document.querySelector('#message-input')?.value || '')`,
+        5000
+      );
+
+      const mobInput = await tab.evalJs<string>(`document.querySelector('#message-input')?.value || ''`);
+      const idMatch = mobInput.match(/\{\{vault:(sec_[a-f0-9]+)\}\}/);
+      assert.ok(idMatch, `Expected {{vault:sec_...}} handle in mobile composer, got: ${mobInput}`);
+      const vaultId = idMatch![1];
+      assert.equal(mobInput.includes(mobSecret), false);
+
+      // 2. Send zero-plaintext message -> render .vault-capsule-pill -> tap to jump to Vault Staging -> promote
+      ws.mockLlm.setHandler(async ({ body }) => {
+        if (!Array.isArray(body?.tools) || body.tools.length === 0) return { text: "思考中" };
+        return { text: `移动端安全句柄回执 {{vault:${vaultId}}}` };
+      });
+      await tab.click("#send-btn");
+      await tab.waitFor(`Boolean(document.querySelector('.vault-capsule-pill[data-vault-id="${vaultId}"]'))`, 8000);
+      ws.mockLlm.setHandler(undefined);
+
+      const msgReqs = await tab.evalJs<string[]>(`window.__e2eMobMsgReqs || []`);
+      assert.ok(msgReqs.some((r) => r.includes(`{{vault:${vaultId}}}`)));
+      assert.equal(msgReqs.some((r) => r.includes(mobSecret)), false, "Mobile client must never send plaintext secret");
+      assert.equal(
+        await tab.evalJs<boolean>(`(document.body?.innerText || '').includes(${JSON.stringify(mobSecret)})`),
+        false
+      );
+
+      await tab.click(`.vault-capsule-pill[data-vault-id="${vaultId}"]`);
+      await tab.waitFor(
+        `!document.querySelector('#settings-modal-backdrop')?.hidden && Boolean(document.querySelector('.vault-tab[data-vault-tab="staging"].is-active'))`,
+        5000
+      );
+      const vaultModalOverflow = await tab.evalJs<{ scrollW: number; winW: number }>(
+        `({ scrollW: document.documentElement.scrollWidth, winW: window.innerWidth })`
+      );
+      assert.ok(
+        vaultModalOverflow.scrollW <= vaultModalOverflow.winW + 1,
+        `Mobile vault staging subpage must not overflow (${vaultModalOverflow.scrollW} > ${vaultModalOverflow.winW})`
+      );
+      await tab.click(`button[data-vault-promote="${vaultId}"]`);
+      await ws.waitUntil(
+        () => ws.store.readVault().find((v: any) => v.id === vaultId)?.status === "active",
+        4000,
+        "mobile vault item promoted"
+      );
+      await tab.click("#close-settings-modal-btn");
+      await tab.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden`, 4000);
+
+      // 3. Return to list -> #mobile-tools-btn -> #prompt-store-skills-section install & uninstall
+      await tab.click("#mobile-back-btn");
+      await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'list'`, 5000);
+      await tab.click("#mobile-tools-btn");
+      await tab.waitFor(`Boolean(document.querySelector('#prompt-store-skills-section'))`, 6000);
+
+      const storeOverflow = await tab.evalJs<{ scrollW: number; winW: number }>(
+        `({ scrollW: document.documentElement.scrollWidth, winW: window.innerWidth })`
+      );
+      assert.ok(
+        storeOverflow.scrollW <= storeOverflow.winW + 1,
+        `Mobile prompt store section must not overflow (${storeOverflow.scrollW} > ${storeOverflow.winW})`
+      );
+
+      await tab.click(
+        `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-primary`
+      );
+      await ws.waitUntil(
+        () => (ws.store.readSettings().installedPromptSkills || []).includes("daily-briefing"),
+        4000,
+        "mobile installed prompt store skill"
+      );
+      await tab.click(
+        `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-danger-text`
+      );
+      await tab.waitFor(
+        `Boolean(document.querySelector('#prompt-store-skills-section .skill-remove-confirm button.is-danger'))`,
+        4000
+      );
+      await tab.click("#prompt-store-skills-section .skill-remove-confirm button.is-danger");
+      await ws.waitUntil(
+        () => !(ws.store.readSettings().installedPromptSkills || []).includes("daily-briefing"),
+        4000,
+        "mobile uninstalled prompt store skill"
+      );
+      await tab.click("#close-apps-modal-btn");
+      await tab.waitFor(`document.querySelector('#apps-modal-backdrop')?.hidden`, 4000);
+
+      setEvidence("mobileTrackAB", {
+        vaultId,
+        popoverOverflow,
+        vaultModalOverflow,
+        storeOverflow,
+      });
     },
     { getChrome: () => chrome }
   );

@@ -1321,4 +1321,155 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
     },
     { getChrome: () => webviewCdp }
   );
+
+  // ---------- P3-AND-08 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P3-AND-08",
+      priority: "P3",
+      featureTier: "F3",
+      difficulty: "D3",
+      title: "Android 真机 APK WebView Track A/B 核心流程：#composer-vault-btn 暂存/零明文发送/胶囊跳暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载",
+      module: "Android Real-APK Track A/B Core Flows",
+    },
+    async ({ setEvidence }) => {
+      const envInfo = requireReadyAndroidSession();
+      if (!webviewCdp) {
+        webviewCdp = await attachAndroidWebViewCdp(envInfo.sdk, envInfo.serial, { timeoutMs: 20_000 });
+      }
+      const backend = await ensureAndroidRelayAndLocalBackend();
+
+      const diag: any = await (await fetch(`http://127.0.0.1:${backend.mainPort}/api/system/diagnostics`)).json();
+      assert.ok(Array.isArray(diag.apiCapabilities));
+      assert.ok(diag.apiCapabilities.includes("prompt-ota-v1"));
+      assert.ok(diag.apiCapabilities.includes("vault-inline-v1"));
+
+      await applyAccountInAndroidWebView(
+        webviewCdp,
+        JSON.stringify({
+          activeAccountId: "android-local-lan",
+          accounts: [
+            {
+              id: "android-local-lan",
+              type: "lan",
+              name: "Android Local Host",
+              baseUrl: `http://127.0.0.1:${backend.mainPort}`,
+            },
+          ],
+        })
+      );
+
+      // Spy on window.fetch in Android WebView for zero-plaintext assertion
+      await webviewCdp.evalJs(`(() => {
+        if (!window.__e2eAndFetchPatched) {
+          window.__e2eAndFetchPatched = true;
+          window.__e2eAndMsgReqs = [];
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            try {
+              const url = typeof input === 'string' ? input : (input && input.url) || '';
+              const method = (init && init.method) || (input && input.method) || 'GET';
+              if (url.includes('/api/sessions/') && url.includes('/messages') && String(method).toUpperCase() === 'POST') {
+                window.__e2eAndMsgReqs.push(typeof init?.body === 'string' ? init.body : '');
+              }
+            } catch {}
+            return origFetch(input, init);
+          };
+        } else {
+          window.__e2eAndMsgReqs = [];
+        }
+      })()`);
+
+      // 1. Track B: #composer-vault-btn -> stage secret -> zero plaintext send -> .vault-capsule-pill -> Staging promote
+      await webviewCdp.waitFor(`Boolean(document.querySelector('#composer-vault-btn'))`, 8000);
+      await webviewCdp.click("#composer-vault-btn");
+      await webviewCdp.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 5000);
+      const andSecret = "sk-real-and-vault-666";
+      await webviewCdp.fill("#composer-vault-secret-input", andSecret);
+      await webviewCdp.fill("#composer-vault-title-input", "Android Real Key");
+      await webviewCdp.fill("#composer-vault-env-input", "REAL_AND_KEY");
+      await webviewCdp.click("#composer-vault-submit-btn");
+      await webviewCdp.waitFor(
+        `document.querySelector('#composer-vault-popover')?.hidden && /\\{\\{vault:sec_[a-f0-9]+\\}\\}/.test(document.querySelector('#message-input')?.value || '')`,
+        6000
+      );
+
+      const inputVal = await webviewCdp.evalJs<string>(`document.querySelector('#message-input')?.value || ''`);
+      const match = inputVal.match(/\{\{vault:(sec_[a-f0-9]+)\}\}/);
+      assert.ok(match, `Expected {{vault:sec_...}} in Android composer, got: ${inputVal}`);
+      const vaultId = match![1];
+      assert.equal(inputVal.includes(andSecret), false);
+
+      backend.mockLlm.setHandler(async ({ body }) => {
+        if (!Array.isArray(body?.tools) || body.tools.length === 0) return { text: "思考中" };
+        return { text: `ANDROID_REAL_VAULT_OK {{vault:${vaultId}}}` };
+      });
+      await webviewCdp.click("#send-btn");
+      await webviewCdp.waitFor(`Boolean(document.querySelector('.vault-capsule-pill[data-vault-id="${vaultId}"]'))`, 12_000);
+      backend.mockLlm.setHandler(undefined);
+
+      const msgReqs = await webviewCdp.evalJs<string[]>(`window.__e2eAndMsgReqs || []`);
+      assert.ok(msgReqs.some((r) => r.includes(`{{vault:${vaultId}}}`)));
+      assert.equal(msgReqs.some((r) => r.includes(andSecret)), false, "Android APK must never send plaintext");
+      assert.equal(
+        await webviewCdp.evalJs<boolean>(`(document.body?.innerText || '').includes(${JSON.stringify(andSecret)})`),
+        false
+      );
+
+      await webviewCdp.click(`.vault-capsule-pill[data-vault-id="${vaultId}"]`);
+      await webviewCdp.waitFor(
+        `!document.querySelector('#settings-modal-backdrop')?.hidden && Boolean(document.querySelector('.vault-tab[data-vault-tab="staging"].is-active'))`,
+        6000
+      );
+      await webviewCdp.click(`button[data-vault-promote="${vaultId}"]`);
+      await webviewCdp.waitFor(
+        `!document.querySelector('button[data-vault-promote="${vaultId}"]')`,
+        6000
+      );
+      await webviewCdp.click("#close-settings-modal-btn");
+      await webviewCdp.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden`, 5000);
+
+      // 2. Track A: #mobile-back-btn -> #mobile-tools-btn -> #prompt-store-skills-section install & uninstall
+      await webviewCdp.click("#mobile-back-btn");
+      await webviewCdp.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'list'`, 6000);
+      await webviewCdp.click("#mobile-tools-btn");
+      await webviewCdp.waitFor(`Boolean(document.querySelector('#prompt-store-skills-section'))`, 8000);
+      await webviewCdp.click(
+        `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-primary`
+      );
+      await webviewCdp.waitFor(
+        `Boolean(document.querySelector('#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-added-status'))`,
+        6000
+      );
+
+      const shotDir = path.join(EVIDENCE_DIR, "P3-AND-08");
+      const shotPath = path.join(shotDir, "android-track-ab.png");
+      captureAndroidScreenshot(envInfo.sdk, envInfo.serial, shotPath);
+
+      await webviewCdp.click(
+        `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-danger-text`
+      );
+      await webviewCdp.waitFor(
+        `Boolean(document.querySelector('#prompt-store-skills-section .skill-remove-confirm button.is-danger'))`,
+        5000
+      );
+      await webviewCdp.click("#prompt-store-skills-section .skill-remove-confirm button.is-danger");
+      await webviewCdp.waitFor(
+        `Boolean(document.querySelector('#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-primary'))`,
+        6000
+      );
+      await webviewCdp.click("#close-apps-modal-btn");
+      await webviewCdp.waitFor(`document.querySelector('#apps-modal-backdrop')?.hidden`, 5000);
+
+      setEvidence("androidTrackAB", {
+        capabilities: diag.apiCapabilities,
+        vaultId,
+        promotedToActive: true,
+        promptStoreVerified: true,
+        screenshotPath: shotPath,
+      });
+    },
+    { getChrome: () => webviewCdp }
+  );
 });

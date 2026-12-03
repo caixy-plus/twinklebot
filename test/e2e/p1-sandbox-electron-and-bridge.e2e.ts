@@ -10,6 +10,7 @@ import { createExecutorClient } from "../../src/agent/executor-client.js";
 import { loadDesktopPrefs, saveDesktopPrefs } from "../../src/electron/desktop-prefs.js";
 import { createWebOtaManager } from "../../src/electron/web-ota.js";
 import { createTarGzFromDir } from "../../src/lib/tar-gzip.js";
+import { createStore } from "../../src/store/index.js";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
 import {
   startMockLlmServer,
@@ -1094,6 +1095,249 @@ test("P1 Suite 3: Fullstack Real Sandbox, Electron v45 Shell, Web OTA Watchdog &
         (await fetch(`${ws.baseUrl}/api/desktop/wake`, { method: "POST", headers: { "X-Local-Token": "ctrl-e2e-tok" } })).status,
         404
       );
+    },
+    { getChrome: () => chrome }
+  );
+
+  // ---------- P1-ELEC-04 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P1-ELEC-04",
+      priority: "P1",
+      featureTier: "F2",
+      difficulty: "D3",
+      title: "Electron 桌面壳 Track A/B 全链路：prompt-ota-v1 / vault-inline-v1 能力宣告、promptOtaStatus、#composer-vault-btn / ⌘⇧K 暂存加密与 #prompt-store-skills-section 渲染",
+      module: "Electron Track A/B Capabilities & Vault",
+    },
+    async ({ setEvidence }) => {
+      const winElectronExe = path.join(PROJECT_ROOT, "node_modules", "electron", "dist", "electron.exe");
+      const electronBin =
+        process.platform === "win32" && fs.existsSync(winElectronExe)
+          ? winElectronExe
+          : path.join(
+              PROJECT_ROOT,
+              "node_modules",
+              ".bin",
+              process.platform === "win32" ? "electron.cmd" : "electron"
+            );
+      if (!fs.existsSync(electronBin)) {
+        throw new EnvSkipSignal("Electron binary not installed");
+      }
+
+      const elecTmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-elec-ab-e2e-"));
+      const elecDataDir = path.join(elecTmp, "data");
+      fs.mkdirSync(elecDataDir, { recursive: true });
+      const seededStore = createStore(elecDataDir);
+      seededStore.ensureAdminBot();
+      seededStore.writeSettings({ onboardingCompleted: true });
+
+      const envFile = path.join(elecTmp, ".env");
+      fs.writeFileSync(
+        envFile,
+        `TWINKLEBOT_DESKTOP_PORT=0\nTWINKLEBOT_HOST=127.0.0.1\nTWINKLEBOT_DATA_DIR=${elecDataDir}\nTWINKLEBOT_LAN_ACCESS=0\n`,
+        "utf8"
+      );
+
+      const dbgPortSrv = net.createServer();
+      await new Promise<void>((r) => dbgPortSrv.listen(0, "127.0.0.1", r));
+      const dbgPort = (dbgPortSrv.address() as net.AddressInfo).port;
+      dbgPortSrv.close();
+
+      const elecArgs = [
+        ".",
+        ...(process.platform === "linux"
+          ? ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+          : []),
+        `--user-data-dir=${path.join(elecTmp, "userdata")}`,
+        `--remote-debugging-port=${dbgPort}`,
+      ];
+      const elecProc: ChildProcess = spawn(electronBin, elecArgs, {
+        cwd: PROJECT_ROOT,
+        env: { ...process.env, TWINKLEBOT_ENV_FILE: envFile },
+        shell: process.platform === "win32" && electronBin.endsWith(".cmd"),
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let elecStderr = "";
+      elecProc.stderr?.on("data", (d) => {
+        elecStderr += d.toString("utf8");
+      });
+      t.after(async () => {
+        try { elecProc.kill("SIGKILL"); } catch {}
+        await new Promise((r) => setTimeout(r, 150));
+        try { fs.rmSync(elecTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+      });
+
+      let pageWs = "";
+      const deadline = Date.now() + 35_000;
+      while (Date.now() < deadline) {
+        if (elecProc.exitCode !== null) {
+          throw new Error(`Electron exited early (${elecProc.exitCode}): ${elecStderr}`);
+        }
+        try {
+          const targets: any[] = await (await fetch(`http://127.0.0.1:${dbgPort}/json/list`)).json();
+          const p = targets.find((x) => x.type === "page" && x.webSocketDebuggerUrl && String(x.url || "").startsWith("http://127.0.0.1:"));
+          if (p) {
+            pageWs = p.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {}
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(pageWs, `Electron mainWindow CDP target must become ready: ${elecStderr}`);
+
+      const wsSock = new WebSocket(pageWs);
+      await new Promise<void>((resolve, reject) => {
+        wsSock.addEventListener("open", () => resolve());
+        wsSock.addEventListener("error", (e: any) => reject(new Error(e?.message || "ws err")));
+      });
+      let reqId = 0;
+      const cdpCall = (method: string, params: Record<string, any> = {}, timeoutMs = 15_000): Promise<any> =>
+        new Promise((resolve, reject) => {
+          const id = ++reqId;
+          const cleanup = () => {
+            clearTimeout(timer);
+            wsSock.removeEventListener("message", onMsg);
+            wsSock.removeEventListener("close", onClose);
+          };
+          const timer = setTimeout(() => {
+            cleanup();
+            reject(new Error(`Electron cdpCall(${method}) timeout after ${timeoutMs}ms`));
+          }, timeoutMs);
+          const onClose = () => {
+            cleanup();
+            reject(new Error("Electron CDP WebSocket closed"));
+          };
+          const onMsg = (ev: any) => {
+            const m = JSON.parse(String(ev.data));
+            if (m.id === id) {
+              cleanup();
+              if (m.error) reject(new Error(m.error.message));
+              else resolve(m.result);
+            }
+          };
+          wsSock.addEventListener("message", onMsg);
+          wsSock.addEventListener("close", onClose);
+          wsSock.send(JSON.stringify({ id, method, params }));
+        });
+      const evalInElectron = async <T = any>(expression: string, timeoutMs = 15_000): Promise<T> => {
+        const res = await cdpCall(
+          "Runtime.evaluate",
+          { expression, returnByValue: true, awaitPromise: true },
+          timeoutMs
+        );
+        if (res?.exceptionDetails) {
+          throw new Error(res.exceptionDetails.exception?.description || "eval error");
+        }
+        return res?.result?.value as T;
+      };
+      const waitInElectron = async (pred: string, timeoutMs = 12_000) => {
+        const end = Date.now() + timeoutMs;
+        while (Date.now() < end) {
+          if (await evalInElectron<boolean>(`Boolean(${pred})`).catch(() => false)) return;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        throw new Error(`waitInElectron timed out (${timeoutMs}ms): ${pred}`);
+      };
+
+      try {
+        await waitInElectron(
+          `window.twinklebotDesktop && document.documentElement.dataset.realtimeConnected === '1' && document.querySelector('#composer-vault-btn')`,
+          20_000
+        );
+        const info = await evalInElectron<any>(`window.twinklebotDesktop.getDesktopInfo()`);
+
+        // 1. Verify Electron worker diagnostics advertise prompt-ota-v1, vault-inline-v1, and promptOtaStatus
+        const diag: any = await (await fetch(`${info.backendUrl}/api/system/diagnostics`)).json();
+        assert.ok(Array.isArray(diag.apiCapabilities));
+        assert.ok(diag.apiCapabilities.includes("prompt-ota-v1"), "Electron worker must advertise prompt-ota-v1");
+        assert.ok(diag.apiCapabilities.includes("vault-inline-v1"), "Electron worker must advertise vault-inline-v1");
+        assert.ok(diag.promptOtaStatus && typeof diag.promptOtaStatus.activePromptBuild === "string");
+
+        // 2. Verify /api/skills returns promptStoreSkills & #prompt-store-skills-section renders in Electron
+        const skillsJson: any = await (await fetch(`${info.backendUrl}/api/skills`)).json();
+        assert.ok(Array.isArray(skillsJson.promptStoreSkills) && skillsJson.promptStoreSkills.length >= 3);
+        await evalInElectron(`document.querySelector('#connect-apps-btn')?.click()`);
+        await waitInElectron(`Boolean(document.querySelector('#prompt-store-skills-section'))`, 8000);
+        const storeIds = await evalInElectron<string[]>(
+          `Array.from(document.querySelectorAll('#prompt-store-skills-section .skill-row[data-prompt-store-skill="true"]')).map(el => el.getAttribute('data-skill-id'))`
+        );
+        assert.ok(storeIds.includes("daily-briefing"));
+        await evalInElectron(`document.querySelector('#close-apps-modal-btn')?.click()`);
+        await waitInElectron(`document.querySelector('#apps-modal-backdrop')?.hidden`, 4000);
+
+        // 3. Trigger #composer-vault-btn + Escape + ⌘⇧K / Ctrl+Shift+K inside real Electron BrowserWindow
+        await evalInElectron(`document.querySelector('#composer-vault-btn')?.click()`);
+        await waitInElectron(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+        await cdpCall("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await cdpCall("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await waitInElectron(`document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+
+        const modBits = process.platform === "darwin" ? 4 | 8 : 2 | 8; // Meta+Shift on macOS, Ctrl+Shift elsewhere
+        await cdpCall("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: "k",
+          code: "KeyK",
+          windowsVirtualKeyCode: 75,
+          modifiers: modBits,
+        });
+        await cdpCall("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: "k",
+          code: "KeyK",
+          windowsVirtualKeyCode: 75,
+          modifiers: modBits,
+        });
+        await waitInElectron(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+
+        const elecSecret = "sk-elec-desktop-secret-999";
+        await evalInElectron(`(() => {
+          const setVal = (sel, val) => {
+            const el = document.querySelector(sel);
+            if (!el) throw new Error('missing ' + sel);
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(el, val);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          setVal('#composer-vault-secret-input', ${JSON.stringify(elecSecret)});
+          setVal('#composer-vault-title-input', 'Electron Key');
+          setVal('#composer-vault-env-input', 'ELEC_API_KEY');
+          document.querySelector('#composer-vault-submit-btn')?.click();
+        })()`);
+
+        await waitInElectron(
+          `document.querySelector('#composer-vault-popover')?.hidden && /\\{\\{vault:sec_[a-f0-9]+\\}\\}/.test(document.querySelector('#message-input')?.value || '')`,
+          6000
+        );
+        const composerVal = await evalInElectron<string>(`document.querySelector('#message-input')?.value || ''`);
+        assert.equal(composerVal.includes(elecSecret), false);
+        const vaultDisk = fs.readFileSync(path.join(elecDataDir, "vault.json"), "utf8");
+        assert.equal(vaultDisk.includes(elecSecret), false, "Electron vault.json must store secret AES-encrypted");
+        assert.equal(vaultDisk.includes("ELEC_API_KEY"), false, "Electron vault.json must be full-file AES-encrypted on disk");
+        const vaultApiRes: any = await (await fetch(`${info.backendUrl}/api/vault`)).json();
+        const stagedItem = (vaultApiRes?.items || vaultApiRes || []).find((v: any) => v.envVarName === "ELEC_API_KEY");
+        assert.ok(stagedItem && stagedItem.status === "staging" && stagedItem.hasPassword === true, "Staged vault item must appear via /api/vault");
+
+        setEvidence("electronTrackAB", {
+          capabilities: diag.apiCapabilities,
+          promptBuild: diag.promptOtaStatus.activePromptBuild,
+          storeIds,
+          composerVal,
+        });
+      } finally {
+        await evalInElectron(`window.twinklebotDesktop?.quitApp?.()`).catch(() => {});
+        wsSock.close();
+        await new Promise<void>((resolve) => {
+          const tm = setTimeout(() => {
+            try { elecProc.kill("SIGKILL"); } catch {}
+            resolve();
+          }, 4000);
+          elecProc.once("exit", () => {
+            clearTimeout(tm);
+            resolve();
+          });
+        });
+      }
     },
     { getChrome: () => chrome }
   );

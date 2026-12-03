@@ -1,6 +1,6 @@
 # TwinkleBot 全量分级 E2E 测试计划（SSOT）
 
-> 本文件由技能 `/twinklebot-e2e` 与机器映射源 [catalog.json](./catalog.json) 共同维护。当前共登记 **16 个分级套件 / 127 项原子用例**（P0: 21 · P1: 50 · P2: 30 · P3: 26），覆盖全仓库 6 大静态审计维度 100%（源码文件 / HTTP API 路由 / Bot·宿主机·沙盒工具 / Executor 端点 / Web UI 组件 / API 能力声明）。
+> 本文件由技能 `/twinklebot-e2e` 与机器映射源 [catalog.json](./catalog.json) 共同维护。当前共登记 **16 个分级套件 / 133 项原子用例**（P0: 21 · P1: 52 · P2: 32 · P3: 28），覆盖全仓库 6 大静态审计维度 100%（源码文件 / HTTP API 路由 / Bot·宿主机·沙盒工具 / Executor 端点 / Web UI 组件 / API 能力声明）。
 
 ## 一、二维优先级矩阵（功能层级 × 测试难易度）
 
@@ -19,7 +19,7 @@
 5. **CLI、官网 Landing 与 SSR**：`dist-server/src/cli/index.js`（含真实 `readline [y/N]`、`max_steps` 与双次 SIGINT）+ `landing/index.html`（4 大 OS UA + 7 项 Release 链接）+ `ssr-entry.js` 全量静态标记渲染。
 - **默认离线确定性模式**：通过 `test/helpers/e2e-protocol-fixtures.ts` 提供本地 HTTP/SSE LLM（含 Gemini `/v1beta/interactions`）、IMAP/POP3/SMTP、Stdio MCP、OTA 归档与静态测试站点，零外网、零费用。
 - **可选实网冒烟**：仅当显式设置 `TWINKLEBOT_E2E_LIVE=1` 且存在 `.env` 时运行 `P3-LIVE-01`。
-- **真机实测层仅覆盖核心主链路**（第 1 层 `p3-real-desktop` / 第 3 层 `p3-real-android`）：严格聚焦启动就绪、模型对话、附件上传、本地与云端中继 Bot 电脑桌面（noVNC）及覆盖安装持久化保留，不堆叠微交互、样式或边缘混沌用例（留在离线 P0–P3 套件）；且一律隔离克隆配置、封顶 `$0.25`/轮、不改写用户真实聊天记录。
+- **真机实测层仅覆盖核心主链路**（第 1 层 `p3-real-desktop` / 第 3 层 `p3-real-android`）：严格聚焦启动就绪、模型对话、附件上传、本地与云端中继 Bot 电脑桌面（noVNC）、输入框内联保险箱（Composer Vault）与纯提示词商店技能核心流程及覆盖安装持久化保留，不堆叠微交互、样式或边缘混沌用例（留在离线 P0–P3 套件）；且一律隔离克隆配置、封顶 `$0.25`/轮、不改写用户真实聊天记录。
 
 ## 三、新增功能定级、定向过滤与审计规范
 
@@ -31,7 +31,7 @@
    - 按单套件 / 单用例精准执行：`node scripts/run-e2e.mjs --suite=<id>` 或 `node scripts/run-e2e.mjs --case=<ID>`
    - 校验目录双向一致性：`node --test dist-server/test/e2e-skill-sync.test.js`
 
-## 四、全量原子用例总表（127 项）
+## 四、全量原子用例总表（133 项）
 
 | 优先级 | 用例 ID | 维度 | 所属套件 | 模块 | 用例标题 |
 | :---: | :--- | :---: | :--- | :--- | :--- |
@@ -63,6 +63,7 @@
 | **P1** | `P1-SBOX-05` | `F1×D2` | `test/e2e/p1-sandbox-electron-and-bridge.e2e.ts` | Bot Computer Lifecycle Routes | Bot 电脑生命周期接口与设置页控件：/api/computer/status、displays、provision(管理员)、update 与 reset 释放屏幕 |
 | **P1** | `P1-ELEC-01` | `F1×D3` | `test/e2e/p1-sandbox-electron-and-bridge.e2e.ts` | Electron Desktop Shell | 真实 Electron v45 主进程启动(短暂闪窗 3~5s 自动关闭)、端口冲突回退、IPC 桥与生产态非可信 OTA 拦截 |
 | **P1** | `P1-ELEC-03` | `F1×D2` | `test/e2e/p1-sandbox-electron-and-bridge.e2e.ts` | Electron Prefs & Desktop Control Routes | Electron 桌面偏好持久化(keepRunningInBackground)、损坏恢复与 /api/desktop/wake\|quit 路由契约 |
+| **P1** | `P1-ELEC-04` | `F2×D3` | `test/e2e/p1-sandbox-electron-and-bridge.e2e.ts` | Electron Track A/B Capabilities & Vault | Electron 桌面壳 Track A/B 全链路：prompt-ota-v1 / vault-inline-v1 能力宣告、promptOtaStatus、#composer-vault-btn / ⌘⇧K 暂存加密与 #prompt-store-skills-section 渲染 |
 | **P1** | `P1-OTA-01` | `F1×D3` | `test/e2e/p1-sandbox-electron-and-bridge.e2e.ts` | Web OTA Manager | 纯前端 OTA 热更新全周期：SHA-256 校验、Tar-Slip 拦截、热切静态目录固化与看门狗超时自动回滚 |
 | **P1** | `P1-BRIDGE-01` | `F1×D3` | `test/e2e/p1-sandbox-electron-and-bridge.e2e.ts` | Cloud Auth / Runtime Role Gate | 云端模式 Bearer 鉴权与静态隐藏 + 本地切 host_executor 角色 409 门控与切回 master 恢复 |
 | **P1** | `P1-BRIDGE-02` | `F1×D3` | `test/e2e/p1-sandbox-electron-and-bridge.e2e.ts` | Cloud↔Host WebSocket Bridge | 云端↔本地 /ws host_rpc_request 跨网宿主机操控(含全 5 工具与环境变量脱敏)及多宿主机切换 |
@@ -106,6 +107,7 @@
 | **P1** | `P1-MOB-07` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Native Activity Notifications | 开启原生通知后仅在后台提醒，点击通知进入对应会话 |
 | **P1** | `P1-MOB-08` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Cloud-Relay File Upload | 移动端(390×844 dist-web)云端中继慢上传防误锁门禁、上传中占位芯片、前后台切换与失败恢复后完整发送附件 |
 | **P1** | `P1-MOB-09` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Cloud-Relay Bot Computer noVNC | 移动端(390×844 dist-web)云端中继账号(:3231 __twinkleRelayIngress)跨源打开 Bot 电脑桌面(noVNC 子资源免 Cookie 401 + WebSocket 鉴权建连) |
+| **P1** | `P1-MOB-10` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Track A/B Composer Vault & Prompt Store | 移动端 dist-web (375×667) Track A/B：#composer-vault-btn 零溢出暂存、零明文发送、.vault-capsule-pill 跳设置暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载 |
 | **P2** | `P2-SET-01` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings General / Profile | 设置·通用：个人昵称保存(按钮+回车保存+空值防误存提示)与 6 色头像圆点切换(侧边栏联动 + 刷新持久化) |
 | **P2** | `P2-SET-02` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings General / Appearance | 设置·通用：浅色/深色/跟随系统三态主题(color-scheme 同步)、Bot 强调色 vs 默认黑灰与拼写检查(#message-input spellcheck)开关 |
 | **P2** | `P2-SET-03` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings General / Compression & Global Memories | 设置·通用：上下文压缩 3 档预设卡(50%/75%/85%)、滑块、高级自定义规则与全局共享记忆 CRUD/启停/编辑/删除 |
@@ -116,6 +118,8 @@
 | **P2** | `P2-SET-08` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | LAN Toggle & Admin Provision Gate | LAN 开关读写(GET/POST /api/lan/settings)停用局域网发现 + 非管理员 Bot 调用 POST /api/computer/provision 返回 403 |
 | **P2** | `P2-SET-09` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings Shell, ConfirmDialog & Toast | 设置弹窗交互外壳(遮罩点击关闭/切 Tab 滚动复位/滚轮边界) + ConfirmDialog 取消/Escape 与 Toast 提示组件 |
 | **P2** | `P2-SET-10` | `F3×D2` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Settings Relay / Remote Relay | 设置·外网中继(remote-relay-v1)：独立菜单(位于通用下方)、样式护栏、配置保存(/api/relay/config)、二维码配对(/api/relay/invite)、VPS模板(/api/relay/templates)、探活(/api/relay/control|ping)与共享账号目录(/api/accounts) |
+| **P2** | `P2-SET-11` | `F2×D2` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Prompt Store Skills & Prompt OTA | Track A 纯提示词商店技能(#prompt-store-skills-section 安装/管理/卸载与 capability 门控) + 独立静默提示词 OTA(/api/system/diagnostics promptOtaStatus、loopback 热重载与回滚重置) |
+| **P2** | `P2-SET-12` | `F2×D2` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | Composer Inline Vault, Staging & Secret Isolation | Track B 输入框手动保险箱(#composer-vault-btn / ⌘⇧K / Escape)、零明文发送、消息胶囊跳转暂存区、编辑转正清空(POST /api/vault/stage\|promote, DELETE /api/vault/staging)与 Agent capture_secret 实时脱敏/secret_refs 隔离 |
 | **P2** | `P2-SSR-01` | `F3×D1` | `test/e2e/p2-settings-vault-and-permissions.e2e.ts` | SSR Static Markup & Render Parity | SSR 静态渲染入口(ssr-entry.js)全量校验：整页 App + 全部 StreamItem(含 max_steps/budget_warning/error/unread_divider) 与弱网横幅 |
 | **P2** | `P2-UI-01` | `F3×D1` | `test/e2e/p2-micro-ui-markdown-and-shortcuts.e2e.ts` | Avatar Editor / Preset | 右侧头像编辑器：13形状×11颜色切换、恢复默认与名称输入框回车保存 |
 | **P2** | `P2-UI-02` | `F3×D2` | `test/e2e/p2-micro-ui-markdown-and-shortcuts.e2e.ts` | Avatar Editor / AI & Upload | 右侧头像编辑器：AI 生成头像(含 SVG 降级)与本地上传大图 Canvas 裁剪 128×128 PNG |
@@ -155,6 +159,7 @@
 | **P3** | `P3-DESK-05` | `F3×D2` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Overwrite-Install Preservation | 桌面安装包覆盖安装(Overwrite-Install) userData 配置与已存模型无损保留校验 |
 | **P3** | `P3-DESK-06` | `F3×D3` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Live Model Tool Use | 真实大模型工具调用与资料库笔记落盘闭环(复用本地已安装模型/隔离克隆/$0.25上限) |
 | **P3** | `P3-DESK-07` | `F3×D3` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Cloud-Relay & noVNC | 桌面端云端中继账号切换、严格子路径对话与 Bot 电脑桌面(noVNC)建连实机校验 |
+| **P3** | `P3-DESK-08` | `F3×D2` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Track A/B Core Flows | 桌面端已安装程序实机 Track A/B 核心流程：#composer-vault-btn 暂存/零明文发送/胶囊跳暂存区转正与 #prompt-store-skills-section / promptOtaStatus 校验(隔离实例/零费用) |
 | **P3** | `P3-AND-01` | `F3×D2` | `test/e2e/p3-real-android.e2e.ts` | Android Emulator Boot & WebView CDP | APK 安装、冷启动 MainActivity 与 Capacitor WebView CDP 就绪校验 |
 | **P3** | `P3-AND-02` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Local Account Core Flows | 本地账号(直连)核心链路：连通、对话、发文件与 Bot 电脑桌面(noVNC)实机校验 |
 | **P3** | `P3-AND-03` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Cloud-Relay Chat & Upload | 云端中继账号核心链路：连通、对话与发送文件不卡死实机校验 |
@@ -162,3 +167,4 @@
 | **P3** | `P3-AND-05` | `F3×D2` | `test/e2e/p3-real-android.e2e.ts` | Android APK Overwrite-Install Persistence | 覆盖安装(adb install -r)本地/云端账号与 WebView 存储持久化保留校验 |
 | **P3** | `P3-AND-06` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Live LLM Cloud-Relay | Android 真机云端中继真实大模型对话(复用本地已安装模型/严格子路径/$0.25上限/零密钥泄漏) |
 | **P3** | `P3-AND-07` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Multi-Account & Offline Gate Recovery | Android 真机多账号断线门禁拦截(AccountDisconnectedGate)与一键切换云端中继恢复校验 |
+| **P3** | `P3-AND-08` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Track A/B Core Flows | Android 真机 APK WebView Track A/B 核心流程：#composer-vault-btn 暂存/零明文发送/胶囊跳暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载 |

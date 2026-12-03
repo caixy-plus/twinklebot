@@ -1,10 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import dgram from "node:dgram";
+import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { createModel } from "../../src/agent/model.js";
+import { reloadPromptRegistry } from "../../src/agent/prompt-registry.js";
+import { createRunner } from "../../src/agent/runner.js";
+import { createPromptOtaManager } from "../../src/lib/prompt-ota.js";
+import { createTarGzFromDir } from "../../src/lib/tar-gzip.js";
+import { createServer } from "../../src/server/index.js";
+import { createStore } from "../../src/store/index.js";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
 import { createMockMcpServerScript } from "../helpers/e2e-protocol-fixtures.js";
 import { createSuiteCollector, PROJECT_ROOT } from "../helpers/e2e-report-collector.js";
@@ -387,20 +397,35 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
 
       // Create proxy stripping multi-display-v1 from /api/system/diagnostics
       const legacyProxy = http.createServer(async (req, res) => {
-        const up = await fetch(`${ws.baseUrl}${req.url || "/"}`, { method: req.method || "GET" });
-        if ((req.url || "").startsWith("/api/system/diagnostics")) {
-          const d: any = await up.json();
-          d.apiCapabilities = (d.apiCapabilities || []).filter((c: string) => c !== "multi-display-v1");
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify(d));
+        if ((req.url || "").startsWith("/api/events")) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.end();
           return;
         }
-        const buf = Buffer.from(await up.arrayBuffer());
-        res.writeHead(up.status, Object.fromEntries(up.headers.entries()));
-        res.end(buf);
+        try {
+          const up = await fetch(`${ws.baseUrl}${req.url || "/"}`, { method: req.method || "GET" });
+          if ((req.url || "").startsWith("/api/system/diagnostics")) {
+            const d: any = await up.json();
+            d.apiCapabilities = (d.apiCapabilities || []).filter((c: string) => c !== "multi-display-v1");
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(d));
+            return;
+          }
+          const buf = Buffer.from(await up.arrayBuffer());
+          res.writeHead(up.status, Object.fromEntries(up.headers.entries()));
+          res.end(buf);
+        } catch {
+          if (!res.headersSent) {
+            res.writeHead(502);
+            res.end();
+          }
+        }
       });
       await new Promise<void>((r) => legacyProxy.listen(0, "127.0.0.1", r));
-      t.after(() => legacyProxy.close());
+      t.after(() => {
+        try { (legacyProxy as any).closeAllConnections?.(); } catch {}
+        legacyProxy.close();
+      });
       const legacyUrl = `http://127.0.0.1:${(legacyProxy.address() as net.AddressInfo).port}`;
 
       await chrome!.navigate(legacyUrl);
@@ -642,6 +667,559 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
       await chrome!.evalJs(`document.querySelector('#relay-enable-toggle')?.closest('label')?.click()`);
       await new Promise((r) => setTimeout(r, 150));
       await chrome!.click("#close-settings-modal-btn");
+    },
+    { getChrome: () => chrome }
+  );
+
+  // ---------- P2-SET-11 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P2-SET-11",
+      priority: "P2",
+      featureTier: "F2",
+      difficulty: "D2",
+      title: "Track A 纯提示词商店技能(#prompt-store-skills-section 安装/管理/卸载与 capability 门控) + 独立静默提示词 OTA(/api/system/diagnostics promptOtaStatus、loopback 热重载与回滚重置)",
+      module: "Prompt Store Skills & Prompt OTA",
+    },
+    async () => {
+      // 1. Diagnostics exposes prompt-ota-v1 and promptOtaStatus on default workspace
+      const diagBefore: any = await (await fetch(`${ws.baseUrl}/api/system/diagnostics`)).json();
+      assert.ok(
+        Array.isArray(diagBefore.apiCapabilities) && diagBefore.apiCapabilities.includes("prompt-ota-v1"),
+        "Diagnostics must advertise prompt-ota-v1"
+      );
+      assert.ok(diagBefore.promptOtaStatus && diagBefore.promptOtaStatus.usingBuiltIn === true);
+
+      // 2. Prompt Store Skills UI: 3 built-in skills -> install daily-briefing -> Manage view has no Configure -> remove
+      await chrome!.navigate(ws.baseUrl);
+      await chrome!.waitFor(`document.querySelector('#account-usage-pct')?.textContent?.includes('tok')`, 8000);
+      await chrome!.click("#connect-apps-btn");
+      await chrome!.waitFor(`Boolean(document.querySelector('#prompt-store-skills-section'))`, 6000);
+
+      const storeIds = await chrome!.evalJs<string[]>(
+        `Array.from(document.querySelectorAll('#prompt-store-skills-section .skill-row[data-prompt-store-skill="true"]')).map(el => el.getAttribute('data-skill-id'))`
+      );
+      assert.deepEqual(storeIds.sort(), ["code-audit-checklist", "daily-briefing", "meeting-notes"]);
+
+      await chrome!.click(
+        `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-primary`
+      );
+      await chrome!.waitFor(
+        `Boolean(document.querySelector('#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-added-status'))`,
+        5000
+      );
+      await ws.waitUntil(
+        () => (ws.store.readSettings().installedPromptSkills || []).includes("daily-briefing"),
+        4000,
+        "installedPromptSkills persisted"
+      );
+
+      await chrome!.click("#open-installed-plugins-btn");
+      await chrome!.waitFor(`!document.querySelector('#skills-manage-view')?.hidden`, 4000);
+      const manageCheck = await chrome!.evalJs<{ found: boolean; hasConfigureBtn: boolean }>(`(() => {
+        const rows = Array.from(document.querySelectorAll('#installed-plugins-grid .skill-row'));
+        const row = rows.find(r => r.textContent?.includes('每日晨报') || r.textContent?.includes('Daily Briefing'));
+        const btns = Array.from(row?.querySelectorAll('button') || []).map(b => b.textContent?.trim() || '');
+        return {
+          found: Boolean(row),
+          hasConfigureBtn: btns.some(txt => /配置|Configure/i.test(txt)),
+        };
+      })()`);
+      assert.equal(manageCheck.found, true, "Manage view must list installed prompt store skill");
+      assert.equal(manageCheck.hasConfigureBtn, false, "Prompt store skill must NOT show Configure button");
+
+      await chrome!.evalJs(`(() => {
+        const rows = Array.from(document.querySelectorAll('#installed-plugins-grid .skill-row'));
+        const row = rows.find(r => r.textContent?.includes('每日晨报') || r.textContent?.includes('Daily Briefing'));
+        const rmBtn = row?.querySelector('button.is-danger-text');
+        rmBtn && rmBtn.click();
+      })()`);
+      await chrome!.waitFor(`Boolean(document.querySelector('#skills-manage-view .skill-remove-confirm button.is-danger'))`, 4000);
+      await chrome!.click("#skills-manage-view .skill-remove-confirm button.is-danger");
+      await ws.waitUntil(
+        () => !(ws.store.readSettings().installedPromptSkills || []).includes("daily-briefing"),
+        4000,
+        "daily-briefing uninstalled"
+      );
+      await chrome!.click("#close-apps-modal-btn");
+      await chrome!.waitFor(`document.querySelector('#apps-modal-backdrop')?.hidden`, 4000);
+
+      // 3. Capability gate: hide #prompt-store-skills-section when prompt-ota-v1 is absent
+      const legacyProxy = http.createServer(async (req, res) => {
+        if ((req.url || "").startsWith("/api/events")) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.end();
+          return;
+        }
+        try {
+          const up = await fetch(`${ws.baseUrl}${req.url || "/"}`, { method: req.method || "GET" });
+          if ((req.url || "").startsWith("/api/system/diagnostics")) {
+            const d: any = await up.json();
+            d.apiCapabilities = (d.apiCapabilities || []).filter((c: string) => c !== "prompt-ota-v1");
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(d));
+            return;
+          }
+          const buf = Buffer.from(await up.arrayBuffer());
+          res.writeHead(up.status, Object.fromEntries(up.headers.entries()));
+          res.end(buf);
+        } catch {
+          if (!res.headersSent) {
+            res.writeHead(502);
+            res.end();
+          }
+        }
+      });
+      await new Promise<void>((r) => legacyProxy.listen(0, "127.0.0.1", r));
+      const legacyProxyPort = (legacyProxy.address() as net.AddressInfo).port;
+      try {
+        await chrome!.navigate(`http://127.0.0.1:${legacyProxyPort}`);
+        await chrome!.waitFor(`document.querySelector('#account-usage-pct')?.textContent?.includes('tok')`, 8000);
+        await chrome!.click("#connect-apps-btn");
+        await chrome!.waitFor(`!document.querySelector('#apps-modal-backdrop')?.hidden`, 5000);
+        await new Promise((r) => setTimeout(r, 150));
+        const hasPromptStore = await chrome!.evalJs<boolean>(
+          `Boolean(document.querySelector('#prompt-store-skills-section'))`
+        );
+        assert.equal(hasPromptStore, false, "Node lacking prompt-ota-v1 must hide #prompt-store-skills-section");
+        await chrome!.click("#close-apps-modal-btn");
+      } finally {
+        try { (legacyProxy as any).closeAllConnections?.(); } catch {}
+        await new Promise<void>((r) => legacyProxy.close(() => r()));
+      }
+
+      // 4. Zero-restart Prompt OTA hot-reload via loopback HTTP fixture + WS skills_catalog_updated
+      const otaTmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-prompt-ota-e2e-"));
+      const srcPromptsDir = path.join(PROJECT_ROOT, "src", "agent", "prompts");
+      const builtInDir = path.join(otaTmp, "builtin-prompts");
+      const v2Dir = path.join(otaTmp, "v2-prompts");
+      const dataDir = path.join(otaTmp, "data");
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.cpSync(srcPromptsDir, builtInDir, { recursive: true });
+      fs.cpSync(srcPromptsDir, v2Dir, { recursive: true });
+
+      const pkgJson = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8"));
+      const appVersion = String(pkgJson.version || "1.1.0");
+      fs.writeFileSync(
+        path.join(builtInDir, "prompt-meta.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          promptBuild: "20261201.100000-e2ebase111",
+          contentHash: "e2ebase111",
+          minCoreVersion: "1.0.0",
+          builtAt: "2026-12-01T10:00:00.000Z",
+        }),
+        "utf8"
+      );
+
+      // Add a 4th prompt store skill in v2 bundle and rebuild manifest sha256 hashes
+      fs.writeFileSync(
+        path.join(v2Dir, "store-skills", "e2e-ota-briefing.md"),
+        "---\nid: store-skills/e2e-ota-briefing\nvars: []\n---\n# E2E OTA Briefing\nGenerate an OTA hot-reloaded briefing.\n",
+        "utf8"
+      );
+      const v2Index = JSON.parse(fs.readFileSync(path.join(v2Dir, "store-skills", "index.json"), "utf8"));
+      v2Index.push({
+        id: "e2e-ota-briefing",
+        name: "OTA 热更简报",
+        nameEn: "OTA Hot-Reload Briefing",
+        icon: "⚡",
+        category: "prompt-workflow",
+        description: "由静默提示词 OTA 零重启下发的新技能",
+        descriptionEn: "Delivered live via silent Prompt OTA without backend restart",
+        triggers: ["ota briefing"],
+        promptFile: "e2e-ota-briefing.md",
+        minCoreVersion: "1.0.0",
+      });
+      fs.writeFileSync(path.join(v2Dir, "store-skills", "index.json"), JSON.stringify(v2Index, null, 2), "utf8");
+      const v2Manifest = JSON.parse(fs.readFileSync(path.join(v2Dir, "manifest.json"), "utf8"));
+      v2Manifest.entries.push({
+        path: "store-skills/e2e-ota-briefing.md",
+        sha256: "",
+        kind: "store-skill",
+      });
+      for (const entry of v2Manifest.entries) {
+        const bytes = fs.readFileSync(path.join(v2Dir, entry.path));
+        entry.sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+      }
+      fs.writeFileSync(path.join(v2Dir, "manifest.json"), JSON.stringify(v2Manifest, null, 2), "utf8");
+      const v2BuildId = "20991203.120000-e2eota2222";
+      fs.writeFileSync(
+        path.join(v2Dir, "prompt-meta.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          promptBuild: v2BuildId,
+          contentHash: "e2eota2222",
+          minCoreVersion: "1.0.0",
+          builtAt: "2099-12-03T12:00:00.000Z",
+        }),
+        "utf8"
+      );
+      const tarPath = path.join(otaTmp, "twinklebot-prompts.tar.gz");
+      const tarInfo = createTarGzFromDir(v2Dir, tarPath);
+
+      const fixtureSrv = http.createServer((req, res) => {
+        if ((req.url || "/").startsWith("/twinklebot-prompts.tar.gz")) {
+          res.writeHead(200, { "Content-Type": "application/gzip" });
+          res.end(fs.readFileSync(tarPath));
+          return;
+        }
+        res.writeHead(404);
+        res.end("not found");
+      });
+      await new Promise<void>((r) => fixtureSrv.listen(0, "127.0.0.1", r));
+      const fixturePort = (fixtureSrv.address() as net.AddressInfo).port;
+
+      const scopedStore = createStore(dataDir);
+      scopedStore.writeSettings({ onboardingCompleted: true });
+      const scopedConfig: Record<string, any> = {
+        deployEnv: "local",
+        sandboxMode: "full",
+        host: "127.0.0.1",
+        port: 0,
+        dataDir,
+        writeRoots: [otaTmp],
+      };
+      const scopedModel = createModel({ apiKey: "", getProviders: () => [] });
+      const scopedExecutor = { health: async () => ({ ok: true }), call: async () => ({ ok: true }) };
+      const scopedRunner = createRunner({ store: scopedStore, config: scopedConfig, model: scopedModel, executor: scopedExecutor });
+      const promptOtaMgr = createPromptOtaManager({
+        dataDir,
+        appVersion,
+        builtInPromptsDir: builtInDir,
+        projectRoot: PROJECT_ROOT,
+        allowLoopbackForTest: true,
+        onSkillsChanged: () => {
+          scopedRunner.broadcastGlobal({ type: "skills_catalog_updated" });
+          scopedRunner.broadcastGlobal({ type: "skills_updated" });
+        },
+      });
+      const scopedServer = createServer({
+        store: scopedStore,
+        config: scopedConfig,
+        runner: scopedRunner,
+        executor: scopedExecutor,
+        model: scopedModel,
+        promptOtaManager: promptOtaMgr,
+      });
+      await new Promise<void>((r) => scopedServer.listen(0, "127.0.0.1", r));
+      const scopedBaseUrl = `http://127.0.0.1:${(scopedServer.address() as net.AddressInfo).port}`;
+
+      try {
+        await chrome!.navigate(scopedBaseUrl);
+        await chrome!.waitFor(`document.documentElement.dataset.realtimeConnected === '1'`, 8000);
+        await chrome!.click("#connect-apps-btn");
+        await chrome!.waitFor(`Boolean(document.querySelector('#prompt-store-skills-section'))`, 5000);
+        assert.equal(
+          await chrome!.evalJs<boolean>(
+            `Boolean(document.querySelector('#prompt-store-skills-section [data-skill-id="e2e-ota-briefing"]'))`
+          ),
+          false
+        );
+
+        const applyRes = await promptOtaMgr.checkAndApply({
+          bundle: {
+            target: "prompts",
+            promptBuild: v2BuildId,
+            schemaVersion: 1,
+            minCoreVersion: "1.0.0",
+            bundleUrl: `http://127.0.0.1:${fixturePort}/twinklebot-prompts.tar.gz`,
+            sha256: tarInfo.sha256,
+            sizeBytes: tarInfo.sizeBytes,
+          },
+        });
+        assert.equal(applyRes.ok, true, applyRes.error || "Prompt OTA apply must succeed");
+        assert.equal(applyRes.updated, true);
+
+        const diagAfter: any = await (await fetch(`${scopedBaseUrl}/api/system/diagnostics`)).json();
+        assert.equal(diagAfter.promptOtaStatus?.usingBuiltIn, false);
+        assert.equal(diagAfter.promptOtaStatus?.activeBuild, v2BuildId);
+
+        // WS skills_catalog_updated refreshes open modal without server restart or page reload!
+        await chrome!.waitFor(
+          `Boolean(document.querySelector('#prompt-store-skills-section [data-skill-id="e2e-ota-briefing"][data-prompt-store-skill="true"]'))`,
+          6000
+        );
+        await chrome!.click("#close-apps-modal-btn");
+      } finally {
+        try {
+          promptOtaMgr.rollbackToBuiltIn();
+          promptOtaMgr.dispose();
+        } catch {}
+        reloadPromptRegistry(null);
+        try { scopedRunner.stop(); } catch {}
+        try { (scopedServer as any).closeAllConnections?.(); } catch {}
+        try { (fixtureSrv as any).closeAllConnections?.(); } catch {}
+        await Promise.all([
+          new Promise<void>((r) => scopedServer.close(() => r())),
+          new Promise<void>((r) => fixtureSrv.close(() => r())),
+        ]);
+        fs.rmSync(otaTmp, { recursive: true, force: true });
+      }
+    },
+    { getChrome: () => chrome }
+  );
+
+  // ---------- P2-SET-12 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P2-SET-12",
+      priority: "P2",
+      featureTier: "F2",
+      difficulty: "D2",
+      title: "Track B 输入框手动保险箱(#composer-vault-btn / ⌘⇧K / Escape)、零明文发送、消息胶囊跳转暂存区、编辑转正清空(POST /api/vault/stage|promote, DELETE /api/vault/staging)与 Agent capture_secret 实时脱敏/secret_refs 隔离",
+      module: "Composer Inline Vault, Staging & Secret Isolation",
+    },
+    async () => {
+      const diag: any = await (await fetch(`${ws.baseUrl}/api/system/diagnostics`)).json();
+      assert.ok(
+        Array.isArray(diag.apiCapabilities) && diag.apiCapabilities.includes("vault-inline-v1"),
+        "Diagnostics must advertise vault-inline-v1"
+      );
+
+      const bot = ws.store.createSession({ title: "TrackBVaultBot" });
+      const tab = await chrome!.openNewTab("about:blank");
+      t.after(() => tab.close());
+
+      await tab.addInitScript(`
+        window.__e2eMsgRequests = [];
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          try {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = (init && init.method) || (input && input.method) || 'GET';
+            if (url.includes('/api/sessions/') && url.includes('/messages') && String(method).toUpperCase() === 'POST') {
+              window.__e2eMsgRequests.push(typeof init?.body === 'string' ? init.body : '');
+            }
+          } catch {}
+          return origFetch(input, init);
+        };
+      `);
+      await tab.navigate(ws.baseUrl);
+      await tab.waitFor(
+        `document.documentElement.dataset.realtimeConnected === '1' &&
+         Array.from(document.querySelectorAll('#session-list .session-item')).some(x => x.textContent?.includes('TrackBVaultBot'))`,
+        8000
+      );
+      await tab.evalJs(`(() => {
+        const el = Array.from(document.querySelectorAll('#session-list .session-item')).find(x => x.textContent?.includes('TrackBVaultBot'));
+        el && el.click();
+      })()`);
+      await tab.waitFor(`document.querySelector('#header-bot-name')?.textContent?.includes('TrackBVaultBot')`, 5000);
+
+      // 1. Trigger via #composer-vault-btn, dismiss via Escape (returns focus to #message-input), reopen via ⌘⇧K
+      await tab.click("#composer-vault-btn");
+      await tab.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+      await tab.pressKey("Escape");
+      await tab.waitFor(
+        `document.querySelector('#composer-vault-popover')?.hidden && document.activeElement?.id === 'message-input'`,
+        4000
+      );
+
+      await tab.pressKey("k", { meta: true, shift: true });
+      await tab.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+
+      // 2. Stage api_key via popover -> inserts {{vault:sec_...}} without plaintext
+      await tab.click('#composer-vault-popover button[data-vault-kind="api_key"]');
+      const stageSecret = "sk-e2e-trackb-secret-999";
+      await tab.fill("#composer-vault-secret-input", stageSecret);
+      await tab.click("#composer-vault-toggle-secret-btn");
+      assert.equal(
+        await tab.evalJs<string>(`document.querySelector('#composer-vault-secret-input')?.type`),
+        "text"
+      );
+      await tab.click("#composer-vault-toggle-secret-btn");
+      await tab.fill("#composer-vault-title-input", "TrackB Key");
+      await tab.fill("#composer-vault-env-input", "TRACKB_API_KEY");
+      assert.equal(
+        await tab.evalJs<boolean>(`Boolean(document.querySelector('#composer-vault-stage-checkbox')?.checked)`),
+        true
+      );
+      await tab.click("#composer-vault-submit-btn");
+      await tab.waitFor(
+        `document.querySelector('#composer-vault-popover')?.hidden && /\\{\\{vault:sec_[a-f0-9]+\\}\\}/.test(document.querySelector('#message-input')?.value || '')`,
+        5000
+      );
+
+      const inputVal = await tab.evalJs<string>(`document.querySelector('#message-input')?.value || ''`);
+      const idMatch = inputVal.match(/\{\{vault:(sec_[a-f0-9]+)\}\}/);
+      assert.ok(idMatch, `Expected {{vault:sec_...}} handle in composer, got: ${inputVal}`);
+      const vaultId = idMatch![1];
+
+      // Verify existing tab lists staged item & close
+      await tab.click("#composer-vault-btn");
+      await tab.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+      await tab.click("#composer-vault-tab-existing");
+      await tab.fill("#composer-vault-search-input", "TrackB");
+      await tab.waitFor(`Boolean(document.querySelector('[data-insert-vault-id="${vaultId}"]'))`, 4000);
+      await tab.pressKey("Escape");
+      await tab.waitFor(`document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+
+      // 3. Send message -> assert zero plaintext in POST /messages, session events, mockLlm, and vault.json
+      ws.mockLlm.setHandler(async ({ body }) => {
+        if (!Array.isArray(body?.tools) || body.tools.length === 0) return { text: "思考中" };
+        return { text: `已收到脱敏句柄 {{vault:${vaultId}}}` };
+      });
+      await tab.click("#send-btn");
+      await tab.waitFor(`Boolean(document.querySelector('.vault-capsule-pill[data-vault-id="${vaultId}"]'))`, 8000);
+      ws.mockLlm.setHandler(undefined);
+
+      const msgReqs = await tab.evalJs<string[]>(`window.__e2eMsgRequests || []`);
+      assert.ok(msgReqs.some((r) => r.includes(`{{vault:${vaultId}}}`)));
+      assert.equal(msgReqs.some((r) => r.includes(stageSecret)), false, "Plaintext secret must NOT leave browser");
+      const eventsStr = JSON.stringify(ws.store.readEvents(bot.id));
+      assert.equal(eventsStr.includes(stageSecret), false, "Session events must NOT contain plaintext secret");
+      const historyStr = JSON.stringify(ws.store.loadHistory(bot.id));
+      assert.equal(historyStr.includes(stageSecret), false, "Session history must NOT contain plaintext secret");
+      const vaultDiskStr = fs.readFileSync(path.join(ws.dataDir, "vault.json"), "utf8");
+      assert.equal(vaultDiskStr.includes(stageSecret), false, "vault.json on disk must be AES-encrypted");
+
+      // 4. Click .vault-capsule-pill -> jump to Settings Vault Staging tab -> edit -> promote -> clear staging
+      await tab.click(`.vault-capsule-pill[data-vault-id="${vaultId}"]`);
+      await tab.waitFor(
+        `!document.querySelector('#settings-modal-backdrop')?.hidden &&
+         Boolean(document.querySelector('.vault-tab[data-vault-tab="staging"].is-active')) &&
+         Boolean(document.querySelector('.vault-item-block[data-vault-id="${vaultId}"].is-selected')) &&
+         Boolean(document.querySelector('.vault-item-block[data-vault-id="${vaultId}"].is-editing #vault-notes-input')) &&
+         Boolean(document.querySelector('[data-vault-staging-nav-badge="true"]'))`,
+        5000
+      );
+
+      await tab.fill("#vault-env-input", "TRACKB_KEY_UPDATED");
+      await tab.fill("#vault-notes-input", "Staging note E2E");
+      await tab.click("#vault-add-extra-field-btn");
+      await tab.waitFor(`Boolean(document.querySelector('.vault-extra-key-input'))`, 4000);
+      await tab.fill(".vault-extra-key-input", "org_id");
+      await tab.fill(".vault-extra-val-input", "org_e2e_secret_123");
+      await tab.click("#save-vault-item-btn");
+      await ws.waitUntil(() => {
+        const it = ws.store.readVault().find((v: any) => v.id === vaultId);
+        return Boolean(
+          it &&
+            it.envVarName === "TRACKB_KEY_UPDATED" &&
+            it.notes === "Staging note E2E" &&
+            it.extraFields?.org_id === "org_e2e_secret_123"
+        );
+      }, 4000, "staging item edits saved");
+
+      // Promote via UI button (POST /api/vault/:id/promote) and wait for UI + store to settle
+      await tab.click(`button[data-vault-promote="${vaultId}"]`);
+      await ws.waitUntil(() => {
+        const it = ws.store.readVault().find((v: any) => v.id === vaultId);
+        return it?.status === "active";
+      }, 4000, "vault item promoted to active");
+      await tab.waitFor(`!document.querySelector('button[data-vault-promote="${vaultId}"]')`, 4000);
+
+      // Stage second item via POST /api/vault/stage and clear staging via #vault-clear-staging-btn (DELETE /api/vault/staging)
+      const stageResp: any = await (
+        await fetch(`${ws.baseUrl}/api/vault/stage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "token",
+            title: "Staging Temp Token",
+            secretValue: "tok-staging-temp-000",
+            envVarName: "TEMP_STAGING_TOK",
+          }),
+        })
+      ).json();
+      assert.ok(stageResp.id);
+      await tab.waitFor(
+        `Boolean(document.querySelector('.vault-item-block[data-vault-id="${stageResp.id}"]')) && Boolean(document.querySelector('#vault-clear-staging-btn'))`,
+        5000
+      );
+      await tab.click("#vault-clear-staging-btn");
+      await tab.waitFor(`document.querySelector('#app-confirm-dialog')?.open`, 4000);
+      await tab.click("#app-confirm-ok-btn");
+      await ws.waitUntil(
+        () => ws.store.readVault().filter((v: any) => v.status === "staging").length === 0,
+        4000,
+        "staging cleared via DELETE /api/vault/staging"
+      );
+      await tab.click("#close-settings-modal-btn");
+      await tab.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden`, 4000);
+
+      // 5. Agent vault_manage(capture_secret) + session_redacted live bubble refresh + run_shell(secret_refs)
+      const capturedPlaintext = "ghp_e2e_capture_456";
+      let turnStep = 0;
+      let capturedVaultRef = "";
+      ws.mockLlm.setHandler(async ({ body }) => {
+        if (!Array.isArray(body?.tools) || body.tools.length === 0) return { text: "思考中" };
+        turnStep += 1;
+        if (turnStep === 1) {
+          return {
+            toolCalls: [
+              {
+                id: "cap-1",
+                name: "vault_manage",
+                args: {
+                  action: "capture_secret",
+                  kind: "token",
+                  title: "GitHub E2E PAT",
+                  env_var_name: "GH_E2E_PAT",
+                  secret_value: capturedPlaintext,
+                },
+              },
+            ],
+          };
+        }
+        if (turnStep === 2) {
+          const msgs = Array.isArray(body?.messages) ? body.messages : [];
+          const toolMsg = [...msgs].reverse().find((m: any) => m?.role === "tool");
+          const toolContent = typeof toolMsg?.content === "string" ? toolMsg.content : JSON.stringify(toolMsg || {});
+          const matches = [...toolContent.matchAll(/\{\{vault:sec_[a-f0-9]+\}\}/g)];
+          capturedVaultRef = matches.length ? matches[matches.length - 1][0] : "";
+          return {
+            toolCalls: [
+              {
+                id: "sh-1",
+                name: "run_shell",
+                args: {
+                  command: "echo running-isolated",
+                  secret_refs: [{ ref: capturedVaultRef, env: "GH_E2E_PAT" }],
+                },
+              },
+            ],
+          };
+        }
+        return { text: `已捕获并隔离使用 ${capturedVaultRef}` };
+      });
+
+      const execCallsBefore = ws.executorCalls.length;
+      await tab.fill("#message-input", `请用 GitHub Token ${capturedPlaintext} 执行检查`);
+      await tab.click("#send-btn");
+      await tab.waitFor(
+        `Array.from(document.querySelectorAll('.bot-bubble')).some(el => (el.textContent || '').includes('已捕获并隔离使用'))`,
+        10_000
+      );
+      ws.mockLlm.setHandler(undefined);
+
+      await ws.waitUntil(() => {
+        const evJson = JSON.stringify(ws.store.readEvents(bot.id));
+        const histJson = JSON.stringify(ws.store.loadHistory(bot.id));
+        return (
+          !evJson.includes(capturedPlaintext) &&
+          !histJson.includes(capturedPlaintext) &&
+          /\{\{vault:sec_[a-f0-9]+\}\}/.test(evJson) &&
+          /\{\{vault:sec_[a-f0-9]+\}\}/.test(histJson)
+        );
+      }, 5000, "session history & events redacted after capture_secret");
+
+      await tab.waitFor(
+        `(() => {
+          const txt = document.body ? document.body.innerText : '';
+          return !txt.includes(${JSON.stringify(capturedPlaintext)}) &&
+                 document.querySelectorAll('.vault-capsule-pill').length >= 2;
+        })()`,
+        5000
+      );
+
+      const shellCall = ws.executorCalls.slice(execCallsBefore).find((c) => c.route === "/shell");
+      assert.ok(shellCall, "run_shell must execute /shell");
+      assert.equal(shellCall!.body?.extra_env?.GH_E2E_PAT, capturedPlaintext);
+      assert.equal(String(shellCall!.body?.command || "").includes(capturedPlaintext), false);
     },
     { getChrome: () => chrome }
   );

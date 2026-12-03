@@ -1039,4 +1039,247 @@ test("P3 Suite: Layer 1 Real Installed Desktop Core Flows (Boot, Model Chat, Upl
     },
     { getChrome: () => activeCdp }
   );
+
+  // ---------- P3-DESK-08 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P3-DESK-08",
+      priority: "P3",
+      featureTier: "F3",
+      difficulty: "D2",
+      title: "桌面端已安装程序实机 Track A/B 核心流程：#composer-vault-btn 暂存/零明文发送/胶囊跳暂存区转正与 #prompt-store-skills-section / promptOtaStatus 校验(隔离实例/零费用)",
+      module: "Real Desktop Track A/B Core Flows",
+    },
+    async ({ setEvidence }) => {
+      if (!realDesktopEnabled || !discovery) {
+        throw new EnvSkipSignal("Opt-in Layer 1 real desktop suite: run `npm run test:e2e:real-desktop`");
+      }
+
+      const inst = await ensureSharedDesktopInstance();
+      activeCdp = inst.cdpSession;
+      const cdp = inst.cdpSession!;
+
+      // 1. Verify the real packaged Electron app backend advertises Track A/B capabilities & promptOtaStatus
+      const realDiag: any = await (await fetch(`${inst.baseUrl}/api/system/diagnostics`)).json();
+      assert.ok(Array.isArray(realDiag.apiCapabilities));
+      assert.ok(realDiag.apiCapabilities.includes("prompt-ota-v1"), "Packaged app must advertise prompt-ota-v1");
+      assert.ok(realDiag.apiCapabilities.includes("vault-inline-v1"), "Packaged app must advertise vault-inline-v1");
+      assert.ok(realDiag.promptOtaStatus && typeof realDiag.promptOtaStatus.activePromptBuild === "string");
+
+      // 2. Spin up isolated loopback mock backend ($0 API cost, zero real userData mutation)
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-desk-trackab-e2e-"));
+      const mockLlm = await startMockLlmServer();
+      const store = createStore(tmpDir);
+      store.ensureAdminBot();
+      store.writeSettings({
+        onboardingCompleted: true,
+        routing: {
+          smartRouter: true,
+          mode: "balanced",
+          tiers: {
+            fast: { providerId: "openai-compat-e2e", model: "e2e-fast" },
+            medium: { providerId: "openai-compat-e2e", model: "e2e-medium" },
+            advanced: { providerId: "openai-compat-e2e", model: "e2e-advanced" },
+          },
+        },
+        providers: [
+          {
+            id: "openai-compat-e2e",
+            type: "openai-compatible",
+            name: "E2E Mock OpenAI",
+            apiKey: "sk-e2e-real-desk-mock",
+            baseUrl: mockLlm.openaiBaseUrl,
+            models: ["e2e-fast", "e2e-medium", "e2e-advanced"],
+            enabled: true,
+          },
+        ],
+      });
+      const config: Record<string, any> = {
+        deployEnv: "local",
+        initialRole: "master",
+        sandboxMode: "full",
+        host: "127.0.0.1",
+        port: 0,
+        defaultModel: "e2e-medium",
+        fastModel: "e2e-fast",
+        deepModel: "e2e-advanced",
+        thinkingSummaryModel: "e2e-fast",
+        models: ["e2e-fast", "e2e-medium", "e2e-advanced"],
+        maxSteps: 12,
+        settleMs: 0,
+        writeRoots: [tmpDir],
+        dataDir: tmpDir,
+      };
+      const executor = { health: async () => ({ ok: true }), call: async () => ({ ok: true }) };
+      const model = createModel({ apiKey: "", getProviders: () => store.readSettings()?.providers || [] });
+      const runner = createRunner({ store, config, model, executor });
+      const appSrv = createServer({
+        store,
+        config,
+        runner,
+        executor,
+        model,
+        probeBotComputerFn: async () => ({
+          state: "ready",
+          online: true,
+          provider: "orbstack",
+          platform: process.platform,
+          detail: "ready",
+        }),
+      });
+      await new Promise<void>((r) => appSrv.listen(0, "127.0.0.1", r));
+      const mockPort = (appSrv.address() as net.AddressInfo).port;
+
+      try {
+        const acctState = {
+          activeAccountId: "desktop-track-ab-mock",
+          accounts: [
+            { id: "local", type: "local", name: "本地账号", baseUrl: inst.baseUrl },
+            { id: "desktop-track-ab-mock", type: "cloud", name: "Desktop Track A/B Mock", baseUrl: `http://127.0.0.1:${mockPort}`, authToken: "" },
+          ],
+        };
+        await cdp.evalJs(`(async () => {
+          const st = ${JSON.stringify(acctState)};
+          localStorage.setItem('twinklebot.accounts.v2', JSON.stringify(st));
+          if (window.twinklebotDesktop?.saveAccounts) {
+            await window.twinklebotDesktop.saveAccounts(st);
+          }
+        })()`);
+        await cdp.reload(true);
+        await cdp.waitFor(
+          `Boolean(document.querySelector('#app-shell')) && document.documentElement.dataset.realtimeConnected === '1'`,
+          15_000
+        );
+        await cdp.evalJs(`(() => {
+          if (document.querySelector('#message-input')) return;
+          const target = document.querySelector('#pinned-primary-bot') || document.querySelector('#session-list .session-item');
+          target && target.click();
+        })()`);
+        await cdp.waitFor(`Boolean(document.querySelector('#composer-vault-btn'))`, 8000);
+
+        // Spy on window.fetch for zero-plaintext POST /api/sessions/*/messages assertion
+        await cdp.evalJs(`(() => {
+          if (!window.__e2eDeskFetchPatched) {
+            window.__e2eDeskFetchPatched = true;
+            window.__e2eDeskMsgReqs = [];
+            const origFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              try {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                const method = (init && init.method) || (input && input.method) || 'GET';
+                if (url.includes('/api/sessions/') && url.includes('/messages') && String(method).toUpperCase() === 'POST') {
+                  window.__e2eDeskMsgReqs.push(typeof init?.body === 'string' ? init.body : '');
+                }
+              } catch {}
+              return origFetch(input, init);
+            };
+          } else {
+            window.__e2eDeskMsgReqs = [];
+          }
+        })()`);
+
+        // Track B: #composer-vault-btn -> stage secret -> zero plaintext send -> .vault-capsule-pill -> Settings Staging promote
+        await cdp.click("#composer-vault-btn");
+        await cdp.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+        const deskSecret = "sk-real-desk-vault-777";
+        await cdp.fill("#composer-vault-secret-input", deskSecret);
+        await cdp.fill("#composer-vault-title-input", "Real Desktop Key");
+        await cdp.fill("#composer-vault-env-input", "REAL_DESK_KEY");
+        await cdp.click("#composer-vault-submit-btn");
+        await cdp.waitFor(
+          `document.querySelector('#composer-vault-popover')?.hidden && /\\{\\{vault:sec_[a-f0-9]+\\}\\}/.test(document.querySelector('#message-input')?.value || '')`,
+          6000
+        );
+
+        const composerVal = await cdp.evalJs<string>(`document.querySelector('#message-input')?.value || ''`);
+        const match = composerVal.match(/\{\{vault:(sec_[a-f0-9]+)\}\}/);
+        assert.ok(match, `Expected {{vault:sec_...}} in desktop composer, got ${composerVal}`);
+        const vaultId = match![1];
+
+        mockLlm.setHandler(async ({ body }) => {
+          if (!Array.isArray(body?.tools) || body.tools.length === 0) return { text: "思考中" };
+          return { text: `REAL_DESKTOP_VAULT_OK {{vault:${vaultId}}}` };
+        });
+        await cdp.click("#send-btn");
+        await cdp.waitFor(`Boolean(document.querySelector('.vault-capsule-pill[data-vault-id="${vaultId}"]'))`, 12_000);
+        mockLlm.setHandler(undefined);
+
+        const sentBodies = await cdp.evalJs<string[]>(`window.__e2eDeskMsgReqs || []`);
+        assert.ok(sentBodies.some((b) => b.includes(`{{vault:${vaultId}}}`)));
+        assert.equal(sentBodies.some((b) => b.includes(deskSecret)), false, "Real Desktop must never send plaintext");
+        assert.equal(
+          await cdp.evalJs<boolean>(`(document.body?.innerText || '').includes(${JSON.stringify(deskSecret)})`),
+          false
+        );
+
+        await cdp.click(`.vault-capsule-pill[data-vault-id="${vaultId}"]`);
+        await cdp.waitFor(
+          `!document.querySelector('#settings-modal-backdrop')?.hidden && Boolean(document.querySelector('.vault-tab[data-vault-tab="staging"].is-active'))`,
+          5000
+        );
+        await cdp.click(`button[data-vault-promote="${vaultId}"]`);
+        await cdp.waitFor(`!document.querySelector('button[data-vault-promote="${vaultId}"]')`, 6000);
+        assert.equal(store.readVault().find((v: any) => v.id === vaultId)?.status, "active");
+        await cdp.click("#close-settings-modal-btn");
+        await cdp.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden`, 4000);
+
+        // Track A: #connect-apps-btn -> #prompt-store-skills-section install & uninstall
+        await cdp.click("#connect-apps-btn");
+        await cdp.waitFor(`Boolean(document.querySelector('#prompt-store-skills-section'))`, 6000);
+        await cdp.click(
+          `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-primary`
+        );
+        await cdp.waitFor(
+          `Boolean(document.querySelector('#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-added-status'))`,
+          5000
+        );
+        assert.ok((store.readSettings().installedPromptSkills || []).includes("daily-briefing"));
+        await cdp.click(
+          `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-danger-text`
+        );
+        await cdp.waitFor(
+          `Boolean(document.querySelector('#prompt-store-skills-section .skill-remove-confirm button.is-danger'))`,
+          4000
+        );
+        await cdp.click("#prompt-store-skills-section .skill-remove-confirm button.is-danger");
+        await cdp.waitFor(
+          `Boolean(document.querySelector('#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-primary'))`,
+          5000
+        );
+        await cdp.click("#close-apps-modal-btn");
+
+        setEvidence("realDesktopTrackAB", {
+          capabilities: realDiag.apiCapabilities,
+          promptBuild: realDiag.promptOtaStatus.activePromptBuild,
+          vaultId,
+          promotedToActive: true,
+          promptStoreVerified: true,
+        });
+      } finally {
+        await cdp
+          .evalJs(
+            `(async () => {
+              const localOnly = { activeAccountId: 'local', accounts: [{ id: 'local', type: 'local', name: '本地账号', baseUrl: ${JSON.stringify(inst.baseUrl)} }] };
+              localStorage.setItem('twinklebot.accounts.v2', JSON.stringify(localOnly));
+              if (window.twinklebotDesktop?.saveAccounts) {
+                await window.twinklebotDesktop.saveAccounts(localOnly);
+              }
+            })()`
+          )
+          .catch(() => {});
+        try { runner.stop(); } catch {}
+        try { (appSrv as any).closeAllConnections?.(); } catch {}
+        await Promise.all([
+          new Promise<void>((done) => {
+            const tm = setTimeout(done, 1000);
+            appSrv.close(() => { clearTimeout(tm); done(); });
+          }),
+          Promise.race([mockLlm.close(), new Promise<void>((r) => setTimeout(r, 1000))]),
+        ]);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+    { getChrome: () => activeCdp }
+  );
 });
