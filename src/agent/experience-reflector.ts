@@ -399,6 +399,10 @@ export async function runPostTurnExperienceReflection({
   broadcastGlobal?: (evt: Record<string, any>) => void;
 }): Promise<ExperienceProposal | null> {
   if (!store || !sessionId) return null;
+  const liveSettings = store.readSettings?.() || {};
+  if (config?.autoExperienceReflect === false || liveSettings?.autoExperienceReflect === false) {
+    return null;
+  }
   const latestSession = store.getSession?.(sessionId) || botSession || null;
   const shouldRun = shouldRunExperienceReflection({
     sessionId,

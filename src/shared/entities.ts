@@ -163,6 +163,7 @@ export interface AppSettings {
   policy: PolicySettings;
   privateSkills: unknown[];
   memorySettings?: MemorySettings;
+  autoExperienceReflect?: boolean;
   connectedApps: unknown[];
   mailAccounts: unknown[];
   providers?: ProviderEntry[];

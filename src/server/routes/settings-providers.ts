@@ -731,6 +731,7 @@ export async function handleSettingsProvidersRoutes(
             "globalMemories",
             "privateSkills",
             "memorySettings",
+            "autoExperienceReflect",
             "connectedApps",
             "routing",
             "contextCompression",
@@ -945,6 +946,14 @@ export async function handleSettingsProvidersRoutes(
               ...curMs,
               ...ms,
             });
+          }
+          if ("autoExperienceReflect" in body) {
+            if (typeof body.autoExperienceReflect !== "boolean") {
+              return sendJson(res, 400, {
+                error: "invalid autoExperienceReflect (expected boolean)",
+              });
+            }
+            patch.autoExperienceReflect = body.autoExperienceReflect;
           }
 
           const saved = ctx.store?.writeSettings?.(patch) || patch;

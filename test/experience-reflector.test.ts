@@ -256,3 +256,91 @@ test("post-turn reflection persists proposal and HTTP resolve accept/dismiss mat
   const afterPending = await call("GET", "/api/experience-proposals?status=pending");
   assert.equal(afterPending.json.proposals.length, 0);
 });
+
+test("autoExperienceReflect setting defaults true, validates boolean, and skips reflection without burning cooldown when disabled", async (t) => {
+  resetReflectionCooldownForTests();
+  const { store, call } = await bootServer(t);
+  const bot = store.createSession({ title: "开关测试Bot", avatar: "bot" });
+
+  // Defaults to true
+  const initialRes = await call("GET", "/api/settings");
+  assert.equal(initialRes.status, 200);
+  assert.equal(initialRes.json.autoExperienceReflect, true);
+
+  // Rejects non-boolean payload
+  const badRes = await call("POST", "/api/settings", { autoExperienceReflect: "nope" });
+  assert.equal(badRes.status, 400);
+
+  // Persists false
+  const disableRes = await call("POST", "/api/settings", { autoExperienceReflect: false });
+  assert.equal(disableRes.status, 200);
+  assert.equal(disableRes.json.autoExperienceReflect, false);
+
+  let modelCalls = 0;
+  const mockModel: any = {
+    summarizeTurn: async () => {
+      modelCalls += 1;
+      return {
+        text: JSON.stringify({
+          decision: "PROPOSE",
+          proposal: {
+            dimension: "domain",
+            targetType: "bot_playbook",
+            title: "开关验证规则",
+            cue: "验证任务复盘开关重新开启后",
+            lesson: "重新开启任务复盘后应能正常生成进化建议。",
+            evidence: "step 1-2 报错后于 step 3 恢复成功。",
+          },
+        }),
+        usage: { input: 100, output: 40 },
+      };
+    },
+  };
+
+  // While disabled: returns null, does not call model, and does not burn cooldown
+  const skipped = await runPostTurnExperienceReflection({
+    store,
+    model: mockModel,
+    sessionId: bot.id,
+    botSession: bot,
+    traceEntries: [
+      { stepNo: 1, toolName: "host_run_shell", argKeys: ["command"], ok: false, error: "err1" },
+      { stepNo: 2, toolName: "host_run_shell", argKeys: ["command"], ok: false, error: "err2" },
+      { stepNo: 3, toolName: "host_run_shell", argKeys: ["command"], ok: true },
+    ],
+    userText: "执行复盘验证",
+    assistantText: "已完成。",
+    status: "done",
+    executedToolCount: 3,
+    toolErrors: 2,
+    hadUserSteer: false,
+  });
+  assert.equal(skipped, null);
+  assert.equal(modelCalls, 0);
+
+  // Re-enable via POST /api/settings -> immediately works (cooldown was not burned)
+  const enableRes = await call("POST", "/api/settings", { autoExperienceReflect: true });
+  assert.equal(enableRes.status, 200);
+  assert.equal(enableRes.json.autoExperienceReflect, true);
+
+  const created = await runPostTurnExperienceReflection({
+    store,
+    model: mockModel,
+    sessionId: bot.id,
+    botSession: bot,
+    traceEntries: [
+      { stepNo: 1, toolName: "host_run_shell", argKeys: ["command"], ok: false, error: "err1" },
+      { stepNo: 2, toolName: "host_run_shell", argKeys: ["command"], ok: false, error: "err2" },
+      { stepNo: 3, toolName: "host_run_shell", argKeys: ["command"], ok: true },
+    ],
+    userText: "执行复盘验证",
+    assistantText: "已完成。",
+    status: "done",
+    executedToolCount: 3,
+    toolErrors: 2,
+    hadUserSteer: false,
+  });
+  assert.ok(created);
+  assert.equal(modelCalls, 1);
+  assert.equal(created.title, "开关验证规则");
+});

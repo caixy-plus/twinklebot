@@ -2677,32 +2677,34 @@ async function runTaskInner({
           typeof model?.summarizeTurn === "function"
         ) {
           const reflSettings = store?.readSettings?.() || {};
-          const reflRouting = normalizeRoutingSettings(reflSettings?.routing);
-          void runPostTurnExperienceReflection({
-            store,
-            model,
-            sessionId,
-            botSession: sessionObj,
-            traceEntries: turnTraceEntries,
-            userText: latestUserText,
-            steerTexts,
-            assistantText: redactedAnswer,
-            status: "done",
-            isScheduledRun: Boolean(
-              userMeta?.scheduledTaskId || String(userText || "").startsWith("[例行任务")
-            ),
-            executedToolCount,
-            toolErrors: turnToolErrors,
-            hadUserSteer,
-            config: { ...config, routing: reflRouting },
-            emit: emitTagged,
-            onUsage: (info) => {
-              if (smart?.budget && info?.usage && info?.model) {
-                smart.budget.add(info.model, info.usage);
-              }
-            },
-            broadcastGlobal,
-          }).catch(() => {});
+          if (reflSettings?.autoExperienceReflect !== false) {
+            const reflRouting = normalizeRoutingSettings(reflSettings?.routing);
+            void runPostTurnExperienceReflection({
+              store,
+              model,
+              sessionId,
+              botSession: sessionObj,
+              traceEntries: turnTraceEntries,
+              userText: latestUserText,
+              steerTexts,
+              assistantText: redactedAnswer,
+              status: "done",
+              isScheduledRun: Boolean(
+                userMeta?.scheduledTaskId || String(userText || "").startsWith("[例行任务")
+              ),
+              executedToolCount,
+              toolErrors: turnToolErrors,
+              hadUserSteer,
+              config: { ...config, routing: reflRouting, autoExperienceReflect: true },
+              emit: emitTagged,
+              onUsage: (info) => {
+                if (smart?.budget && info?.usage && info?.model) {
+                  smart.budget.add(info.model, info.usage);
+                }
+              },
+              broadcastGlobal,
+            }).catch(() => {});
+          }
         }
         return { status: "done", text: redactedAnswer };
       }

@@ -1037,8 +1037,23 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
   const supportsExperienceReflector = hasConnectedNodeCapability("experience-reflector-v1", {
     diagnostics,
   });
+  const autoExperienceReflectEnabled = settings?.autoExperienceReflect !== false;
+  const [savingExpReflectToggle, setSavingExpReflectToggle] = useState(false);
   const [pendingProposals, setPendingProposals] = useState<any[]>([]);
   const [resolvingProposalId, setResolvingProposalId] = useState<string | null>(null);
+
+  const handleToggleAutoExperienceReflect = async (checked: boolean) => {
+    if (savingExpReflectToggle) return;
+    setSavingExpReflectToggle(true);
+    try {
+      await commitSettingsPatch({ autoExperienceReflect: checked });
+      showToast(t(checked ? "skills.expReflectEnabledToast" : "skills.expReflectDisabledToast"));
+    } catch (err: any) {
+      showToast(err?.message || t("skills.statusUpdateFailed"));
+    } finally {
+      setSavingExpReflectToggle(false);
+    }
+  };
 
   const loadPendingProposals = async () => {
     if (!supportsExperienceReflector) {
@@ -2577,50 +2592,83 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
                 </label>
               </div>
 
-              {supportsExperienceReflector && pendingProposals.length > 0 && (
-                <div id="experience-proposals-panel" className="exp-proposals-panel">
-                  <div className="exp-proposals-heading">{t("skills.expProposalsHeading")}</div>
-                  {pendingProposals.map((p: any) => (
-                    <div key={p.id} className="exp-proposal-card" data-proposal-id={p.id}>
-                      <div className="exp-proposal-header">
-                        <span className="exp-proposal-title">{p.title}</span>
-                        <span className="exp-proposal-dim-pill">
-                          {p.dimension === "invariant"
-                            ? t("skills.expProposalsDimInvariant")
-                            : t("skills.expProposalsDimDomain")}
-                        </span>
+              {supportsExperienceReflector && (
+                <div
+                  id="experience-proposals-panel"
+                  className={`exp-proposals-panel${autoExperienceReflectEnabled ? "" : " is-disabled"}${pendingProposals.length === 0 ? " is-compact" : ""}`}
+                >
+                  <div className="exp-reflect-toggle-row">
+                    <div className="exp-reflect-toggle-info">
+                      <div className="exp-reflect-toggle-title">
+                        {t("skills.expReflectToggleTitle")}
                       </div>
-                      <div className="exp-proposal-meta">
-                        <div>
-                          <strong>{t("skills.expProposalsCueLabel")}:</strong> {p.cue}
-                        </div>
-                        <div>
-                          <strong>{t("skills.expProposalsLessonLabel")}:</strong> {p.lesson}
-                        </div>
-                        <div>
-                          <strong>{t("skills.expProposalsEvidenceLabel")}:</strong> {p.evidence}
-                        </div>
-                      </div>
-                      <div className="exp-proposal-actions">
-                        <button
-                          type="button"
-                          className="skill-pill-btn"
-                          disabled={resolvingProposalId === p.id}
-                          onClick={() => void handleResolveProposal(p, "dismiss")}
-                        >
-                          {t("skills.expProposalsDismissBtn")}
-                        </button>
-                        <button
-                          type="button"
-                          className="skill-pill-btn is-primary"
-                          disabled={resolvingProposalId === p.id}
-                          onClick={() => void handleResolveProposal(p, "accept")}
-                        >
-                          {t("skills.expProposalsAcceptBtn")}
-                        </button>
+                      <div className="exp-reflect-toggle-hint">
+                        {t(
+                          autoExperienceReflectEnabled
+                            ? "skills.expReflectToggleHintOn"
+                            : "skills.expReflectToggleHintOff"
+                        )}
                       </div>
                     </div>
-                  ))}
+                    <label className="ios-switch">
+                      <input
+                        id="auto-experience-reflect-toggle"
+                        type="checkbox"
+                        checked={autoExperienceReflectEnabled}
+                        disabled={savingExpReflectToggle}
+                        aria-label={t("skills.expReflectToggleAria")}
+                        onChange={(e) => void handleToggleAutoExperienceReflect(e.target.checked)}
+                      />
+                      <span className="ios-switch-track" />
+                    </label>
+                  </div>
+
+                  {pendingProposals.length > 0 && (
+                    <>
+                      <div className="exp-proposals-heading">{t("skills.expProposalsHeading")}</div>
+                      {pendingProposals.map((p: any) => (
+                        <div key={p.id} className="exp-proposal-card" data-proposal-id={p.id}>
+                          <div className="exp-proposal-header">
+                            <span className="exp-proposal-title">{p.title}</span>
+                            <span className="exp-proposal-dim-pill">
+                              {p.dimension === "invariant"
+                                ? t("skills.expProposalsDimInvariant")
+                                : t("skills.expProposalsDimDomain")}
+                            </span>
+                          </div>
+                          <div className="exp-proposal-meta">
+                            <div>
+                              <strong>{t("skills.expProposalsCueLabel")}:</strong> {p.cue}
+                            </div>
+                            <div>
+                              <strong>{t("skills.expProposalsLessonLabel")}:</strong> {p.lesson}
+                            </div>
+                            <div>
+                              <strong>{t("skills.expProposalsEvidenceLabel")}:</strong> {p.evidence}
+                            </div>
+                          </div>
+                          <div className="exp-proposal-actions">
+                            <button
+                              type="button"
+                              className="skill-pill-btn"
+                              disabled={resolvingProposalId === p.id}
+                              onClick={() => void handleResolveProposal(p, "dismiss")}
+                            >
+                              {t("skills.expProposalsDismissBtn")}
+                            </button>
+                            <button
+                              type="button"
+                              className="skill-pill-btn is-primary"
+                              disabled={resolvingProposalId === p.id}
+                              onClick={() => void handleResolveProposal(p, "accept")}
+                            >
+                              {t("skills.expProposalsAcceptBtn")}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </>
+                  )}
                 </div>
               )}
 

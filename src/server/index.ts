@@ -591,6 +591,7 @@ export function createServer({
           ? raw.privateSkills
           : [],
       memorySettings: normalizeMemorySettings(raw.memorySettings),
+      autoExperienceReflect: raw.autoExperienceReflect !== false,
       connectedApps,
       mailAccounts,
       mailIntegrations,
