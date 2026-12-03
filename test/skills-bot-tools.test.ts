@@ -395,7 +395,7 @@ test("system prompt describes added skills, dual-computer model, and kimi-cu gro
   assert.ok(sWithKimi.includes("mcp__kimi_cu__get_app_state"));
   assert.ok(sWithKimi.includes("snapshot_id"));
   assert.ok(sWithKimi.includes("screenshot_id"));
-  assert.ok(sWithKimi.includes("schedule_manage"));
+  assert.ok(!sWithKimi.includes("schedule_manage"), "schedule management instructions belong to its tool");
 
   // Adaptive v0.7.7 profile: index + paste + drag_paths + subscribe_system_state, NO js / element_id
   const sV077 = buildSystemInstruction({
@@ -471,7 +471,7 @@ test("system prompt describes added skills, dual-computer model, and kimi-cu gro
   assert.ok(sFuture.includes("ocr_region"));
 });
 
-test("schedule_manage supports create, list, update, toggle, and remove for a Bot and injects into system prompt", async (t) => {
+test("schedule_manage supports create, list, update, toggle, and remove for a Bot without preloading schedule details", async (t) => {
   const { store, ctx, broadcasts } = setup(t);
   const botSession = store.createSession({ title: "博客管理员", roleDescription: "维护个人博客" });
   const botCtx = () =>
@@ -508,7 +508,7 @@ test("schedule_manage supports create, list, update, toggle, and remove for a Bo
   assert.equal(listed.count, 1);
   assert.equal(listed.schedules[0].title, "每日博客流量统计日报");
 
-  // Prompt injection includes Bot's active scheduled routines
+  // Details are available from the list tool, including to clients still passing schedules in the identity.
   const sysPrompt = buildSystemInstruction({
     enableBotTools: true,
     botIdentity: {
@@ -517,10 +517,10 @@ test("schedule_manage supports create, list, update, toggle, and remove for a Bo
       schedules: store.readSchedules().filter((s) => s.sessionId === botSession.id),
     },
   });
-  assert.ok(sysPrompt.includes("Your Scheduled Routines"));
-  assert.ok(sysPrompt.includes("每日博客流量统计日报"));
-  assert.ok(sysPrompt.includes("每天 21:00"));
-  assert.ok(sysPrompt.includes("schedule_manage"));
+  assert.equal(listed.schedules[0].prompt, created.schedule.prompt);
+  for (const field of ["id", "title", "prompt", "scheduleLabel"]) {
+    assert.ok(!sysPrompt.includes(created.schedule[field]), `schedule ${field} should load on demand`);
+  }
 
   // Update schedule time
   const updated = await runBotCollabTool(

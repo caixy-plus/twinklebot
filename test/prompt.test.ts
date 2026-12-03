@@ -123,6 +123,11 @@ test("buildSystemInstruction keeps static prefix identical when volatile memorie
 
   const promptA = buildSystemInstruction(baseCfg);
   const promptB = buildSystemInstruction(mutatedCfg);
+  assert.equal(promptA, buildSystemInstruction({
+    ...baseCfg,
+    botIdentity: { ...baseCfg.botIdentity, schedules: [] },
+  }), "saved schedules must not change the system instruction");
+
 
   const marker = "Connected Email Accounts";
   const idxA = promptA.indexOf(marker);
@@ -143,7 +148,6 @@ test("buildSystemInstruction keeps static prefix identical when volatile memorie
     "Shared Custom Workflow Skills (Progressive Disclosure Index):",
     "Global Memory (\"全局记忆\"):",
     "Your Dedicated Bot Memory",
-    "Your Scheduled Routines",
   ]) {
     const vIdx = promptA.indexOf(volatileHeader);
     assert.ok(vIdx > safetyIdx, `${volatileHeader} must appear after static safety rules`);

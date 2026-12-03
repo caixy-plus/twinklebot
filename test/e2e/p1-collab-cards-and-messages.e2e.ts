@@ -343,7 +343,7 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       assert.match(assembled, /Bot's Computer|Your Computer|宿主机|沙盒/i, "Prompt must include dual-computer.md rules");
       // Dynamic injections
       assert.match(assembled, /CorpSSO/, "Prompt must inject vault item summary");
-      assert.match(assembled, /晨报/, "Prompt must inject active schedules");
+      assert.doesNotMatch(assembled, /晨报/, "Task details are available through the scheduler and its management tool");
       assert.match(assembled, /a@b\.com/, "Prompt must inject configured mail accounts");
       assert.match(assembled, /KimiCU|kimi_cu/i, "Prompt must inject KimiCU active section");
     },

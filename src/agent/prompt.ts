@@ -464,21 +464,6 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     }
   }
 
-  const botSchedules = Array.isArray(botIdentity?.schedules)
-    ? botIdentity.schedules.filter((s: any) => s && s.title)
-    : [];
-  if (botSchedules.length > 0) {
-    const schedLines = botSchedules
-      .map(
-        (s: any) =>
-          `- [${s.enabled !== false ? "enabled" : "paused"}] ${s.title} (${s.scheduleLabel || s.repeat || "daily"}${s.cron ? `, cron: ${s.cron}` : ""}, ID: \`${s.id}\`): ${s.prompt}`
-      )
-      .join("\n");
-    sections.push(
-      `Your Scheduled Routines (${botName} — Managed via \`schedule_manage\`, shown under "即将进行"):\n${schedLines}`
-    );
-  }
-
   const operatorRules = readOperatorRules(config.dataDir, botIdentity?.id);
   if (operatorRules) sections.push(operatorRules);
 

@@ -12,6 +12,7 @@ import {
 } from "../src/agent/loop.js";
 import { BOT_COLLAB_TOOL_DECLARATIONS, filterToolDeclarationsForSkills } from "../src/agent/bot-tools.js";
 import { createStore } from "../src/store/index.js";
+import { createScheduler } from "../src/agent/scheduler.js";
 import { ExecutorError } from "../src/agent/executor-client.js";
 
 function createTestStore() {
@@ -1766,6 +1767,60 @@ test("P1-2 & P1-4: non-Admin filtering hides privileged tools, trivial chat trim
   } finally {
     cleanup();
   }
+});
+
+test("a greeting omits schedules, a timer supplies only its task, and a list request retrieves schedules on demand", async (t) => {
+  const { store, cleanup } = createTestStore();
+  t.after(cleanup);
+  const bot = store.ensureAdminBot();
+  const due = { id: "due-test", title: "例行巡检样例", prompt: "统计样例工单数", sessionId: bot.id,
+    nextRunAt: new Date(Date.now() - 1000).toISOString(), repeat: "once", enabled: true };
+  const paused = { ...due, id: "paused-test", title: "月度核销样例", prompt: "列出样例核销明细", enabled: false };
+  store.writeSchedules([due, paused]);
+
+  const answer = {
+    thoughts: [], text: "完成", calls: [],
+    outputSteps: [{ type: "model_output", content: [{ type: "text", text: "完成" }] }],
+  };
+  const listCall = { id: "list-routines", name: "schedule_manage", args: { action: "list" } };
+  const requestList = {
+    thoughts: [], text: "", calls: [listCall],
+    outputSteps: [{ type: "function_call", id: listCall.id, name: listCall.name, arguments: listCall.args }],
+  };
+  const model = {
+    ...createFakeModel([answer, answer, requestList, answer]),
+    async planTurn() {
+      return { text: JSON.stringify({
+        complexity: "standard", category: "schedule", expected_steps: 2,
+        needs_visual: false, needs_planning: false, risk: "low", confidence: 1,
+      }) };
+    },
+  };
+  const deps = {
+    model, store, executor: createFakeExecutor(), enableBotTools: true, autoRoute: true, smartRouter: true,
+    config: { maxSteps: 4, settleMs: 0 },
+  };
+  const run = (userText: string) => runTask({ sessionId: bot.id, userText, deps });
+
+  assert.equal((await run("你好")).status, "done");
+  const greeting = model.historyCalls[0];
+  assert.doesNotMatch(JSON.stringify(greeting), /例行巡检样例|统计样例工单数|月度核销样例|列出样例核销明细/);
+  assert.ok(!greeting.tools.some((tool: any) => tool.name === "schedule_manage"));
+
+  const triggered: string[] = [];
+  const scheduler = createScheduler({ store, runner: { start(_id: string, text: string) { triggered.push(text); } } });
+  assert.deepEqual(scheduler.tick(), [due.id]);
+  assert.deepEqual(triggered, [`[例行任务 · ${due.title}] ${due.prompt}`]);
+  assert.equal((await run(triggered[0])).status, "done");
+  const timed = model.historyCalls[1];
+  assert.equal(timed.systemInstruction, greeting.systemInstruction);
+  assert.match(JSON.stringify(timed.input), /统计样例工单数/);
+  assert.doesNotMatch(JSON.stringify(timed.input), /月度核销样例|列出样例核销明细/);
+
+  assert.equal((await run("列出我的定时任务，包括已暂停的")).status, "done");
+  assert.ok(model.historyCalls[2].tools.some((tool: any) => tool.name === "schedule_manage"));
+  const listed = model.historyCalls[3].input.find((step: any) => step.type === "function_result" && step.call_id === listCall.id);
+  assert.ok(JSON.parse(listed.result).schedules.some((s: any) => s.id === paused.id && s.prompt === paused.prompt));
 });
 
 test("same Bot keeps one system instruction across greeting, task with planner fallback, and a short edit", async () => {

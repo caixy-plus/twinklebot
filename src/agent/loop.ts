@@ -1629,7 +1629,6 @@ async function runTaskInner({
       "app_knowledge",
       "web_search",
       "web_fetch",
-      "schedule_manage",
       "vault_manage",
       "list_bots",
       "send_bot_message",
@@ -2318,9 +2317,6 @@ async function runTaskInner({
               name: sessionObj.title || "Twinkle",
               rolePrompt: sessionObj.rolePrompt || "",
               memories: Array.isArray(sessionObj.memories) ? sessionObj.memories : [],
-              schedules: (store?.readSchedules?.() || []).filter(
-                (s: any) => s && s.sessionId === sessionObj.id
-              ),
               isGroup: Boolean(groupMeta),
               groupTitle: groupMeta?.title,
               groupMembers: groupMeta?.members,
