@@ -1,6 +1,6 @@
 # TwinkleBot 全量分级 E2E 测试计划（SSOT）
 
-> 本文件由技能 `/twinklebot-e2e` 与机器映射源 [catalog.json](./catalog.json) 共同维护。当前共登记 **16 个分级套件 / 123 项原子用例**（P0: 21 · P1: 50 · P2: 30 · P3: 22），覆盖全仓库 6 大静态审计维度 100%（源码文件 / HTTP API 路由 / Bot·宿主机·沙盒工具 / Executor 端点 / Web UI 组件 / API 能力声明）。
+> 本文件由技能 `/twinklebot-e2e` 与机器映射源 [catalog.json](./catalog.json) 共同维护。当前共登记 **16 个分级套件 / 127 项原子用例**（P0: 21 · P1: 50 · P2: 30 · P3: 26），覆盖全仓库 6 大静态审计维度 100%（源码文件 / HTTP API 路由 / Bot·宿主机·沙盒工具 / Executor 端点 / Web UI 组件 / API 能力声明）。
 
 ## 一、二维优先级矩阵（功能层级 × 测试难易度）
 
@@ -31,7 +31,7 @@
    - 按单套件 / 单用例精准执行：`node scripts/run-e2e.mjs --suite=<id>` 或 `node scripts/run-e2e.mjs --case=<ID>`
    - 校验目录双向一致性：`node --test dist-server/test/e2e-skill-sync.test.js`
 
-## 四、全量原子用例总表（123 项）
+## 四、全量原子用例总表（127 项）
 
 | 优先级 | 用例 ID | 维度 | 所属套件 | 模块 | 用例标题 |
 | :---: | :--- | :---: | :--- | :--- | :--- |
@@ -153,8 +153,12 @@
 | **P3** | `P3-DESK-03` | `F3×D2` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop File Upload | 本地账号核心附件上传暂存链路(真实 Electron 窗口/零门禁误锁/零报错) |
 | **P3** | `P3-DESK-04` | `F3×D2` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Local Bot Computer & noVNC | 本地账号 Bot 电脑状态探活与桌面查看(noVNC iframe 打开/建连/退出) |
 | **P3** | `P3-DESK-05` | `F3×D2` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Overwrite-Install Preservation | 桌面安装包覆盖安装(Overwrite-Install) userData 配置与已存模型无损保留校验 |
+| **P3** | `P3-DESK-06` | `F3×D3` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Live Model Tool Use | 真实大模型工具调用与资料库笔记落盘闭环(复用本地已安装模型/隔离克隆/$0.25上限) |
+| **P3** | `P3-DESK-07` | `F3×D3` | `test/e2e/p3-real-desktop.e2e.ts` | Real Desktop Cloud-Relay & noVNC | 桌面端云端中继账号切换、严格子路径对话与 Bot 电脑桌面(noVNC)建连实机校验 |
 | **P3** | `P3-AND-01` | `F3×D2` | `test/e2e/p3-real-android.e2e.ts` | Android Emulator Boot & WebView CDP | APK 安装、冷启动 MainActivity 与 Capacitor WebView CDP 就绪校验 |
 | **P3** | `P3-AND-02` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Local Account Core Flows | 本地账号(直连)核心链路：连通、对话、发文件与 Bot 电脑桌面(noVNC)实机校验 |
 | **P3** | `P3-AND-03` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Cloud-Relay Chat & Upload | 云端中继账号核心链路：连通、对话与发送文件不卡死实机校验 |
 | **P3** | `P3-AND-04` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Cloud-Relay Bot Computer noVNC | 云端中继账号查看 Bot 电脑桌面(noVNC 跨源免401与WebSocket鉴权建连)实机校验 |
 | **P3** | `P3-AND-05` | `F3×D2` | `test/e2e/p3-real-android.e2e.ts` | Android APK Overwrite-Install Persistence | 覆盖安装(adb install -r)本地/云端账号与 WebView 存储持久化保留校验 |
+| **P3** | `P3-AND-06` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Live LLM Cloud-Relay | Android 真机云端中继真实大模型对话(复用本地已安装模型/严格子路径/$0.25上限/零密钥泄漏) |
+| **P3** | `P3-AND-07` | `F3×D3` | `test/e2e/p3-real-android.e2e.ts` | Android Real-APK Multi-Account & Offline Gate Recovery | Android 真机多账号断线门禁拦截(AccountDisconnectedGate)与一键切换云端中继恢复校验 |

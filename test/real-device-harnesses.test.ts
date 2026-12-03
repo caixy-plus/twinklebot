@@ -8,6 +8,7 @@ import { createStore } from "../src/store/index.js";
 import {
   discoverInstalledDesktop,
   cloneSettingsForIsolatedDesktop,
+  readInstalledLiveProviderConfig,
   runOverwriteInstallIfAllowed,
 } from "./helpers/real-desktop-harness.js";
 import {
@@ -15,6 +16,7 @@ import {
   parseAdbDevices,
   parseWebViewDevToolsSockets,
   resolveApkPath,
+  selectReusableAdbDevice,
 } from "./helpers/android-emulator-harness.js";
 
 test("Layer 1 real-desktop-harness: discoverInstalledDesktop handles overrides & missing paths safely", async (t) => {
@@ -163,6 +165,18 @@ test("Layer 3 android-emulator-harness: discovers SDK layout & parses adb/WebVie
     assert.equal(parsedDevices[0].model, "Pixel_8");
     assert.equal(parsedDevices[1].isEmulator, false);
 
+    // Physical USB devices must never be implicitly hijacked unless explicitly requested
+    const physicalOnly = [
+      { serial: "18079287", state: "device", model: "PJZ110", isEmulator: false },
+    ];
+    assert.equal(selectReusableAdbDevice(physicalOnly), null);
+    assert.equal(selectReusableAdbDevice(physicalOnly, "18079287")?.serial, "18079287");
+    const mixedDevices = [
+      { serial: "18079287", state: "device", model: "PJZ110", isEmulator: false },
+      { serial: "emulator-5554", state: "device", model: "Pixel_8", isEmulator: true },
+    ];
+    assert.equal(selectReusableAdbDevice(mixedDevices)?.serial, "emulator-5554");
+
     const procUnix = [
       "Num       RefCount Protocol Flags    Type St Inode Path",
       "00000000: 00000002 00000000 00010000 0001 01 12345 @webview_devtools_remote_4321",
@@ -192,12 +206,14 @@ test("E2E catalog registers Layer 1 & Layer 3 opt-in real-device suites cleanly"
   assert.ok(desk, "p3-real-desktop must be registered in catalog.json");
   assert.equal(desk.liveOnly, true);
   assert.equal(desk.realDeviceLayer, "desktop");
-  assert.equal(desk.cases.length, 5);
+  assert.equal(desk.cases.length, 7);
 
   assert.ok(andr, "p3-real-android must be registered in catalog.json");
   assert.equal(andr.liveOnly, true);
   assert.equal(andr.realDeviceLayer, "android");
-  assert.equal(andr.cases.length, 5);
+  assert.equal(andr.cases.length, 7);
+
+  assert.equal(typeof readInstalledLiveProviderConfig, "function");
 });
 
 test("Layer 1 real-desktop-harness: cloneSettingsForIsolatedDesktop preserves chatgpt-oauth provider & openai-oauth.json", () => {

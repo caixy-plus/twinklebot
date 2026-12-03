@@ -1383,6 +1383,22 @@
           "difficulty": "D2",
           "title": "桌面安装包覆盖安装(Overwrite-Install) userData 配置与已存模型无损保留校验",
           "module": "Real Desktop Overwrite-Install Preservation"
+        },
+        {
+          "id": "P3-DESK-06",
+          "priority": "P3",
+          "featureTier": "F3",
+          "difficulty": "D3",
+          "title": "真实大模型工具调用与资料库笔记落盘闭环(复用本地已安装模型/隔离克隆/$0.25上限)",
+          "module": "Real Desktop Live Model Tool Use"
+        },
+        {
+          "id": "P3-DESK-07",
+          "priority": "P3",
+          "featureTier": "F3",
+          "difficulty": "D3",
+          "title": "桌面端云端中继账号切换、严格子路径对话与 Bot 电脑桌面(noVNC)建连实机校验",
+          "module": "Real Desktop Cloud-Relay & noVNC"
         }
       ]
     },
@@ -1436,6 +1452,22 @@
           "difficulty": "D2",
           "title": "覆盖安装(adb install -r)本地/云端账号与 WebView 存储持久化保留校验",
           "module": "Android APK Overwrite-Install Persistence"
+        },
+        {
+          "id": "P3-AND-06",
+          "priority": "P3",
+          "featureTier": "F3",
+          "difficulty": "D3",
+          "title": "Android 真机云端中继真实大模型对话(复用本地已安装模型/严格子路径/$0.25上限/零密钥泄漏)",
+          "module": "Android Real-APK Live LLM Cloud-Relay"
+        },
+        {
+          "id": "P3-AND-07",
+          "priority": "P3",
+          "featureTier": "F3",
+          "difficulty": "D3",
+          "title": "Android 真机多账号断线门禁拦截(AccountDisconnectedGate)与一键切换云端中继恢复校验",
+          "module": "Android Real-APK Multi-Account & Offline Gate Recovery"
         }
       ]
     }

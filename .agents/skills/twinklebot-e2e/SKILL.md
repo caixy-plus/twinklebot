@@ -1,7 +1,7 @@
 ---
 name: twinklebot-e2e
 description: >-
-  Run, maintain, and report TwinkleBot's tiered E2E test suite (P0–P3, 16 suites / 123 atomic cases
+  Run, maintain, and report TwinkleBot's tiered E2E test suite (P0–P3, 16 suites / 127 atomic cases
   with 100% 6-dimension coverage across Web Desktop, OrbStack Ubuntu Sandbox, Mobile dist-web,
   Electron, CLI, Landing, SSR, and Opt-In Real Desktop / Android Emulator layers). Use when running targeted or full E2E verification, auditing
   coverage, updating the E2E catalog and tests after adding or modifying features, or generating
@@ -39,7 +39,7 @@ Determine the user's intent from their prompt or slash-command arguments:
 | :--- | :--- | :--- |
 | *(default)* or `affected` | Detect `git diff` impact and run **only** affected E2E suites | `npm run e2e:sync-check` → `npm run test:e2e:affected` |
 | `release` or `affected+p0` | Pre-release smart gate: changed suites + P0 core (21 cases) | `npm run test:e2e:release` (`--tier=affected+p0 --since-last-tag`) |
-| `p0` / `p1` / `p2` / `p3` / `p0+p1` / `all` | Run a specific priority tier or the complete 16-suite / 123-case suite | `npm run test:e2e:<tier>` or `node scripts/run-e2e.mjs --tier=<tier>` |
+| `p0` / `p1` / `p2` / `p3` / `p0+p1` / `all` | Run a specific priority tier or the complete 16-suite / 127-case suite | `npm run test:e2e:<tier>` or `node scripts/run-e2e.mjs --tier=<tier>` |
 | `--suite=<id>` / `--case=<ID>` | Precision filter for specific suite(s) or case ID(s)/wildcards (e.g. `P1-NET-*`) | `node scripts/run-e2e.mjs --suite=<id>` / `--case=<ID>` |
 | `list` | List all registered suites and atomic case IDs from `catalog.json` | `npm run test:e2e:list` (`node scripts/run-e2e.mjs --list`) |
 | `audit` | Run 6-dimension full-codebase static coverage audit (Files/Routes/Tools/Executor/UI/Capabilities) | `npm run e2e:audit` (`check-e2e-sync.mjs --audit`) |

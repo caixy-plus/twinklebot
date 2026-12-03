@@ -27,6 +27,7 @@ import {
   listConnectedAdbDevices,
   removeAdbReverse,
   resolveApkPath,
+  selectReusableAdbDevice,
   setupAdbReverse,
   type AndroidEmulatorSession,
 } from "../helpers/android-emulator-harness.js";
@@ -36,6 +37,11 @@ import {
   EnvSkipSignal,
   PROJECT_ROOT,
 } from "../helpers/e2e-report-collector.js";
+import {
+  cloneSettingsForIsolatedDesktop,
+  readInstalledLiveProviderConfig,
+  sha256FileIfExists,
+} from "../helpers/real-desktop-harness.js";
 
 test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Cloud Relay Chat/Upload/noVNC, Overwrite)", async (t) => {
   const collector = createSuiteCollector("p3-real-android");
@@ -313,6 +319,7 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       req.pipe(pReq);
     });
     edgeProxySrv.on("upgrade", (req, socket, head) => {
+      socket.on("error", () => {});
       const u = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
       if (
         (!u.pathname.startsWith("/geminibot/") && u.pathname !== "/geminibot") ||
@@ -336,6 +343,16 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
         },
       });
       upReq.on("upgrade", (upRes, upSock, upHead) => {
+        upSock.on("error", () => {
+          try {
+            socket.destroy();
+          } catch {}
+        });
+        socket.on("error", () => {
+          try {
+            upSock.destroy();
+          } catch {}
+        });
         pushEdgeLog(`UPGRADE ${u.pathname} -> 101`);
         const hdrLines = Object.entries(upRes.headers)
           .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
@@ -343,7 +360,8 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
         socket.write(`HTTP/1.1 101 Switching Protocols\r\n${hdrLines}\r\n\r\n`);
         if (upHead?.length) socket.write(upHead);
         if (head?.length) upSock.write(head);
-        upSock.pipe(socket).pipe(upSock);
+        upSock.pipe(socket);
+        socket.pipe(upSock);
       });
       upReq.on("response", (upRes) => {
         pushEdgeLog(`UPGRADE ${u.pathname} -> HTTP ${upRes.statusCode}`);
@@ -570,10 +588,11 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
         );
       }
 
-      const attachedDevices = listConnectedAdbDevices(sdk).filter((d) => d.state === "device");
+      const requestedSerial = process.env.TWINKLEBOT_ANDROID_SERIAL || undefined;
+      const reusableDevice = selectReusableAdbDevice(listConnectedAdbDevices(sdk), requestedSerial);
       const avds = listAvds(sdk);
       const autoCreateAvd = process.env.TWINKLEBOT_ANDROID_AUTO_CREATE_AVD === "1";
-      if (attachedDevices.length === 0 && avds.length === 0 && !autoCreateAvd) {
+      if (!reusableDevice && avds.length === 0 && !autoCreateAvd) {
         throw new EnvSkipSignal(
           "No attached Android device and no AVD found. Run `node scripts/android-avd-setup.mjs --create` (or set TWINKLEBOT_ANDROID_AUTO_CREATE_AVD=1)."
         );
@@ -581,7 +600,7 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
 
       emulatorSession = await ensureAndroidEmulator({
         sdk,
-        serial: process.env.TWINKLEBOT_ANDROID_SERIAL || undefined,
+        serial: requestedSerial,
         avdName: process.env.TWINKLEBOT_ANDROID_AVD || undefined,
         headed: process.env.TWINKLEBOT_E2E_HEADED === "1",
         autoCreateAvd,
@@ -949,6 +968,356 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       assert.equal(persisted.pref, markerValue, "Capacitor Preferences must survive adb install -r");
 
       setEvidence("androidOverwritePersist", { markerSurvived: true });
+    },
+    { getChrome: () => webviewCdp }
+  );
+
+  // ---------- P3-AND-06 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P3-AND-06",
+      priority: "P3",
+      featureTier: "F3",
+      difficulty: "D3",
+      title: "Android 真机云端中继真实大模型对话(复用本地已安装模型/严格子路径/$0.25上限/零密钥泄漏)",
+      module: "Android Real-APK Live LLM Cloud-Relay",
+    },
+    async ({ setEvidence }) => {
+      const envInfo = requireReadyAndroidSession();
+      if (process.env.TWINKLEBOT_REAL_ANDROID_SKIP_LIVE_MODEL === "1") {
+        throw new EnvSkipSignal("Skipped because TWINKLEBOT_REAL_ANDROID_SKIP_LIVE_MODEL=1");
+      }
+      const installedCfg = await readInstalledLiveProviderConfig({ maxTurnUsd: 0.25 }).catch(() => null);
+      if (!installedCfg) {
+        throw new EnvSkipSignal(
+          "No enabled model providers found in installed TwinkleBot Desktop settings.json"
+        );
+      }
+      if (!webviewCdp) {
+        webviewCdp = await attachAndroidWebViewCdp(envInfo.sdk, envInfo.serial, { timeoutMs: 20_000 });
+      }
+
+      const settingsHashBefore = sha256FileIfExists(installedCfg.settingsPath);
+      const liveTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-and-live-relay-"));
+      const liveRelayToken = "e2e-android-live-relay-tok-2026";
+      const liveStore = createStore(liveTmpDir);
+      liveStore.ensureAdminBot();
+      const cloned = cloneSettingsForIsolatedDesktop(installedCfg.settingsPath, liveTmpDir, 0.25);
+      assert.equal(cloned.cloned, true, "Cloned settings must include at least one enabled provider");
+      liveStore.writeRelayAuth({
+        mode: "external",
+        enabled: true,
+        publicUrl: "https://bot.example.com",
+        accessToken: liveRelayToken,
+        relayLocalPort: 0,
+        enforceAuthOnRelayPort: true,
+      });
+
+      const liveConfig: Record<string, any> = {
+        deployEnv: "local",
+        initialRole: "master",
+        sandboxMode: "full",
+        host: "127.0.0.1",
+        port: 0,
+        relayListenPort: 0,
+        forceRelayListener: true,
+        executorUrl: "http://127.0.0.1:19999",
+        executorToken: "e2e-exec-tok",
+        defaultModel: "e2e-medium",
+        fastModel: "e2e-fast",
+        deepModel: "e2e-advanced",
+        thinkingSummaryModel: "e2e-fast",
+        models: [],
+        maxSteps: 6,
+        settleMs: 0,
+        screen: { width: 1440, height: 900 },
+        writeRoots: [liveTmpDir],
+        dataDir: liveTmpDir,
+      };
+      const liveExecutor = {
+        health: async () => ({ ok: true, screen: { width: 1440, height: 900 } }),
+        call: async () => ({ ok: true }),
+      };
+      const liveModel = createModel({
+        apiKey: "",
+        getProviders: () => liveStore.readSettings()?.providers || [],
+      });
+      const liveRunner = createRunner({
+        store: liveStore,
+        config: liveConfig,
+        model: liveModel,
+        executor: liveExecutor,
+      });
+      const liveAppSrv = createServer({
+        store: liveStore,
+        config: liveConfig,
+        runner: liveRunner,
+        executor: liveExecutor,
+        model: liveModel,
+      });
+      await new Promise<void>((r) => liveAppSrv.listen(0, "127.0.0.1", r));
+      const liveMainPort = (liveAppSrv.address() as net.AddressInfo).port;
+
+      let liveRelayPort = 0;
+      const dl = Date.now() + 5000;
+      while (Date.now() < dl) {
+        const st: any = await (await fetch(`http://127.0.0.1:${liveMainPort}/api/relay/status`)).json();
+        liveRelayPort = Number(st?.runtime?.relayListeningPort || 0);
+        if (liveRelayPort > 0) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(liveRelayPort > 0, "Live relay listener port must bind dynamically");
+
+      const liveDeniedWithoutToken: string[] = [];
+      const hasLiveEdgeAuth = (req: http.IncomingMessage, u: URL): boolean => {
+        const authHdr = String(req.headers.authorization || "").trim();
+        const xLocal = String(req.headers["x-local-token"] || "").trim();
+        const queryTok = String(u.searchParams.get("token") || "").trim();
+        return (
+          authHdr === `Bearer ${liveRelayToken}` ||
+          xLocal === liveRelayToken ||
+          queryTok === liveRelayToken
+        );
+      };
+      const liveEdgeProxy = http.createServer((req, res) => {
+        const u = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+        if (!u.pathname.startsWith("/geminibot/") && u.pathname !== "/geminibot") {
+          res.writeHead(404);
+          return res.end("wrong prefix");
+        }
+        if (req.method !== "OPTIONS" && !hasLiveEdgeAuth(req, u)) {
+          liveDeniedWithoutToken.push(u.pathname);
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": "0" });
+          return res.end();
+        }
+        const strippedPath = (u.pathname.slice("/geminibot".length) || "/") + u.search;
+        const headers: http.OutgoingHttpHeaders = {
+          ...req.headers,
+          "x-forwarded-prefix": "/geminibot",
+          "x-forwarded-proto": "https",
+        };
+        delete headers["proxy-connection"];
+        const pReq = http.request(
+          { hostname: "127.0.0.1", port: liveRelayPort, path: strippedPath, method: req.method, headers },
+          (pRes) => {
+            res.writeHead(pRes.statusCode || 502, pRes.headers);
+            pRes.pipe(res);
+          }
+        );
+        pReq.on("error", () => {
+          if (!res.headersSent) res.writeHead(502);
+          res.end();
+        });
+        req.pipe(pReq);
+      });
+      liveEdgeProxy.on("upgrade", (req, socket, head) => {
+        socket.on("error", () => {});
+        const u = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+        if ((!u.pathname.startsWith("/geminibot/") && u.pathname !== "/geminibot") || !hasLiveEdgeAuth(req, u)) {
+          liveDeniedWithoutToken.push(`WS:${u.pathname}`);
+          socket.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+          return socket.destroy();
+        }
+        const strippedPath = (u.pathname.slice("/geminibot".length) || "/") + u.search;
+        const upReq = http.request({
+          hostname: "127.0.0.1",
+          port: liveRelayPort,
+          path: strippedPath,
+          method: "GET",
+          headers: { ...req.headers, "x-forwarded-prefix": "/geminibot", "x-forwarded-proto": "https" },
+        });
+        upReq.on("upgrade", (upRes, upSock, upHead) => {
+          upSock.on("error", () => {
+            try {
+              socket.destroy();
+            } catch {}
+          });
+          socket.on("error", () => {
+            try {
+              upSock.destroy();
+            } catch {}
+          });
+          const hdrLines = Object.entries(upRes.headers)
+            .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
+            .join("\r\n");
+          socket.write(`HTTP/1.1 101 Switching Protocols\r\n${hdrLines}\r\n\r\n`);
+          if (upHead?.length) socket.write(upHead);
+          if (head?.length) upSock.write(head);
+          upSock.pipe(socket);
+          socket.pipe(upSock);
+        });
+        upReq.on("error", () => socket.destroy());
+        upReq.end();
+      });
+      await new Promise<void>((r) => liveEdgeProxy.listen(0, "127.0.0.1", r));
+      const liveEdgePort = (liveEdgeProxy.address() as net.AddressInfo).port;
+      setupAdbReverse(envInfo.sdk, envInfo.serial, liveEdgePort);
+
+      try {
+        await applyAccountInAndroidWebView(
+          webviewCdp,
+          JSON.stringify({
+            activeAccountId: "android-live-relay",
+            accounts: [
+              {
+                id: "android-live-relay",
+                type: "cloud",
+                name: "Android Live Relay",
+                baseUrl: `http://127.0.0.1:${liveEdgePort}/geminibot`,
+                authToken: liveRelayToken,
+              },
+            ],
+          })
+        );
+
+        const marker = "AND_LIVE_RELAY_OK_9153";
+        await webviewCdp.typeText("#message-input", `Reply with exactly: ${marker}`, { clear: true });
+        await webviewCdp.click("#send-btn");
+        await webviewCdp.waitFor(
+          `Array.from(document.querySelectorAll('.bot-bubble')).some(el => (el.textContent || '').includes(${JSON.stringify(marker)}))`,
+          45_000
+        );
+
+        assert.deepEqual(
+          liveDeniedWithoutToken,
+          [],
+          `Live Android Cloud-Relay hit strict proxy without auth: ${JSON.stringify(liveDeniedWithoutToken)}`
+        );
+        const domText = await webviewCdp.evalJs<string>(`document.body ? document.body.innerText : ''`);
+        for (const sec of installedCfg.secretValues) {
+          assert.equal(domText.includes(sec), false, "API key must never appear in Android WebView DOM");
+        }
+        const usageRes = await (await fetch(`http://127.0.0.1:${liveMainPort}/api/usage`)).json() as any;
+        const totalTokens = Number(usageRes?.totalTokens || 0);
+        assert.ok(totalTokens > 0, `Expected real LLM totalTokens > 0, got ${JSON.stringify(usageRes)}`);
+        assert.equal(
+          sha256FileIfExists(installedCfg.settingsPath),
+          settingsHashBefore,
+          "Installed settings.json must remain untouched"
+        );
+
+        setEvidence("androidLiveCloudRelay", {
+          source: installedCfg.source,
+          totalTokens,
+          markerVerified: true,
+        });
+      } finally {
+        removeAdbReverse(envInfo.sdk, envInfo.serial, liveEdgePort);
+        try {
+          (liveEdgeProxy as any).closeAllConnections?.();
+          (liveAppSrv as any).closeAllConnections?.();
+        } catch {}
+        const closeSrv = (srv: http.Server) =>
+          new Promise<void>((done) => {
+            const tm = setTimeout(done, 1000);
+            srv.close(() => {
+              clearTimeout(tm);
+              done();
+            });
+          });
+        await Promise.all([closeSrv(liveEdgeProxy), closeSrv(liveAppSrv)]);
+        fs.rmSync(liveTmpDir, { recursive: true, force: true });
+      }
+    },
+    { getChrome: () => webviewCdp }
+  );
+
+  // ---------- P3-AND-07 ----------
+  await collector.runCase(
+    t,
+    {
+      id: "P3-AND-07",
+      priority: "P3",
+      featureTier: "F3",
+      difficulty: "D3",
+      title: "Android 真机多账号断线门禁拦截(AccountDisconnectedGate)与一键切换云端中继恢复校验",
+      module: "Android Real-APK Multi-Account & Offline Gate Recovery",
+    },
+    async ({ setEvidence }) => {
+      const envInfo = requireReadyAndroidSession();
+      if (!webviewCdp) {
+        webviewCdp = await attachAndroidWebViewCdp(envInfo.sdk, envInfo.serial, { timeoutMs: 20_000 });
+      }
+      const backend = await ensureAndroidRelayAndLocalBackend();
+
+      const multiAccountsJson = JSON.stringify({
+        activeAccountId: "android-dead-cloud",
+        accounts: [
+          {
+            id: "android-dead-cloud",
+            type: "cloud",
+            name: "Dead Cloud Node",
+            baseUrl: "http://127.0.0.1:1/dead",
+            authToken: "dead-tok",
+          },
+          {
+            id: "android-cloud-relay",
+            type: "cloud",
+            name: "Android Relay Node",
+            baseUrl: `http://127.0.0.1:${backend.edgeProxyPort}/geminibot`,
+            authToken: backend.relayToken,
+          },
+          {
+            id: "android-local-lan",
+            type: "lan",
+            name: "Android Local Host",
+            baseUrl: `http://127.0.0.1:${backend.mainPort}`,
+          },
+        ],
+      });
+
+      const persisted = await webviewCdp.evalJs<boolean>(`(async () => {
+        const val = ${JSON.stringify(multiAccountsJson)};
+        localStorage.setItem('twinklebot.accounts.v2', val);
+        if (window.Capacitor?.Plugins?.Preferences) {
+          for (let i = 0; i < 6; i++) {
+            await window.Capacitor.Plugins.Preferences.set({ key: 'twinklebot.accounts.v2', value: val });
+            const r = await window.Capacitor.Plugins.Preferences.get({ key: 'twinklebot.accounts.v2' });
+            if (r?.value === val) return true;
+            await new Promise((res) => setTimeout(res, 100));
+          }
+          return false;
+        }
+        return true;
+      })()`);
+      assert.equal(persisted, true, "Multi-account JSON must persist to Capacitor Preferences");
+
+      await webviewCdp.reload(true);
+      await webviewCdp.waitFor(
+        `Boolean(document.querySelector('#account-disconnected-gate')?.open) && Boolean(document.querySelector('[data-account-gate-switch-id="android-cloud-relay"]'))`,
+        15_000
+      );
+
+      await webviewCdp.click('[data-account-gate-switch-id="android-cloud-relay"]');
+      await webviewCdp.waitFor(
+        `!document.querySelector('#account-disconnected-gate')?.open && document.documentElement.dataset.realtimeConnected === '1'`,
+        15_000
+      );
+
+      const mobileView = await webviewCdp.evalJs<string>(
+        `document.querySelector('#app-shell')?.dataset?.mobileView || ''`
+      );
+      if (mobileView !== "chat") {
+        await webviewCdp.waitFor(`Boolean(document.querySelector('#pinned-primary-bot'))`, 8000);
+        await webviewCdp.click("#pinned-primary-bot");
+        await webviewCdp.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 8000);
+      }
+
+      backend.mockLlm.setHandler(async () => ({ text: "ANDROID_SWITCH_RECOVERY_OK" }));
+      await webviewCdp.typeText("#message-input", "断线切换云端中继恢复测试", { clear: true });
+      await webviewCdp.click("#send-btn");
+      await webviewCdp.waitFor(
+        `Array.from(document.querySelectorAll('.bot-bubble')).some(el => (el.textContent || '').includes('ANDROID_SWITCH_RECOVERY_OK'))`,
+        12_000
+      );
+      backend.mockLlm.setHandler(undefined);
+
+      setEvidence("androidGateSwitchRecovery", {
+        gateOpenedForDeadNode: true,
+        switchedToRelay: true,
+        chatVerified: true,
+      });
     },
     { getChrome: () => webviewCdp }
   );

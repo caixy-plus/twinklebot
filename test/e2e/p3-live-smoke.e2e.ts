@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createExecutorClient } from "../../src/agent/executor-client.js";
+import { createLocalCrypto } from "../../src/lib/local-crypto.js";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
 import {
   createSuiteCollector,
@@ -12,6 +13,10 @@ import {
   PROJECT_ROOT,
 } from "../helpers/e2e-report-collector.js";
 import { createE2EWorkspace } from "../helpers/e2e-workspace-harness.js";
+import {
+  readInstalledLiveProviderConfig,
+  sha256FileIfExists,
+} from "../helpers/real-desktop-harness.js";
 
 function parseDotEnvFile(filePath: string): Record<string, string> {
   if (!fs.existsSync(filePath)) return {};
@@ -37,12 +42,14 @@ function parseDotEnvFile(filePath: string): Record<string, string> {
 
 interface ResolvedLiveConfig {
   source: string;
+  settingsPath?: string;
   providers: Array<Record<string, any>>;
   routing: Record<string, any>;
+  oauthState?: Record<string, any> | null;
   secretValues: string[];
 }
 
-function resolveLiveProviderConfig(): ResolvedLiveConfig | null {
+async function resolveLiveProviderConfig(): Promise<ResolvedLiveConfig | null> {
   const dotEnv = parseDotEnvFile(path.join(PROJECT_ROOT, ".env"));
   const readEnv = (k: string) => String(process.env[k] || dotEnv[k] || "").trim();
 
@@ -135,7 +142,13 @@ function resolveLiveProviderConfig(): ResolvedLiveConfig | null {
     };
   }
 
-  // Fallback: read local TwinkleBot data/settings.json enabled providers (never mutates real data/)
+  // 1. Prefer the locally installed TwinkleBot Desktop's configured & decrypted LLM (strictly read-only, capped at $0.25)
+  const installedLive = await readInstalledLiveProviderConfig({ maxTurnUsd: 0.25 }).catch(() => null);
+  if (installedLive) {
+    return installedLive;
+  }
+
+  // 2. Fallback: read local workspace data/settings.json enabled providers (never mutates real data/)
   const settingsPath = path.join(PROJECT_ROOT, "data", "settings.json");
   if (fs.existsSync(settingsPath)) {
     try {
@@ -205,7 +218,7 @@ def cleanup(*_):
 
 signal.signal(signal.SIGTERM, cleanup)
 signal.signal(signal.SIGINT, cleanup)
-print(json.dumps({"exec_port": exec_port, "tmp_dir": tmp_dir}), flush=True)
+print(json.dumps({"exec_port": exec_port, "tmp_dir": tmp_dir, "pid": os.getpid()}), flush=True)
 srv.serve_forever()
 `;
 
@@ -225,7 +238,7 @@ async function spawnLightweightSandboxExecutor(token: string) {
     stderr += d.toString("utf8");
   });
 
-  const info = await new Promise<{ exec_port: number; tmp_dir: string }>((resolve, reject) => {
+  const info = await new Promise<{ exec_port: number; tmp_dir: string; pid?: number }>((resolve, reject) => {
     let buf = "";
     const timer = setTimeout(
       () => reject(new Error(`Lightweight sandbox executor boot timeout: ${stderr}`)),
@@ -260,6 +273,15 @@ async function spawnLightweightSandboxExecutor(token: string) {
   return {
     baseUrl,
     close: async () => {
+      if (useOrb && info.pid) {
+        try {
+          execFileSync("orb", ["-m", "ubuntu", "kill", "-TERM", String(info.pid)], {
+            timeout: 5000,
+            stdio: "ignore",
+          });
+        } catch {}
+        await new Promise((r) => setTimeout(r, 250));
+      }
       try {
         proc.kill("SIGTERM");
       } catch {}
@@ -296,12 +318,15 @@ test("P3 Suite 12: Optional Live .env LLM & Sandbox Smoke", async (t) => {
         );
       }
 
-      const liveConfig = resolveLiveProviderConfig();
+      const liveConfig = await resolveLiveProviderConfig();
       if (!liveConfig) {
         throw new EnvSkipSignal(
-          "本机未配置 .env 或 data/settings.json 真实大模型 API Key，自动跳过 Live 冒烟"
+          "本机未配置 .env、已安装桌面端或 data/settings.json 真实大模型 API Key，自动跳过 Live 冒烟"
         );
       }
+      const sourceSettingsHashBefore = liveConfig.settingsPath
+        ? sha256FileIfExists(liveConfig.settingsPath)
+        : null;
 
       const sboxToken = `tb-live-${crypto.randomBytes(12).toString("hex")}`;
       const realSbox = await spawnLightweightSandboxExecutor(sboxToken);
@@ -326,6 +351,12 @@ test("P3 Suite 12: Optional Live .env LLM & Sandbox Smoke", async (t) => {
       t.after(() => ws.close());
 
       // Seed real provider config into the isolated temporary E2E store
+      if (liveConfig.oauthState) {
+        createLocalCrypto(ws.dataDir, { forceKeyfile: true }).writeEncryptedJsonFile(
+          path.join(ws.dataDir, "openai-oauth.json"),
+          liveConfig.oauthState
+        );
+      }
       ws.store.writeSettings({
         onboardingCompleted: true,
         providers: liveConfig.providers as any,
@@ -437,8 +468,15 @@ test("P3 Suite 12: Optional Live .env LLM & Sandbox Smoke", async (t) => {
         );
       }
 
-      // Sanity check admin bot unaffected
+      // Sanity check admin bot unaffected & source installed settings untouched
       assert.ok(ws.store.getSession(admin.id), "Admin bot remains intact");
+      if (liveConfig.settingsPath) {
+        assert.equal(
+          sha256FileIfExists(liveConfig.settingsPath),
+          sourceSettingsHashBefore,
+          "Live smoke must never alter installed settings.json"
+        );
+      }
 
       ctx.setEvidence("liveSmoke", {
         source: liveConfig.source,
