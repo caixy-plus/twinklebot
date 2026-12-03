@@ -4,11 +4,22 @@ import type { probeBotComputerState } from "../lib/bot-computer-provisioner.js";
 import type { testProviderConnection } from "../agent/providers/registry.js";
 import type { GeminiVertexRuntime } from "../lib/gcp-env.js";
 import type { OpenAiOAuthManager } from "../lib/openai-oauth.js";
+import type { createPromptOtaManager } from "../lib/prompt-ota.js";
 
 export interface ServerContext {
   projectRoot: string;
   publicDir: string;
   getEffectivePublicDir?: () => string;
+  promptOtaManager?:
+    | ReturnType<typeof createPromptOtaManager>
+    | {
+        getStatus: () => any;
+        getActivePromptDir?: () => string;
+        checkAndApply?: (opts?: any) => Promise<any>;
+        rollbackToBuiltIn?: (reason?: string) => any;
+        startPolling?: (intervalMs?: number) => void;
+        dispose?: () => void;
+      };
   otaController?: {
     getStatus: () => any;
     getStatusAsync?: () => Promise<any>;
@@ -71,6 +82,7 @@ export interface ServerContext {
   getDiscoveryPayload: () => any;
   isLanAccessEnabled: () => boolean;
   getInstalledSkills: () => string[];
+  getInstalledPromptSkills?: () => string[];
   broadcastSkillsUpdated: () => void;
   getSanitizedMailState: () => any;
   sanitizeMcpServersMap: (rawMap: unknown) => Record<string, any>;

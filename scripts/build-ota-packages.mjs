@@ -262,6 +262,90 @@ export function rewriteManifestRepoUrls(manifest, fromRepo, toRepo) {
   return cloned;
 }
 
+export async function buildPromptOtaPackage({
+  outDir = DEFAULT_OUT_DIR,
+  releaseTag = "",
+  githubRepo = "",
+  stageDir = "",
+} = {}) {
+  const tarGzipPath = path.join(
+    PROJECT_ROOT,
+    "dist-server",
+    "src",
+    "lib",
+    "tar-gzip.js"
+  );
+  if (!fs.existsSync(tarGzipPath)) {
+    throw new Error(
+      `Missing compiled tar-gzip helper at ${tarGzipPath}. Run npm run build:ts first.`
+    );
+  }
+  const promptRegistryPath = path.join(
+    PROJECT_ROOT,
+    "dist-server",
+    "src",
+    "agent",
+    "prompt-registry.js"
+  );
+  if (!fs.existsSync(promptRegistryPath)) {
+    throw new Error(
+      `Missing compiled prompt-registry helper at ${promptRegistryPath}. Run npm run build:ts first.`
+    );
+  }
+  const { createTarGzFromDir } = await import(pathToFileURL(tarGzipPath).href);
+  const { preflightValidatePromptDir } = await import(pathToFileURL(promptRegistryPath).href);
+  const { stagePromptsBundle } = await import("./copy-prompts.mjs");
+
+  const resolvedOut = path.resolve(outDir);
+  fs.mkdirSync(resolvedOut, { recursive: true });
+
+  const shellsMeta = readProjectShellMetadata();
+  const repo = githubRepo || process.env.TWINKLEBOT_GITHUB_REPO || shellsMeta.githubRepo;
+  const ownStageRoot = stageDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), "twinklebot-prompt-ota-"));
+  const promptStage = stageDir ? path.resolve(stageDir) : path.join(ownStageRoot, "prompts");
+
+  try {
+    const staged = stagePromptsBundle({
+      outDir: promptStage,
+      clean: true,
+      mirrorKnowledge: false,
+    });
+    const preflight = preflightValidatePromptDir(promptStage);
+    if (!preflight.ok) {
+      throw new Error(
+        `Prompt preflight validation failed before packaging: ${preflight.errors.join("; ")}`
+      );
+    }
+
+    const archiveName = "twinklebot-prompts.tar.gz";
+    const pkg = createTarGzFromDir(promptStage, path.join(resolvedOut, archiveName));
+    const effectiveTag = releaseTag || `prompts-${staged.meta.promptBuild}`;
+    const bundleDownloadBase = `https://github.com/${repo}/releases/download/${effectiveTag}`;
+
+    const bundleInfo = {
+      target: "prompts",
+      promptBuild: staged.meta.promptBuild,
+      contentHash: staged.meta.contentHash,
+      schemaVersion: 1,
+      minCoreVersion: staged.meta.minCoreVersion,
+      bundleUrl: `${bundleDownloadBase}/${archiveName}`,
+      sha256: pkg.sha256,
+      sizeBytes: pkg.sizeBytes,
+    };
+
+    return {
+      archiveName,
+      pkg,
+      meta: staged.meta,
+      bundleInfo,
+    };
+  } finally {
+    if (ownStageRoot) {
+      fs.rmSync(ownStageRoot, { recursive: true, force: true });
+    }
+  }
+}
+
 export async function buildOtaPackages({
   mode = process.env.OTA_BUILD_MODE || "full",
   outDir = DEFAULT_OUT_DIR,
@@ -287,9 +371,13 @@ export async function buildOtaPackages({
   }
   const { createTarGzFromDir } = await import(pathToFileURL(tarGzipPath).href);
 
-  const normalizedMode = String(mode || "full").trim().toLowerCase() === "ota-only"
-    ? "ota-only"
-    : "full";
+  const rawMode = String(mode || "full").trim().toLowerCase();
+  const normalizedMode =
+    rawMode === "prompt-only"
+      ? "prompt-only"
+      : rawMode === "ota-only"
+        ? "ota-only"
+        : "full";
   const resolvedOut = path.resolve(outDir);
   fs.mkdirSync(resolvedOut, { recursive: true });
 
@@ -305,9 +393,103 @@ export async function buildOtaPackages({
   }
 
   try {
+    if (normalizedMode === "prompt-only") {
+      const promptStage = path.join(stageRoot, "prompts");
+      const promptResult = await buildPromptOtaPackage({
+        outDir: resolvedOut,
+        releaseTag,
+        githubRepo: repo,
+        stageDir: promptStage,
+      });
+      const effectiveTag = releaseTag || `prompts-${promptResult.meta.promptBuild}`;
+      const resolvedReleaseUrl =
+        releaseUrl || `https://github.com/${repo}/releases/tag/${effectiveTag}`;
+      const bundleDownloadBase = `https://github.com/${repo}/releases/download/${effectiveTag}`;
+      const promptBundleInfo = {
+        ...promptResult.bundleInfo,
+        bundleUrl: `${bundleDownloadBase}/${promptResult.archiveName}`,
+      };
+
+      const fallbackShells = {
+        desktop: {
+          latestVersion: shellsMeta.desktopVersion,
+          minVersionForOta: shellsMeta.minDesktopVersionForOta,
+          minVersionForCoreOta: shellsMeta.minDesktopVersionForCoreOta,
+          fileName: `TwinkleBot-${shellsMeta.desktopVersion}-arm64.dmg`,
+          downloadUrl: `https://github.com/${repo}/releases/tag/v${shellsMeta.desktopVersion}`,
+        },
+        android: {
+          latestVersion: shellsMeta.androidVersion,
+          latestBuildCode: shellsMeta.androidBuildCode,
+          minVersionForOta: shellsMeta.minAndroidVersionForOta,
+          minBuildCodeForOta: shellsMeta.minAndroidBuildCodeForOta,
+          fileName: "TwinkleBot-mobile-release.apk",
+          downloadUrl: `https://github.com/${repo}/releases/download/v${shellsMeta.desktopVersion}/TwinkleBot-mobile-release.apk`,
+        },
+        ios: {
+          latestVersion: shellsMeta.iosVersion,
+          latestBuildCode: shellsMeta.iosBuildCode,
+          minVersionForOta: shellsMeta.minIosVersionForOta,
+          minBuildCodeForOta: shellsMeta.minIosBuildCodeForOta,
+        },
+      };
+
+      const fallbackBackend = {
+        latestVersion: shellsMeta.backendVersion,
+        minCompatibleVersion: shellsMeta.minBackendCompatibleVersion,
+        apiCapabilities: shellsMeta.policyApiCapabilities,
+      };
+
+      const inheritedBundles =
+        baseManifest?.bundles && typeof baseManifest.bundles === "object"
+          ? {
+              ...(baseManifest.bundles.desktop ? { desktop: baseManifest.bundles.desktop } : {}),
+              ...(baseManifest.bundles.desktopCore
+                ? { desktopCore: baseManifest.bundles.desktopCore }
+                : {}),
+              ...(baseManifest.bundles.mobile ? { mobile: baseManifest.bundles.mobile } : {}),
+            }
+          : {};
+
+      const manifest = {
+        schemaVersion: 1,
+        generatedAt: new Date().toISOString(),
+        releaseTag: effectiveTag,
+        releaseUrl: resolvedReleaseUrl,
+        releaseNotes:
+          releaseNotes ||
+          `TwinkleBot 提示词静默热更新 (${promptResult.meta.promptBuild})`,
+        webBuild:
+          baseManifest?.webBuild ||
+          baseManifest?.bundles?.mobile?.webBuild ||
+          baseManifest?.bundles?.desktop?.webBuild ||
+          "",
+        ...(baseManifest?.coreBuild ? { coreBuild: baseManifest.coreBuild } : {}),
+        promptBuild: promptResult.meta.promptBuild,
+        shells: baseManifest?.shells || fallbackShells,
+        backend: baseManifest?.backend || fallbackBackend,
+        bundles: {
+          ...inheritedBundles,
+          prompts: promptBundleInfo,
+        },
+      };
+
+      const manifestPath = path.join(resolvedOut, "version-manifest.json");
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+
+      return {
+        mode: normalizedMode,
+        outDir: resolvedOut,
+        manifestPath,
+        manifest,
+        promptPkg: promptResult.pkg,
+      };
+    }
+
     const desktopStage = path.join(stageRoot, "desktop");
     const mobileStage = path.join(stageRoot, "mobile");
     const desktopCoreStage = path.join(stageRoot, "desktop-core");
+    const promptStage = path.join(stageRoot, "prompts");
 
     const { buildCoreBundle } = await import("./build-core-bundle.mjs");
     const desktopBuild = await buildWebBundle({ target: "desktop", outDir: desktopStage });
@@ -342,6 +524,13 @@ export async function buildOtaPackages({
     const bundleDownloadBase = `https://github.com/${repo}/releases/download/${effectiveTag}`;
     const resolvedReleaseUrl =
       releaseUrl || `https://github.com/${repo}/releases/tag/${effectiveTag}`;
+
+    const promptResult = await buildPromptOtaPackage({
+      outDir: resolvedOut,
+      releaseTag: effectiveTag,
+      githubRepo: repo,
+      stageDir: promptStage,
+    });
 
     let shellsBlock;
     let backendBlock;
@@ -437,6 +626,7 @@ export async function buildOtaPackages({
           : `TwinkleBot ${shellsMeta.desktopVersion} 全平台发布清单`),
       webBuild: mobileBuild.meta.webBuild,
       coreBuild: coreBuild.meta.coreBuild,
+      promptBuild: promptResult.meta.promptBuild,
       shells: shellsBlock,
       backend: backendBlock,
       bundles: {
@@ -471,6 +661,7 @@ export async function buildOtaPackages({
           sizeBytes: mobilePkg.sizeBytes,
           requiredApiCapabilities: mobileBuild.meta.requiredApiCapabilities,
         },
+        prompts: promptResult.bundleInfo,
       },
     };
 
@@ -485,6 +676,7 @@ export async function buildOtaPackages({
       desktopPkg,
       desktopCorePkg,
       mobilePkg,
+      promptPkg: promptResult.pkg,
     };
   } finally {
     fs.rmSync(stageRoot, { recursive: true, force: true });
@@ -503,8 +695,14 @@ if (
     );
   } else {
     const res = await buildOtaPackages(cliOpts);
-    console.log(
-      `[build-ota] mode=${res.mode} manifest=${res.manifestPath} core=${res.desktopCorePkg.sizeBytes}B desktop=${res.desktopPkg.sizeBytes}B mobile=${res.mobilePkg.sizeBytes}B coreBuild=${res.manifest.coreBuild}`
-    );
+    if (res.mode === "prompt-only") {
+      console.log(
+        `[build-ota] mode=${res.mode} manifest=${res.manifestPath} prompts=${res.promptPkg?.sizeBytes || 0}B promptBuild=${res.manifest.promptBuild || ""}`
+      );
+    } else {
+      console.log(
+        `[build-ota] mode=${res.mode} manifest=${res.manifestPath} core=${res.desktopCorePkg?.sizeBytes || 0}B desktop=${res.desktopPkg?.sizeBytes || 0}B mobile=${res.mobilePkg?.sizeBytes || 0}B prompts=${res.promptPkg?.sizeBytes || 0}B coreBuild=${res.manifest.coreBuild}`
+      );
+    }
   }
 }

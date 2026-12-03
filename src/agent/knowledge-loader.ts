@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  getEffectivePromptsRoot,
+  registerPromptReloadListener,
+  resolvePromptPathInRoot,
+} from "./prompt-registry.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -42,18 +47,58 @@ export interface KnowledgeSearchHit {
 
 let cachedDocs: KnowledgeDocument[] | null = null;
 
+function isSafeRealDirectory(dirPath: string): boolean {
+  try {
+    const st = fs.lstatSync(dirPath);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function resolveKnowledgeDir(): string {
-  const candidates = [
+  const candidates: string[] = [];
+  let promptsRoot: string | null = null;
+  try {
+    promptsRoot = getEffectivePromptsRoot();
+    const promptsKnowledgeDir = path.join(promptsRoot, "knowledge");
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(promptsKnowledgeDir);
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+    if (st) {
+      if (st.isSymbolicLink()) {
+        throw new Error(`Symlink is not allowed in knowledge directory: ${promptsKnowledgeDir}`);
+      }
+      if (st.isDirectory()) {
+        resolvePromptPathInRoot(promptsRoot, "knowledge");
+        return promptsKnowledgeDir;
+      }
+    }
+  } catch (err: any) {
+    if (err?.message && /Symlink|escapes root/i.test(err.message)) {
+      throw err;
+    }
+    // Fall through to legacy/source fallbacks.
+  }
+  candidates.push(
     path.join(MODULE_DIR, "knowledge"),
+    path.join(MODULE_DIR, "prompts", "knowledge"),
+    path.resolve(MODULE_DIR, "..", "..", "..", "src", "agent", "prompts", "knowledge"),
+    path.resolve(process.cwd(), "src", "agent", "prompts", "knowledge"),
     path.resolve(MODULE_DIR, "..", "..", "..", "src", "agent", "knowledge"),
-    path.resolve(process.cwd(), "src", "agent", "knowledge"),
-  ];
+    path.resolve(process.cwd(), "src", "agent", "knowledge")
+  );
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+    if (isSafeRealDirectory(candidate)) {
       return candidate;
     }
   }
-  throw new Error(`Knowledge directory not found (checked ${candidates.join(", ")})`);
+  throw new Error(
+    `Knowledge directory not found (checked ${[...(promptsRoot ? [path.join(promptsRoot, "knowledge")] : []), ...candidates].join(", ")})`
+  );
 }
 
 function parseListValue(raw: string): string[] {
@@ -126,14 +171,25 @@ function splitMarkdownSections(body: string): KnowledgeSection[] {
 export function loadKnowledgeDocuments(): KnowledgeDocument[] {
   if (cachedDocs) return cachedDocs;
   const dir = resolveKnowledgeDir();
-  const files = fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith(".md"))
+  const dirEntries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of dirEntries) {
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Symlink is not allowed in knowledge directory: ${entry.name}`);
+    }
+  }
+  const files = dirEntries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .map((entry) => entry.name)
     .sort();
 
   const docs: KnowledgeDocument[] = [];
   for (const fileName of files) {
-    const raw = fs.readFileSync(path.join(dir, fileName), "utf-8");
+    const fullPath = resolvePromptPathInRoot(dir, fileName);
+    const st = fs.lstatSync(fullPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      continue;
+    }
+    const raw = fs.readFileSync(fullPath, "utf-8");
     const { meta, body } = parseFrontmatter(raw, fileName);
     const id = String(meta.id || fileName.replace(/\.md$/i, "")).trim();
     const sections = splitMarkdownSections(body);
@@ -162,6 +218,8 @@ export function loadKnowledgeDocuments(): KnowledgeDocument[] {
 export function clearKnowledgeCache(): void {
   cachedDocs = null;
 }
+
+registerPromptReloadListener(clearKnowledgeCache);
 
 export function listKnowledgeTopics(): KnowledgeTopicSummary[] {
   return loadKnowledgeDocuments().map((doc) => ({

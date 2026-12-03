@@ -455,12 +455,14 @@ export async function handleSystemRoutes(
             appVersion: ctx.appVersion,
           });
           const otaStatus = ctx.otaController?.getStatus?.() || null;
+          const promptOtaStatus = ctx.promptOtaManager?.getStatus?.() || null;
 
           return sendJson(res, 200, {
             appVersion: ctx.appVersion,
             webBuild: webMeta.webBuild,
             apiCapabilities: [...CURRENT_API_CAPABILITIES],
             otaStatus,
+            promptOtaStatus,
             nodeVersion: process.version,
             platform: `${process.platform}/${process.arch}`,
             geminiKeyConfigured: Boolean(

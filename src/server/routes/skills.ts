@@ -40,6 +40,8 @@ import {
   consolidateMemories,
   validateConsolidatedMemoryListWithReport,
 } from "../../agent/memory-consolidator.js";
+import { listOfficialPromptStoreSkills } from "../../agent/prompt-registry.js";
+import { compareSemver } from "../../shared/versioning.js";
 
 export async function handleSkillsRoutes(
   req: http.IncomingMessage,
@@ -641,7 +643,28 @@ export async function handleSkillsRoutes(
               });
             }
             if (!isInstallableSkill(skillId)) {
-              return sendJson(res, 404, { error: "未找到该技能" });
+              const promptSkill = listOfficialPromptStoreSkills().find(
+                (s) => s.id === skillId
+              );
+              if (!promptSkill) {
+                return sendJson(res, 404, { error: "未找到该技能" });
+              }
+              if (
+                isInstall &&
+                promptSkill.minCoreVersion &&
+                compareSemver(ctx.appVersion, promptSkill.minCoreVersion) < 0
+              ) {
+                return sendJson(res, 400, {
+                  error: `该技能需要至少 v${promptSkill.minCoreVersion} 版本核心运行环境`,
+                });
+              }
+              const currentPromptIds = ctx.getInstalledPromptSkills?.() || [];
+              const nextPromptIds = isInstall
+                ? Array.from(new Set([...currentPromptIds, promptSkill.id]))
+                : currentPromptIds.filter((id) => id !== promptSkill.id);
+              ctx.store?.writeSettings?.({ installedPromptSkills: nextPromptIds });
+              ctx.broadcastSkillsUpdated();
+              return sendJson(res, 200, { ok: true, ...ctx.getMergedSettings() });
             }
             if (isInstall) {
               const skillMeta = getSkillMeta(skillId);

@@ -4,6 +4,7 @@ import {
   type MemoryCategory,
 } from "../shared/entities.js";
 import { resolveUtilityModels } from "./router.js";
+import { renderPromptSection } from "./prompt-registry.js";
 import {
   findDuplicateMemory,
   looksLikePoisonedToolMemory,
@@ -1073,32 +1074,12 @@ export async function consolidateMemories({
       )
       .join("\n");
 
-    const prompt = [
-      `Review and consolidate the following ${scope === "global" ? "Global Memories (shared across all Bots)" : `Dedicated Memories for Bot "${botName}"`}.`,
-      "Your goal is to clean up clutter, merge semantic duplicates or conflicting rules (preferring newer/clearer intent), remove obvious one-off temporary task debris, and assign accurate categories.",
-      ...(cleanRolePrompt
-        ? [
-            "",
-            `Bot Role / Persona (already permanently injected into system prompt; if a memory merely duplicates this persona without adding extra value, you may list it in \`removals\` with a clear reason):`,
-            cleanRolePrompt,
-          ]
-        : []),
-      "",
-      "STRICT RULES:",
-      "- NEVER invent new facts or preferences not present in the source items.",
-      "- NEVER drop valid standalone user preferences, identity facts, or standing rules.",
-      "- DO NOT merge distinct complementary rules that merely share a broad topic (for example, do NOT merge a platform/account roster with a platform verification workflow).",
-      "- Keep `merges` strictly to 2+ sourceIds that say the exact same thing or are mutually contradictory versions of the same rule.",
-      "- LOSSLESS ENTITY PRESERVATION: When merging, preserve EVERY concrete account handle (`@xxx`), email, URL, file path, platform name, tool name, and exact number verbatim. If preserving all details makes the merge awkward, DO NOT MERGE — leave both entries separate and only recategorize them.",
-      "- Keep `removals` strictly to obvious temporary noise (one-off errors, transient file paths, meaningless chatter) or entries completely redundant with the Bot Role / Persona above.",
-      "- Valid categories: \"identity\", \"preference\", \"rule\", \"context\", \"general\".",
-      "",
-      "Output STRICT JSON ONLY:",
-      '{"summary":"concise 1-sentence Chinese summary","merges":[{"sourceIds":["id1","id2"],"name":"<=18 chars","content":"concise merged rule","category":"preference","reason":"why merged"}],"removals":[{"id":"id3","reason":"why temporary noise or persona-duplicate"}],"recategorizations":[{"id":"id4","category":"rule"}]}',
-      "",
-      "Memories to consolidate:",
+    const prompt = renderPromptSection("auxiliary/memory-consolidator.md", "user", {
+      isGlobalScope: scope === "global",
+      botName,
+      cleanRolePrompt,
       serializedItems,
-    ].join("\n");
+    });
 
     const timeoutCtrl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1108,8 +1089,7 @@ export async function consolidateMemories({
         fallbackModel,
         thinkingLevel: "low",
         timeoutMs,
-        systemInstruction:
-          "You are a memory governance optimizer. Return strict JSON only (`{\"summary\",\"merges\",\"removals\",\"recategorizations\"}`). Never fabricate memories.",
+        systemInstruction: renderPromptSection("auxiliary/memory-consolidator.md", "system"),
         input: [{ type: "user_input", content: [{ type: "text", text: prompt }] }],
         signal: timeoutCtrl.signal,
       });

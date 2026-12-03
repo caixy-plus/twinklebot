@@ -319,6 +319,9 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
 
   const catalog = getSkillsCatalogFromSettings(settings);
   const customSkills: any[] = Array.isArray(settings?.customSkills) ? settings.customSkills : [];
+  const promptStoreSkills: any[] = Array.isArray(settings?.promptStoreSkills)
+    ? settings.promptStoreSkills
+    : [];
   const enabledMailAccounts: any[] = (settings?.mailAccounts || []).filter(
     (a: any) => a && a.enabled !== false && a.email
   );
@@ -904,7 +907,11 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
       });
       const mergedSettings = { ...getState().settings, ...res };
       setState({ settings: mergedSettings });
-      const addedSkill = getConfigurableSkillFromSettings(mergedSettings, skillId);
+      const addedSkill =
+        getConfigurableSkillFromSettings(mergedSettings, skillId) ||
+        (Array.isArray(mergedSettings?.promptStoreSkills)
+          ? mergedSettings.promptStoreSkills.find((s: any) => s?.id === skillId)
+          : null);
       const addedName = addedSkill
         ? getLocalizedSkillMeta(addedSkill, locale).name || addedSkill.name || skillId
         : skillId;
@@ -1020,7 +1027,8 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
     const accountText = (skill.id ? getProviderAccounts(skill.id) : [])
       .map((a: any) => `${a.email} ${a.label || ""}`)
       .join(" ");
-    return `${skill.name || ""} ${loc.name || ""} ${skill.desc || skill.instruction || ""} ${loc.desc || ""} ${accountText}`
+    const triggerText = Array.isArray(skill.triggers) ? skill.triggers.join(" ") : "";
+    return `${skill.name || ""} ${loc.name || ""} ${skill.desc || skill.description || skill.instruction || ""} ${skill.descEn || skill.descriptionEn || ""} ${loc.desc || ""} ${triggerText} ${accountText}`
       .toLowerCase()
       .includes(q);
   };
@@ -1030,9 +1038,15 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
     (s: any) => s && s.category !== "builtin" && s.removable !== false &&
       (s.id !== "mobile-mcp" || !diagnostics?.apiCapabilities || hasConnectedNodeCapability("mobile-mcp-v1", { diagnostics }))
   );
+  const supportsPromptStore =
+    !diagnostics?.apiCapabilities ||
+    hasConnectedNodeCapability("prompt-ota-v1", { diagnostics });
+  const visiblePromptStore = supportsPromptStore ? promptStoreSkills : [];
   const installedOffice = catalog.office.filter((s: any) => s.installed);
   const installedPlatform = visiblePlatform.filter((s: any) => s.installed);
-  const totalAdded = installedOffice.length + installedPlatform.length;
+  const installedPromptStore = visiblePromptStore.filter((s: any) => s.installed);
+  const totalAdded =
+    installedOffice.length + installedPlatform.length + installedPromptStore.length;
   const searchTrim = skillSearch.trim();
   const filteredOffice =
     skillFilter === "all" || skillFilter === "office"
@@ -1047,6 +1061,10 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
     const bUnsup = !b.installed && isSkillUnsupported(b) ? 1 : 0;
     return aUnsup - bUnsup;
   });
+  const filteredPromptStore =
+    skillFilter === "all"
+      ? visiblePromptStore.filter((s: any) => skillMatchesSearch(s, searchTrim))
+      : [];
 
   // Custom Skills calculations
   const supportsExperienceReflector = hasConnectedNodeCapability("experience-reflector-v1", {
@@ -1267,6 +1285,7 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
   const removableInstalled = [
     ...catalog.office.filter((x: any) => x.installed),
     ...visiblePlatform.filter((x: any) => x.removable && x.installed),
+    ...installedPromptStore,
   ];
 
   const renderCustomSkillEditorForm = (inline: boolean, visible: boolean) => (
@@ -2271,11 +2290,13 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
               onClick={() => openAppsModal("manage")}
             >
               <span id="skills-added-icons" className="skills-icon-stack" aria-hidden="true">
-                {[...installedOffice, ...installedPlatform].slice(0, 4).map((s: any) => (
-                  <span key={s.id} className="skills-icon-dot">
-                    <SkillIconGraphic skillId={s.id} rawIcon={s.icon} size={12} />
-                  </span>
-                ))}
+                {[...installedOffice, ...installedPlatform, ...installedPromptStore]
+                  .slice(0, 4)
+                  .map((s: any) => (
+                    <span key={s.id} className="skills-icon-dot">
+                      <SkillIconGraphic skillId={s.id} rawIcon={s.icon} size={12} />
+                    </span>
+                  ))}
               </span>
               <span id="connected-count-label">
                 {t("skills.connectedCountLabel", {
@@ -2390,7 +2411,9 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
             disabled={remoteAccountOffline}
           >
           <div id="skills-store-sections" ref={storeSectionsRef} className="apps-sections-scroll skills-sections">
-            {filteredOffice.length === 0 && filteredPlatform.length === 0 ? (
+            {filteredOffice.length === 0 &&
+            filteredPlatform.length === 0 &&
+            filteredPromptStore.length === 0 ? (
               <div className="skills-empty">
                 {t("skills.searchEmpty", { query: searchTrim })}
               </div>
@@ -2500,6 +2523,89 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
                               )
                             ) : (
                               <span className="skill-builtin-tag">{t("skills.builtinTag")}</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {filteredPromptStore.length > 0 && (
+                  <section id="prompt-store-skills-section" className="apps-section-block">
+                    <div className="apps-section-header">
+                      <h4>{t("skills.promptStoreHeading")}</h4>
+                    </div>
+                    <div className="skills-grid">
+                      {filteredPromptStore.map((s: any) => {
+                        const loc = getLocalizedSkillMeta(
+                          {
+                            id: s.id,
+                            name: s.name,
+                            nameEn: s.nameEn,
+                            desc: s.desc || s.description,
+                            descEn: s.descEn || s.descriptionEn || s.description,
+                          },
+                          locale
+                        );
+                        return (
+                          <div key={s.id} style={{ display: "contents" }}>
+                            <div
+                              className="skill-row"
+                              data-skill-id={s.id}
+                              data-prompt-store-skill="true"
+                            >
+                              <div className="skill-row-icon" aria-hidden="true">
+                                <SkillIconGraphic skillId={s.id} rawIcon={s.icon || "⚡"} />
+                              </div>
+                              <div className="skill-row-info">
+                                <div className="skill-row-name">
+                                  {loc.name}
+                                  <span className="skill-builtin-tag">
+                                    {t("skills.promptStoreTag")}
+                                  </span>
+                                </div>
+                                <div className="skill-row-desc">{loc.desc}</div>
+                              </div>
+                              {s.installed ? (
+                                <div className="skill-row-actions">
+                                  <span className="skill-added-status">
+                                    {t("skills.addedStatusLabel")}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="skill-pill-btn is-danger-text"
+                                    onClick={() =>
+                                      setState((prev) => ({
+                                        pendingRemoveSkillId:
+                                          prev.pendingRemoveSkillId === s.id ? null : s.id,
+                                      }))
+                                    }
+                                  >
+                                    {t("common.remove")}
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="skill-pill-btn is-primary"
+                                  onClick={() => installSkill(s.id)}
+                                >
+                                  {t("skills.addBtn")}
+                                </button>
+                              )}
+                            </div>
+                            {s.installed && pendingRemoveSkillId === s.id && (
+                              <SkillRemoveConfirmBox
+                                skill={{
+                                  ...s,
+                                  desc: s.desc || s.description,
+                                  descEn: s.descEn || s.descriptionEn,
+                                }}
+                                spanGrid
+                                onCancel={() => setState({ pendingRemoveSkillId: null })}
+                                onDone={() => setState({ pendingRemoveSkillId: null })}
+                              />
                             )}
                           </div>
                         );
@@ -2879,20 +2985,31 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
                         <div className="skill-row-desc">
                           {s.category === "platform"
                             ? platformSkillSubtitle(s)
-                            : officeSkillSubtitle(s)}
+                            : s.category === "prompt-workflow"
+                              ? getLocalizedSkillMeta(
+                                  {
+                                    ...s,
+                                    desc: s.desc || s.description,
+                                    descEn: s.descEn || s.descriptionEn,
+                                  },
+                                  locale
+                                ).desc
+                              : officeSkillSubtitle(s)}
                         </div>
                       </div>
                       <div className="skill-row-actions">
                         <span className="skill-added-status">{t("skills.addedStatusLabel")}</span>
-                        <button
-                          type="button"
-                          className="skill-pill-btn"
-                          onClick={() =>
-                            openAppsModal("detail", { skillId: s.id, from: "manage" })
-                          }
-                        >
-                          {t("skills.configureBtn")}
-                        </button>
+                        {s.category !== "prompt-workflow" && (
+                          <button
+                            type="button"
+                            className="skill-pill-btn"
+                            onClick={() =>
+                              openAppsModal("detail", { skillId: s.id, from: "manage" })
+                            }
+                          >
+                            {t("skills.configureBtn")}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="skill-pill-btn is-danger-text"

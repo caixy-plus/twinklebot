@@ -295,6 +295,8 @@ test("evaluateUpdateCompatibility decouples Desktop/Android/iOS shells, selects 
     "mobile-mcp-v1",
     "openai-chatgpt-oauth-v1",
     "routing-thinking-levels-v1",
+    "prompt-ota-v1",
+    "vault-inline-v1",
     "swarm-v2",
   ]);
   // v1.2.0 baseline features stay 100% enabled on LAN 1.2.0 while 1.3.0-only feature gracefully gates!

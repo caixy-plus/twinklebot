@@ -1,5 +1,6 @@
 import type { ModelAdapter } from "../shared/config.js";
 import { resolveUtilityModels } from "./router.js";
+import { renderPromptSection } from "./prompt-registry.js";
 
 const EXPLICIT_STOP_CN_RE =
   /^(?:请|麻烦|先|快|立刻|马上|立即)?(?:停|停下|停下来|停止|停一下|停手|住手|别做了|别再做了|别干了|不要做了|别继续了|别继续做了|别再继续了|别跑了|别弄了|不用做了|打住|算了[,，\s]*(?:别做了|不用做了|停吧|停止)|中止|终止|取消)(?:吧|呀|啊|了|一下)?(?:当前)?(?:任务|执行|操作|运行|工作)?$/;
@@ -68,21 +69,16 @@ export async function detectSemanticStopIntent(
       fallbackModel,
       thinkingLevel: "low",
       timeoutMs,
-      systemInstruction:
-        "You classify whether a user message is an explicit command to immediately abort/stop the AI assistant's currently running task. Output ONLY YES or NO.",
+      systemInstruction: renderPromptSection("auxiliary/stop-detector.md", "system"),
       input: [
         {
           type: "user_input",
           content: [
             {
               type: "text",
-              text: [
-                "The user sent the following message to an AI assistant that is currently executing a task. Determine whether the user is explicitly telling the assistant to immediately stop or abort its current task.",
-                "Rules:",
-                "- Output NO if the user is asking to stop a software/service/process, asking a question (e.g., 'what are stop words'), or providing additional/modified instructions.",
-                "- Output YES ONLY if the user is clearly instructing the assistant itself to stop working, quit, or abort the current task.",
-                `Message: ${normalized}`,
-              ].join("\n"),
+              text: renderPromptSection("auxiliary/stop-detector.md", "user", {
+                normalizedMessage: normalized,
+              }),
             },
           ],
         },

@@ -1,8 +1,11 @@
 import path from "node:path";
 import type { McpDiscoveredToolSummary, McpRuntimeProfile } from "../lib/mcp-client.js";
 import { renderPromptTemplate } from "./prompt-loader.js";
+import { renderPromptSection } from "./prompt-registry.js";
 
 export const MAX_PROMPT_MEMORY_SECTION_CHARS = 2500;
+export const MAX_PROMPT_VAULT_ITEMS = 20;
+export const MAX_PROMPT_VAULT_SECTION_CHARS = 1800;
 export const PROMPT_BUDGET_SOFT_LIMIT_CHARS = 21500;
 
 export function buildKimiCuPromptSection(
@@ -120,6 +123,70 @@ export function formatBoundedMemoryLines(
   return lines.join("\n");
 }
 
+export function formatBoundedVaultLines(
+  vaultItems: any[] = [],
+  maxItems = MAX_PROMPT_VAULT_ITEMS,
+  maxChars = MAX_PROMPT_VAULT_SECTION_CHARS
+): string {
+  const lines: string[] = [];
+  let used = 0;
+  let omitted = 0;
+  for (const v of vaultItems) {
+    if (!v || typeof v !== "object") continue;
+    const id = typeof v.id === "string" ? v.id.trim() : "";
+    const title = String(v.title || v.label || v.subtitle || v.account || id || "").trim();
+    const sub = String(v.subtitle || v.account || "").trim();
+    const rawNote = String(v.notes || v.note || "").trim();
+    const note = rawNote.length > 120 ? `${rawNote.slice(0, 119)}…` : rawNote;
+    const kind =
+      typeof v.kind === "string" && v.kind.trim()
+        ? v.kind.trim()
+        : typeof v.category === "string" && v.category.trim()
+          ? v.category.trim()
+          : "";
+    const status = v.status === "staging" ? "staging" : "";
+    const envVarName =
+      typeof v.envVarName === "string" && v.envVarName.trim() ? v.envVarName.trim() : "";
+    const hasSecret = Boolean(v.hasSecret ?? v.hasPassword);
+    const extraFieldKeys = Array.isArray(v.extraFieldKeys)
+      ? v.extraFieldKeys.map((k: any) => String(k || "").trim()).filter(Boolean)
+      : [];
+    if (!title && !sub && !id) continue;
+
+    const tagParts = [kind, status].filter(Boolean);
+    const prefixTag = tagParts.length > 0 ? `[${tagParts.join(", ")}] ` : "";
+    let secretTag = "";
+    if (hasSecret) {
+      if (id) {
+        const metaParts = [
+          `use \`{{vault:${id}}}\``,
+          envVarName ? `env: \`${envVarName}\`` : "",
+          extraFieldKeys.length > 0 ? `fields: ${extraFieldKeys.join(", ")}` : "",
+          "or vault_manage get_secret",
+        ].filter(Boolean);
+        secretTag = ` [encrypted secret saved; ${metaParts.join(", ")}]`;
+      } else {
+        secretTag = " [encrypted password saved; use vault_manage get_secret]";
+      }
+    } else if (id) {
+      secretTag = ` [id: \`${id}\`]`;
+    }
+    const line = `- ${prefixTag}${title}${sub && sub !== title ? `: \`${sub}\`` : ""}${note ? ` (${note})` : ""}${secretTag}`;
+    if (lines.length >= maxItems || (lines.length > 0 && used + line.length + 1 > maxChars)) {
+      omitted += 1;
+      continue;
+    }
+    lines.push(line);
+    used += line.length + 1;
+  }
+  if (omitted > 0) {
+    lines.push(
+      `- ... (${omitted} more vault items omitted; call \`vault_manage(action: "list")\` to view all)`
+    );
+  }
+  return lines.join("\n");
+}
+
 export function buildSystemInstruction(config: Record<string, any> = {}): string {
   const width = config.screen?.width ?? 1440;
   const height = config.screen?.height ?? 900;
@@ -131,14 +198,16 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
   const uiLocale = config.uiLocale === "en" ? "en" : "zh-CN";
 
   const sections: string[] = [
-    `You are ${botName}, an AI desktop agent operating on an Ubuntu XFCE desktop environment.`,
-    uiLocale === "en"
-      ? `Language & Localization: The user's interface language is currently English. Always reply in the same language as the user's latest message; when the user's input has no explicit language (e.g., a bare URL, command, or scheduled routine), default to English.`
-      : `Language & Localization: The user's interface language is currently Simplified Chinese (中文). Always reply in the same language as the user's latest message; when the user's input has no explicit language (e.g., a bare URL, command, or scheduled routine), default to Simplified Chinese.`,
+    renderPromptSection("system/identity.md", "base", { botName }),
+    renderPromptSection("system/identity.md", uiLocale === "en" ? "locale_en" : "locale_zh"),
   ];
 
   if (botIdentity?.rolePrompt) {
-    sections.push(`Your Dedicated Bot Role & Persona:\n${botIdentity.rolePrompt}`);
+    sections.push(
+      renderPromptSection("system/identity.md", "role_prompt", {
+        rolePrompt: botIdentity.rolePrompt,
+      })
+    );
   }
 
   if (botIdentity?.isGroup && Array.isArray(botIdentity.groupMembers)) {
@@ -146,10 +215,11 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       .map((m: any) => `- ${m.title}${m.rolePrompt ? ` (${m.rolePrompt})` : ""}`)
       .join("\n");
     sections.push(
-      `Group Chat Context ("${botIdentity.groupTitle || "Bot Group"}"):\n` +
-        `You are participating in a multi-Bot group conversation alongside:\n${peers}\n` +
-        `- Messages in the group are prefixed with [SpeakerName]. Speak naturally as ${botName} from your own expertise.\n` +
-        `- Keep replies concise and complementary; you may mention another member as @BotName only if you specifically need their follow-up.`
+      renderPromptSection("system/identity.md", "group_context", {
+        groupTitle: botIdentity.groupTitle || "Bot Group",
+        peers,
+        botName,
+      })
     );
   }
 
@@ -157,18 +227,17 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     typeof config.botWorkspaceRoot === "string" ? config.botWorkspaceRoot.trim() : "";
   const botsParentRoot = botWorkspaceRoot ? path.dirname(botWorkspaceRoot) : "";
 
-  sections.push(`Desktop & Coordinates:
-- Display resolution is ${width}x${height} pixels.
-- Use real pixel coordinates: x in [0, ${width - 1}] and y in [0, ${height - 1}]. Coordinates are real pixel coordinates, not normalized.${
-    botWorkspaceRoot
-      ? `\n- Dedicated Bot Workspace & Library (shown in this Bot's right sidebar under "资料库"): \`${botWorkspaceRoot}\`. All files, reports, downloads, images, and notes you create for this Bot MUST stay inside this dedicated workspace (isolated per Bot).` +
-        (botsParentRoot
-          ? `\n- Multi-Bot Shared Parent Workspace: Other Bots' workspaces live under sibling folders of \`${botsParentRoot}/<botId>\` (call \`list_bots\` to see their \`workspace_dir\` paths instead of running full-disk \`find /\`; on Windows with WSL, host \`C:\\...\` maps to \`/mnt/c/...\`).`
-          : "")
-      : ""
-  }
-- File Reading & Editing Efficiency: Prefer \`read_file\` / \`host_read_file\` with \`start_line\`/\`end_line\` for large files, and \`edit_file\` / \`host_edit_file\` for targeted replacements or appends instead of rewriting whole files with \`write_file\`/\`host_write_file\` or spawning shell scripts.
-- Primary workspace roots: ${writeRootsStr}. Always avoid sensitive credential/system paths (\`.ssh\`, \`.aws\`, \`.gnupg\`, \`.env\`, Keychains, \`vault.json\`).`);
+  sections.push(
+    renderPromptSection("system/workspace-desktop.md", "default", {
+      width,
+      height,
+      maxX: width - 1,
+      maxY: height - 1,
+      botWorkspaceRoot,
+      botsParentRoot,
+      writeRootsStr,
+    })
+  );
 
   if (config.enableBotTools) {
     const configuredImageModel = config?.routing?.tiers?.image?.model || "";
@@ -186,11 +255,10 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     const activeImageModelLabel =
       configuredImageModel || enabledGeminiImageProvider?.imageModels?.[0] || "";
     const serverPort = Number(config?.port) > 0 ? Number(config.port) : 3230;
-    const codeDrawingRule =
-      `CRITICAL EXCEPTION — Direct Code / SVG Drawing: When the user explicitly asks to draw with code or generate SVG / HTML / Canvas markup (e.g. "draw with code", "generate SVG", "write an SVG/Canvas/HTML snippet"), SKIP \`generate_image\` completely and write the full \`\`\`svg ... \`\`\` (or \`\`\`html ... \`\`\`) code block directly in your chat reply using your own LLM coding capability! The chat dialog natively renders \`\`\`svg\`\`\` and \`\`\`html\`\`\` blocks as interactive preview cards (no desktop browser/screenshot needed, and do NOT report a degradation notice since code was explicitly requested).`;
-    const imageGenPromptLine = activeImageModelLabel
-      ? `- IMAGE GENERATION (generate_image): ${codeDrawingRule} For normal AI image generation requests (where the user asks to draw/illustrate/design an image, poster, logo, wallpaper, or edit \`reference_image_path\` WITHOUT asking for code/SVG), call \`generate_image\` directly (defaults to \`${activeImageModelLabel}\`) and include the returned \`markdown\` line on its own line in your final reply. If the image model is unexpectedly unavailable, \`generate_image\` automatically degrades to LLM-coded \`.svg\` (returning \`.svg\` by default unless \`output_format\` was explicitly requested); whenever \`degraded: true\` is returned, clearly inform the user of the fallback and \`degraded_reason\`. Backend conversion API: \`POST http://127.0.0.1:${serverPort}/api/images/convert\` (\`{ path | svg | dataBase64, format }\`).`
-      : `- IMAGE GENERATION (generate_image): ${codeDrawingRule} For normal AI image generation requests (where the user asks to draw/generate an image, poster, illustration, or icon WITHOUT asking for code/SVG), call \`generate_image\` directly — since no dedicated image model is configured yet, \`generate_image\` will automatically fall back to generating \`.svg\` (OMIT \`output_format\` unless the user explicitly requested a format like PNG/JPG/WebP). Include the returned \`markdown\` line on its own line in your final reply, and ALWAYS inform the user that image generation fell back to LLM-coded SVG along with the \`degraded_reason\`. Backend conversion API: \`POST http://127.0.0.1:${serverPort}/api/images/convert\` (\`{ path | svg | dataBase64, format }\`).`;
+    const imageGenPromptLine = renderPromptSection("system/capabilities-image.md", "default", {
+      activeImageModelLabel,
+      serverPort,
+    });
 
     sections.push(
       renderPromptTemplate("app-capabilities.md", {
@@ -203,8 +271,7 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       : ["qqmail", "custom-mail"];
     const hasMailSkill = installedSkills.some((id) => id === "qqmail" || id === "custom-mail");
     if (hasMailSkill) {
-      sections.push(`Connected Email Tools:
-- For checking inbox, reading emails, or sending emails, use the native tools \`mail_list_accounts\`, \`mail_list_messages\`, \`mail_read_message\`, and \`mail_send_message\` (which automatically shows an inline editable confirmation Draft Card before SMTP delivery) instead of opening a desktop browser. Multiple email accounts can be connected simultaneously; pass \`account\` (email address, custom label, or account ID) to target a specific mailbox, or omit \`account\` to use the default mailbox.`);
+      sections.push(renderPromptSection("system/capabilities-mail.md", "connected_mail_tools"));
     }
 
     const skillsSummary = Array.isArray(config.skillsSummary) ? config.skillsSummary : [];
@@ -221,10 +288,12 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     const browserDebugPort = Number(config.browserDebugPort) || 9223;
     const browserEngineLine =
       browserAutomationMode === "local_headless"
-        ? `- Browser Automation Engine (\`browser_*\` tools — ACTIVE MODE: **Local Host Chrome Headless**): \`browser_snapshot\` / \`browser_click\` / \`browser_type\` / \`browser_tabs\` / \`browser_scroll\` / \`browser_wait\` / \`browser_select\` / \`browser_upload_file\` run directly in native host Chrome Headless (low CPU, fast rendering, no Ubuntu SwiftShader overhead). IMPORTANT trade-off: this uses an **ephemeral clean profile with NO pre-existing user cookies/login sessions** and is not shown inside Bot's Computer noVNC. If a task requires existing logged-in sessions or visual interactive takeover, tell the user clearly (they can switch to "Bot 电脑 Chrome" or "本机 Chrome Debug", or provide credentials via \`request_credential\`).`
+        ? renderPromptSection("system/capabilities-browser.md", "local_headless")
         : browserAutomationMode === "local_debug"
-          ? `- Browser Automation Engine (\`browser_*\` tools — ACTIVE MODE: **Local Host Chrome Debug CDP**, port \`${browserDebugPort}\`): \`browser_*\` tools run directly in a native host Chrome window using TwinkleBot's **dedicated isolated debug profile** (low CPU, persists logins made inside this debug profile, separate from the user's personal Chrome profile). Do NOT assume cookies from the user's personal Chrome are present unless the user has signed in inside this debug profile.`
-          : `- Browser Automation Engine (\`browser_*\` tools — ACTIVE MODE: **Bot's Computer Chrome**): \`browser_*\` tools run inside Bot's Computer Ubuntu Chrome (shared persistent cookies/login state and visible in noVNC).`;
+          ? renderPromptSection("system/capabilities-browser.md", "local_debug", {
+              browserDebugPort,
+            })
+          : renderPromptSection("system/capabilities-browser.md", "bot_computer");
     const kimiAdded = installedSkills.includes("kimi-cu");
     const kimiActive = Boolean(config.kimiCuActive ?? kimiAdded) && hostExecutionMode !== "off";
 
@@ -236,37 +305,53 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
         ? "User's Local Mac"
         : "User's Local Computer";
 
-    const adminProvisioningLine = config.isAdminBot
-      ? `- Admin Bot Provisioning (Local Mode): ONLY you can install, repair, or update Bot's Computer ("Bot 的电脑"):\n` +
-        `  1. Always run \`computer_provision(action: "probe")\` → \`computer_provision(action: "install")\` (or \`system_diagnostics(action: "update_bot_computer")\`); both inject the exact \`TWINKLEBOT_EXECUTOR_TOKEN\` automatically.\n` +
-        `  2. Never inspect \`desktop-config.json\` / \`accounts.json\` / \`vault.json\` / \`app.asar\`. If install returns \`needsElevation\` / \`needsReboot\` / \`needsVirtualization\` or WSL apt errors, call \`app_knowledge(action: "read", topic: "computers-and-memory", section: "环境初始化与排障")\` for the exact recovery playbook.`
-      : `- Environment Provisioning Restriction: Only the Admin Bot has permission to initialize or install the Bot's Computer ("Bot 的电脑") sandbox environment; if the user asks to create or reinstall it, politely instruct them to do so via the Admin Bot.`;
+    const adminProvisioningLine = renderPromptSection(
+      "system/capabilities-host.md",
+      config.isAdminBot ? "admin_provisioning" : "non_admin_provisioning"
+    );
 
     let hostComputerLine = "";
     let kimiCuLine = "";
 
     if (hostExecutionMode === "off") {
-      hostComputerLine = `- User's Computer ("你的电脑", ${hostDisplayLabel}): Currently DISABLED ("在这台电脑上执行" = "从不允许"). If the user asks you to run commands or control apps on their computer, politely tell them to switch "设置 → 电脑 → 你的电脑 → 在这台电脑上执行" to "始终允许" or "每次询问".`;
+      hostComputerLine = renderPromptSection("system/capabilities-host.md", "host_off", {
+        hostDisplayLabel,
+      });
     } else {
       const autoAuditEnabled = config.policy?.autoAudit !== false;
-      const modeNote =
+      const modeNoteSection =
         hostExecutionMode === "always"
           ? autoAuditEnabled
-            ? "auto-allowed for routine tasks in scope (reading/searching, `cd`/local `git`/build/deploy scripts, organizing/renaming files, scratch cleanup, editing user-requested project files, normal CLI tools — execute directly without asking; deterministic guardrails catch destructive host `rm`/`sudo`/git force-push and sensitive configs, so omit `risk` unless triggering a final irreversible external commitment like sending outbound messages or real payments)"
-            : "auto-allowed for routine host tasks in scope (destructive commands and sensitive paths are still deterministically guarded)"
-          : "mutating host actions prompt the user for confirmation";
-      hostComputerLine = isWinHost
-        ? `- User's Computer ("你的电脑", ${hostDisplayLabel} — mode: \`${hostExecutionMode}\`, ${modeNote}): Use \`host_run_shell\` (runs Windows PowerShell \`powershell.exe -NoProfile -NonInteractive\` directly with UTF-8 & \`WSL_UTF8=1\` enabled — write native PowerShell 5.1 syntax using \`;\` instead of \`&&\`, no outer \`powershell -Command\` wrapper needed), \`host_open\` (Explorer / default app), \`host_read_file\`, and \`host_write_file\` when inspecting/editing local Windows files or managing WSL.`
-        : `- User's Computer ("你的电脑", ${hostDisplayLabel} — mode: \`${hostExecutionMode}\`, ${modeNote}): Use \`host_run_shell\`, \`host_open\`, \`host_read_file\`, and \`host_write_file\` when the user wants to inspect/edit local Mac files, open local folders/apps, or run macOS CLI commands (\`open\`, \`osascript\`, \`shortcuts\`, \`git\`, \`brew\`).`;
+            ? "mode_note_always_audit"
+            : "mode_note_always_no_audit"
+          : "mode_note_ask";
+      const modeNote = renderPromptSection("system/capabilities-host.md", modeNoteSection);
+      hostComputerLine = renderPromptSection(
+        "system/capabilities-host.md",
+        isWinHost ? "host_windows" : "host_unix",
+        {
+          hostDisplayLabel,
+          hostExecutionMode,
+          modeNote,
+        }
+      );
 
       if (kimiActive) {
-        kimiCuLine = buildKimiCuPromptSection(config.kimiCuRuntimeProfile, autoAuditEnabled);
+        const kimiCuDynamicToolsTable = buildKimiCuPromptSection(
+          config.kimiCuRuntimeProfile,
+          autoAuditEnabled
+        );
+        kimiCuLine = renderPromptSection("system/capabilities-mcp.md", "kimi_active", {
+          kimiCuDynamicToolsTable,
+        });
       } else if (isWinHost) {
-        kimiCuLine = `- KimiCU GUI Control (\`kimi-cu\`): Not available on Windows PC hosts (macOS-only optional skill). Do NOT mention macOS paths or \`.app\` bundles to Windows users.`;
+        kimiCuLine = renderPromptSection("system/capabilities-mcp.md", "kimi_windows_unsupported");
       } else if (kimiAdded && config.mcpStatusNote) {
-        kimiCuLine = `- KimiCU macOS GUI Control (\`kimi-cu\`): Added in Skills Store, but currently unavailable (${config.mcpStatusNote}). Tell the user it is not installed or unavailable, and they can check "技能商店 → 平台技能 → 配置 → 测试连接".`;
+        kimiCuLine = renderPromptSection("system/capabilities-mcp.md", "kimi_unavailable", {
+          mcpStatusNote: config.mcpStatusNote,
+        });
       } else {
-        kimiCuLine = `- KimiCU macOS GUI Control (\`kimi-cu\`): Optional Platform Skill currently NOT added. If the user asks you to click/type/inspect GUI windows of macOS desktop apps (e.g. WeChat, Feishu, Finder, Safari), tell them they can manually click "添加" on "KimiCU 桌面软件操控" in the bottom-left "技能商店 → 平台技能".`;
+        kimiCuLine = renderPromptSection("system/capabilities-mcp.md", "kimi_not_added");
       }
     }
 
@@ -289,13 +374,15 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       })
     );
 
+    sections.push(renderPromptSection("system/capabilities-vault.md", "vault_guidance"));
+
     if (config.mobileMcpActive && hostExecutionMode !== "off") {
-      sections.push("For a connected Android phone, discover local devices with the live Mobile MCP tools. Read the current UI hierarchy, match the exact label or filename before tapping, then verify the resulting app state. Ask which device to use when the target is ambiguous.");
+      sections.push(renderPromptSection("system/capabilities-mcp.md", "mobile_mcp_active"));
     }
   }
 
   const smartRoutingLine = config.smartRouterActive
-    ? "\n- SMART ROUTING: TwinkleBot dynamically routes across Hydrogen (low/medium/high/xhigh thinking for daily execution & routine desktop vision), Argon (dense chart/doc vision & heavy engineering), and Carbon (deep planning & rescue). Call `route_escalate` once when needed: `need: \"think\"` to elevate Hydrogen to xhigh thinking, `need: \"visual\"` for Argon precision, or `need: \"plan\" | \"rescue\"` for Carbon. Never call it for simple tasks."
+    ? "\n" + renderPromptSection("system/capabilities-routing.md", "smart_routing_active")
     : "";
 
   sections.push(
@@ -318,23 +405,24 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
             `- ${m.isDefault ? "[default] " : ""}\`${m.email}\` (${m.label || m.provider}, ID: \`${m.id || m.provider}\`) [${m.inboundProtocol} + SMTP connected]`
         )
         .join("\n");
-      sections.push(`Connected Email Accounts (${mailAccounts.length}):\n${acctLines}`);
+      sections.push(
+        renderPromptSection("system/capabilities-mail.md", "connected_mail_accounts", {
+          count: mailAccounts.length,
+          acctLines,
+        })
+      );
     }
 
     const vaultItems = Array.isArray(config.vaultItems) ? config.vaultItems : [];
     if (vaultItems.length > 0) {
-      const vaultLines = vaultItems
-        .map((v: any) => {
-          const title = v.title || v.label || v.subtitle || v.account || "";
-          const sub = v.subtitle || v.account || "";
-          const note = v.notes || v.note || "";
-          const pwdTag = v.hasPassword ? " [encrypted password saved; use vault_manage get_secret]" : "";
-          return `- ${title}${sub && sub !== title ? `: \`${sub}\`` : ""}${note ? ` (${note})` : ""}${pwdTag}`;
-        })
-        .join("\n");
-      sections.push(
-        `Saved Vault Contacts & Credentials (Managed via \`vault_manage\`):\n${vaultLines}`
-      );
+      const vaultLines = formatBoundedVaultLines(vaultItems);
+      if (vaultLines) {
+        sections.push(
+          renderPromptSection("system/capabilities-vault.md", "saved_vault_items", {
+            vaultLines,
+          })
+        );
+      }
     }
   }
 
@@ -362,6 +450,25 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       .join("\n");
     sections.push(
       `Shared Custom Workflow Skills (Progressive Disclosure Index):\n${skillIndexLines}\n- IMPORTANT: Only lightweight summaries are shown above. Whenever a user request matches or invokes one of these skills, ALWAYS call \`custom_skill_manage(action: "get", skill: "<id>")\` FIRST to load its full \`SKILL.md\` workflow instructions and bundled script paths before executing.`
+    );
+  }
+
+  const rawPromptStoreSkills = Array.isArray(config.promptStoreSkills) ? config.promptStoreSkills : [];
+  const enabledPromptStoreSkills = rawPromptStoreSkills.filter(
+    (s: any) => s && s.id && s.name
+  );
+  if (enabledPromptStoreSkills.length > 0) {
+    const promptStoreLines = enabledPromptStoreSkills
+      .map((s: any) => {
+        const triggerTag =
+          Array.isArray(s.triggers) && s.triggers.length > 0
+            ? ` (triggers: ${s.triggers.slice(0, 4).join(", ")})`
+            : "";
+        return `- \`${s.id}\` (**${s.name}**): ${s.description || ""}${triggerTag}`;
+      })
+      .join("\n");
+    sections.push(
+      `Official Store Workflow Skills (Progressive Disclosure Index):\n${promptStoreLines}\n- IMPORTANT: Only lightweight summaries are shown above. Whenever a user request matches or invokes one of these official workflow skills, call \`custom_skill_manage(action: "get", skill: "<id>")\` first to load its full workflow instructions before executing.`
     );
   }
 

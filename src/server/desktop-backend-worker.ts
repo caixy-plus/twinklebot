@@ -242,7 +242,7 @@ export async function runDesktopBackendWorker(): Promise<void> {
     scheduler.start();
 
     const server = createServer({
-      config: cfg,
+      config: { ...cfg, autoCheckPromptOta: cfg.autoCheckPromptOta ?? true },
       store,
       runner,
       executor,

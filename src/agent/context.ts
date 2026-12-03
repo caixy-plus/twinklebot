@@ -1,5 +1,6 @@
 import type { ContextCompressionSettings } from "../shared/entities.js";
 import { DEFAULT_MODEL_CONTEXT_WINDOW } from "../shared/context-compression.js";
+import { renderPromptSection } from "./prompt-registry.js";
 
 export const CONTEXT_SUMMARY_PREFIX = "[Auto Context Summary]";
 export const LEGACY_CONTEXT_SUMMARY_PREFIX = "[自动上下文压缩摘要]";
@@ -568,13 +569,10 @@ function truncateMiddleText(text: string, maxChars: number): string {
 }
 
 export function buildPersonalAssistantSummaryInstruction(summaryWordCap: number, customInstruction = ""): string {
-  return [
-    "You are a context compression assistant. Compress earlier conversation turns and tool calls into a structured 4-section memory summary using these exact section headers: [Core Goals & Constraints], [Completed Decisions], [Key Files & Environment], and [Pending Tasks & Next Steps].",
-    "Write in the primary language of the conversation. Preserve the latest correction, people, dates, time zones, and whether actions are drafted, authorized or completed. Keep one-time instructions scoped to their task.",
-    "Preserve exact file paths, ports, identifiers and relevant tool results. Merge the prior summary with later turns and remove superseded details.",
-    `Keep the summary under approximately ${summaryWordCap} characters or words. Record only facts supported by the conversation.`,
-    ...(customInstruction ? [`Additional retention rule: ${customInstruction}`] : []),
-  ].join("\n");
+  return renderPromptSection("auxiliary/context-summary.md", "system", {
+    summaryWordCap,
+    customInstruction,
+  });
 }
 
 export function prepareIncrementalSummaryInput(

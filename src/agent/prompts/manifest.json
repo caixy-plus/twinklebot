@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "minCoreVersion": "1.0.0",
+  "promptBuild": "1.0.0",
+  "entries": [
+    {
+      "path": "app-capabilities.md",
+      "sha256": "611152de7e31aff8b3e41a374d26f1ba51d201438dcbcc4c19d729a150e11b04",
+      "kind": "system"
+    },
+    {
+      "path": "auxiliary/context-summary.md",
+      "sha256": "70861adeaaa775ca55c016f072b2ff52cd64c16eb41eb6cac84ff6753db64615",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/experience-reflector.md",
+      "sha256": "dd635aba6061646d30976d0a59d7fbf2cffc5b8c661a2c1be95193324f66c5bf",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/harness-evaluator.md",
+      "sha256": "57a3a1f5b938e35f6d29a75fcf8d071dea78392925bf2abbe34dd0baedb20ff5",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/image-fallback-svg.md",
+      "sha256": "63e09b6344377cd3409cb43b82f7fa4597e53dbb951215b49dd550cf2820c248",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/memory-consolidator.md",
+      "sha256": "0161daa1e87be3b8737a03ed8b232b59894094936a750642cdc4fcf3a733d0d5",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/memory-extractor.md",
+      "sha256": "fe43799807b2f26c1bc7d11d942b59933f6efa240f979f4ff2264d3c75f81067",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/route-planner.md",
+      "sha256": "13a844976935e898d11ecec9d5d68bebf8276254e8dcd1ba5425ee2442578e62",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/schedule-optimizer.md",
+      "sha256": "0c7d543f2ee4d6e8d787c55e0183c9ace7fa2227b5b8b9d22e6609008250a13d",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/stop-detector.md",
+      "sha256": "ff67a60b2eacc7f5282d8e66fa40f26b1e4648e89c9699538717eb9e8f8de5dd",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/subtask-runner.md",
+      "sha256": "f1626a9f1f2f6ca659aa3e05afbb2bc87cdee518a653de14ac2dd1c8e571410c",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "auxiliary/thinking-summarizer.md",
+      "sha256": "d6e5d4f85d8988f4b5aeb5c7ab19941b5cbf44a7a944582bcf6a88224e727be4",
+      "kind": "auxiliary"
+    },
+    {
+      "path": "dual-computer.md",
+      "sha256": "589df13344e9ae5fe746c1a439279daeb809c6a7c099b40395d9830f05fd3a97",
+      "kind": "system"
+    },
+    {
+      "path": "knowledge/accounts-relay-and-updates.md",
+      "sha256": "74de90e4f180bf1163c86c290bd381ea9c4c3e275a6a58f497df6ffd2a6dd62f",
+      "kind": "knowledge"
+    },
+    {
+      "path": "knowledge/chat-cards-and-workflows.md",
+      "sha256": "1e0ce71eff72239db7ea6f52061c164d666aa65149bfc822654f99c872bf525d",
+      "kind": "knowledge"
+    },
+    {
+      "path": "knowledge/computers-and-memory.md",
+      "sha256": "3114ed1f4d0c58ab834e062acec4d48e2d6e5ba04145ec5009bb27d366d385d2",
+      "kind": "knowledge"
+    },
+    {
+      "path": "knowledge/skills-channels-and-vault.md",
+      "sha256": "2d20aa92d19d3fa7795d5078cead13b8eb649baa9f4ee4c19f613c00a79ad175",
+      "kind": "knowledge"
+    },
+    {
+      "path": "knowledge/ui-navigation-desktop.md",
+      "sha256": "685ea4eb7209dfed3deedf4f33ccdf1c55eade5952522e98c0c0d78a4204c085",
+      "kind": "knowledge"
+    },
+    {
+      "path": "knowledge/ui-navigation-mobile.md",
+      "sha256": "81b764c9cde23d58f08728eb50cfdf453cdecb45fd0ada927440db34ca6aad30",
+      "kind": "knowledge"
+    },
+    {
+      "path": "memory-and-skills.md",
+      "sha256": "44085b3cb735de9bf03fa637df373af0131e2b0160ba3f2216cd8d7a173c8bd1",
+      "kind": "system"
+    },
+    {
+      "path": "safety-and-style.md",
+      "sha256": "daa149971d2075e2c8c2e4235cc4a52c71a56513d0b9d04aef904c28f3d178d0",
+      "kind": "system"
+    },
+    {
+      "path": "store-skills/code-audit-checklist.md",
+      "sha256": "8e6f93514c3778b6d75a705bf3a996349dffde52cf01f3b4967b433fa84b0321",
+      "kind": "store-skill"
+    },
+    {
+      "path": "store-skills/daily-briefing.md",
+      "sha256": "2138f9ed541230f672d2a1014a669f8d8bad131bd7af29999006d410bcf6201f",
+      "kind": "store-skill"
+    },
+    {
+      "path": "store-skills/index.json",
+      "sha256": "9e913f4a0d58e1fd927693cc05b5b48ee316c968bebc69009e464c1fefd0874f",
+      "kind": "store-skill"
+    },
+    {
+      "path": "store-skills/meeting-notes.md",
+      "sha256": "cd0f8e13089a1c13cfbdd624f9c7fb6da3b37840c3553cbaf43481fc4b5d29d4",
+      "kind": "store-skill"
+    },
+    {
+      "path": "system/capabilities-browser.md",
+      "sha256": "4d22522e553b4af357b0219ef074b2578fb3db4b8e67ad155f2f0a80eaa2ea05",
+      "kind": "system"
+    },
+    {
+      "path": "system/capabilities-host.md",
+      "sha256": "01bdc777e64a6ad9da6c3cc16371ee44f41942971798f130a6e9ad17780d6a99",
+      "kind": "system"
+    },
+    {
+      "path": "system/capabilities-image.md",
+      "sha256": "95f23b85ca807cef55c62f07d999afcef9965f3e4e1846045c2c7c85462d917c",
+      "kind": "system"
+    },
+    {
+      "path": "system/capabilities-mail.md",
+      "sha256": "40c05d270d506fd78162578642ec2b115268eb26b1a262738d23cfc0005e8299",
+      "kind": "system"
+    },
+    {
+      "path": "system/capabilities-mcp.md",
+      "sha256": "5e983d2814511483be0055f7ebee55470e338303ea932889ba5e3b7cd331a977",
+      "kind": "system"
+    },
+    {
+      "path": "system/capabilities-routing.md",
+      "sha256": "9a567ffc061c1e70dcf73fbafa0060a3c6f1dd561516e5a0fe90c0b73af6f734",
+      "kind": "system"
+    },
+    {
+      "path": "system/capabilities-vault.md",
+      "sha256": "9034b6d3a842d8c1d4173a2cb596b647fd3a5ccbe3f56e9a5a75c6343d14a58c",
+      "kind": "system"
+    },
+    {
+      "path": "system/identity.md",
+      "sha256": "07780bac6988d288b0c10f8faa71637f2e94237536da63d8960e6be7c2aca23d",
+      "kind": "system"
+    },
+    {
+      "path": "system/workspace-desktop.md",
+      "sha256": "420384c2e0a6c09078e146bf2018cc980e21ab1824944ba5e7f494c87137ff39",
+      "kind": "system"
+    },
+    {
+      "path": "web-grounding.md",
+      "sha256": "7757d9b4a94734064da9203754c159915b7a617e2700aadf8a42c91b23f7a206",
+      "kind": "system"
+    }
+  ]
+}

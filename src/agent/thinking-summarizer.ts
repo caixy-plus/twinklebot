@@ -2,6 +2,7 @@ import type { ModelAdapter, TokenUsage } from "../shared/config.js";
 import { resolveProgressSummaryModel } from "./router.js";
 import { resolveSummaryThinkingLevel } from "./route-stats.js";
 import { compactThinkingSummary } from "../shared/thinking-summary.js";
+import { renderPromptSection } from "./prompt-registry.js";
 
 export function fallbackThinkingSummary(calls: any[] = [], stepNo = 1): string {
   const firstName = String(calls?.[0]?.name || "");
@@ -197,14 +198,17 @@ export async function summarizeThinkingProgress({
   const actionPrompt = task ? `进度：${fallback}\n任务：${task}` : `进度：${fallback}`;
   const excerpt = progressCandidate(candidate);
   const candidates = Array.from(sentences.segment(excerpt), part => part.segment.trim()).filter(Boolean);
-  const prompt = [
-    actionPrompt,
-    ...(candidates.length && markedMilestone ? [
-      `已播${visibleCount}条，静默${Math.round(sinceLastVisibleMs / 1000)}秒`,
-      previousChat && `上条：${Array.from(previousChat).slice(0, 60).join("")}`,
-      `1. ${candidates[0]}`,
-    ] : [excerpt]),
-  ].filter(Boolean).join("\n");
+  const hasMilestone = Boolean(candidates.length && markedMilestone);
+  const prompt = renderPromptSection("auxiliary/thinking-summarizer.md", "user", {
+    fallback,
+    task,
+    hasMilestone,
+    visibleCount,
+    silenceSeconds: Math.round(sinceLastVisibleMs / 1000),
+    previousChatSnippet: previousChat ? Array.from(previousChat).slice(0, 60).join("") : "",
+    firstCandidate: candidates[0] || "",
+    excerpt,
+  });
   const summaryThinkingLevel = resolveSummaryThinkingLevel(config?.routing);
   const cacheKey = JSON.stringify([targetModel, summaryThinkingLevel, actionPrompt, excerpt, markedMilestone]);
   const cached = cache?.get(cacheKey);
@@ -223,8 +227,7 @@ export async function summarizeThinkingProgress({
       fallbackModel: targetModel,
       thinkingLevel: summaryThinkingLevel,
       timeoutMs,
-      systemInstruction:
-        'Distill the current task progress. 输出 JSON {"summary":"正在＋动作和对象","chat":0}。摘要8–12字，省称呼、标点、命令、路径和工具名。仅带编号的是主模型指定的关键进展；适合现在展示填1，否则填0。重复、15秒内或无编号只写摘要。',
+      systemInstruction: renderPromptSection("auxiliary/thinking-summarizer.md", "system"),
       input: [{ type: "user_input", content: [{ type: "text", text: prompt }] }],
       signal: combinedSignal,
     });

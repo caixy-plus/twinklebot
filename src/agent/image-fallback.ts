@@ -7,6 +7,7 @@ import {
 import { inferImageMimeType } from "./model.js";
 import { isProviderUsable, normalizeProvidersConfig } from "./providers/registry.js";
 import { resolveTierModels } from "./router.js";
+import { renderPromptSection } from "./prompt-registry.js";
 
 const ASPECT_DIMENSIONS: Record<string, { width: number; height: number }> = {
   "1:1": { width: 1024, height: 1024 },
@@ -220,28 +221,19 @@ export async function generateSvgWithLlm({
   const svgW = isCompactAvatarOrIcon ? 128 : width;
   const svgH = isCompactAvatarOrIcon ? 128 : height;
 
-  const systemInstruction = [
-    "You are an expert vector illustrator and SVG artist.",
-    "Your ONLY task is to write clean, self-contained <svg> code depicting the user's request.",
-    `Canvas requirements: root <svg> MUST include xmlns="http://www.w3.org/2000/svg", viewBox="0 0 ${svgW} ${svgH}", width="${svgW}", and height="${svgH}".`,
-    "Design craft:",
-    isCompactAvatarOrIcon
-      ? "- Keep it super crisp and compact: 8-18 clean geometric shapes/paths with 1-2 gradients or solid flat colors, centered focal character/emblem, no XML comments, minimal whitespace."
-      : "- Use harmonious color palettes, <defs> linearGradient/radialGradient, layered shapes, balanced composition, and crisp geometric or Bezier paths (20-60 well-structured SVG elements).",
-    "- Include a clean background fill (or subtle backdrop) unless transparency is explicitly requested.",
-    "- For any text labels, use standard cross-platform font stacks like 'system-ui, -apple-system, PingFang SC, Microsoft YaHei, sans-serif' and properly escape XML special characters.",
-    "- NEVER reference external URLs (<image href=\"http...\">), NEVER include <script> or event handlers, and NEVER output markdown explanations.",
-    "Output ONLY the raw <svg>...</svg> markup.",
-  ].join("\n");
+  const systemInstruction = renderPromptSection("auxiliary/image-fallback-svg.md", "system", {
+    svgW,
+    svgH,
+    isCompactAvatarOrIcon,
+  });
 
-  const promptLines = [
-    `Create a complete, visually polished SVG illustration for:`,
-    `Description: ${prompt}`,
-    title ? `Title: ${title}` : "",
-    `Aspect ratio: ${aspectRatio} (${svgW}x${svgH})`,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const promptLines = renderPromptSection("auxiliary/image-fallback-svg.md", "user", {
+    description: prompt,
+    title,
+    aspectRatio,
+    svgW,
+    svgH,
+  });
 
   const hasRefImages = Array.isArray(referenceImages) && referenceImages.length > 0;
   const buildUserStep = (includeImages: boolean) => ({

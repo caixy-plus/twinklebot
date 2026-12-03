@@ -26,15 +26,15 @@ function sha256ShortFile(filePath, len = 16) {
   return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex").slice(0, len);
 }
 
-function copyDirClean(srcDir, destDir) {
+function copyDirClean(srcDir, destDir, skipNames = new Set()) {
   if (!fs.existsSync(srcDir)) return;
   fs.mkdirSync(destDir, { recursive: true });
   for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (ent.name === ".DS_Store" || ent.name.startsWith(".env")) continue;
+    if (ent.name === ".DS_Store" || ent.name.startsWith(".env") || skipNames.has(ent.name)) continue;
     const srcPath = path.join(srcDir, ent.name);
     const destPath = path.join(destDir, ent.name);
     if (ent.isDirectory()) {
-      copyDirClean(srcPath, destPath);
+      copyDirClean(srcPath, destPath, skipNames);
     } else if (ent.isFile()) {
       fs.copyFileSync(srcPath, destPath);
     }
@@ -68,6 +68,25 @@ export async function buildCoreBundle({
     } catch {}
   }
 
+  let preservedPromptMeta = null;
+  const corePromptMetaPath = path.join(resolvedOut, "prompts", "prompt-meta.json");
+  const stagedPromptMetaFallback = path.join(
+    PROJECT_ROOT,
+    "dist-server",
+    "src",
+    "agent",
+    "prompts",
+    "prompt-meta.json"
+  );
+  for (const candidate of [corePromptMetaPath, stagedPromptMetaFallback]) {
+    if (fs.existsSync(candidate)) {
+      try {
+        preservedPromptMeta = JSON.parse(fs.readFileSync(candidate, "utf8"));
+        break;
+      } catch {}
+    }
+  }
+
   if (clean) {
     fs.rmSync(resolvedOut, { recursive: true, force: true });
   }
@@ -98,20 +117,59 @@ export async function buildCoreBundle({
     },
   });
 
-  // 2. Stage System Prompts alongside server-bundle.mjs (`MODULE_DIR/prompts/*.md`)
+  const shells = readProjectShellMetadata();
+  const policy = readVersionPolicy();
+
+  // 2. Stage System Prompts alongside server-bundle.mjs (`MODULE_DIR/prompts/**`)
   const promptsSrc = path.join(PROJECT_ROOT, "src", "agent", "prompts");
   const promptsDest = path.join(resolvedOut, "prompts");
   if (fs.existsSync(promptsSrc)) {
-    fs.mkdirSync(promptsDest, { recursive: true });
-    for (const name of fs.readdirSync(promptsSrc)) {
-      if (name.endsWith(".md")) {
-        fs.copyFileSync(path.join(promptsSrc, name), path.join(promptsDest, name));
-      }
+    copyDirClean(promptsSrc, promptsDest, new Set(["prompt-meta.json"]));
+    const promptContentHash = computeBundleContentHash(promptsDest);
+    const explicitPromptId = String(process.env.WEB_BUILD_ID || "").trim();
+    const promptBuild = explicitPromptId
+      ? `${explicitPromptId}-${promptContentHash}`
+      : preservedPromptMeta &&
+          preservedPromptMeta.contentHash === promptContentHash &&
+          preservedPromptMeta.promptBuild
+        ? preservedPromptMeta.promptBuild
+        : `${formatUtcStamp()}-${promptContentHash}`;
+    const promptBuiltAt =
+      preservedPromptMeta &&
+      preservedPromptMeta.contentHash === promptContentHash &&
+      preservedPromptMeta.builtAt &&
+      !explicitPromptId
+        ? preservedPromptMeta.builtAt
+        : new Date().toISOString();
+    let promptMinCoreVersion = String(policy?.backend?.minCompatibleVersion || "1.0.0");
+    const manifestPath = path.join(promptsSrc, "manifest.json");
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        if (typeof manifest?.minCoreVersion === "string" && manifest.minCoreVersion.trim()) {
+          promptMinCoreVersion = manifest.minCoreVersion.trim();
+        }
+      } catch {}
     }
+    fs.writeFileSync(
+      path.join(promptsDest, "prompt-meta.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          promptBuild,
+          contentHash: promptContentHash,
+          minCoreVersion: promptMinCoreVersion,
+          builtAt: promptBuiltAt,
+        },
+        null,
+        2
+      ) + "\n",
+      "utf8"
+    );
   }
 
   // 2b. Stage Self-Knowledge Docs alongside server-bundle.mjs (`MODULE_DIR/knowledge/*.md`)
-  const knowledgeSrc = path.join(PROJECT_ROOT, "src", "agent", "knowledge");
+  const knowledgeSrc = path.join(promptsSrc, "knowledge");
   const knowledgeDest = path.join(resolvedOut, "knowledge");
   if (fs.existsSync(knowledgeSrc)) {
     fs.mkdirSync(knowledgeDest, { recursive: true });
@@ -143,8 +201,6 @@ export async function buildCoreBundle({
   }
 
   // 5. Stage package.json + version-policy.json so resolveProjectRoot() & APP_VERSION anchor right here
-  const shells = readProjectShellMetadata();
-  const policy = readVersionPolicy();
   fs.writeFileSync(
     path.join(resolvedOut, "package.json"),
     JSON.stringify(

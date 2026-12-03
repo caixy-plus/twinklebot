@@ -55,6 +55,8 @@ import {
 import { normalizeRoutingSettings } from "../agent/route-stats.js";
 import { normalizeGoogleBillingSettings } from "../lib/gcp-billing.js";
 import { createOpenAiOAuthManager, type OpenAiOAuthManager } from "../lib/openai-oauth.js";
+import { createPromptOtaManager } from "../lib/prompt-ota.js";
+import { listOfficialPromptStoreSkills } from "../agent/prompt-registry.js";
 import { resolveProjectRoot } from "../lib/project-root.js";
 import {
   DEFAULT_POLICY,
@@ -126,6 +128,7 @@ export function createServer({
   getEffectivePublicDir,
   otaController,
   desktopController,
+  promptOtaManager,
   openAiOAuth,
   env = process.env,
 }: {
@@ -144,6 +147,7 @@ export function createServer({
   getEffectivePublicDir?: () => string;
   otaController?: ServerContext["otaController"];
   desktopController?: ServerContext["desktopController"];
+  promptOtaManager?: ServerContext["promptOtaManager"];
   openAiOAuth?: OpenAiOAuthManager;
   env?: Record<string, string | undefined>;
 } = {}): http.Server & { hostBridge?: any } {
@@ -274,6 +278,15 @@ export function createServer({
 
   function getInstalledSkills() {
     return resolveInstalledSkillIds(store?.readSettings?.() || {});
+  }
+
+  function getInstalledPromptSkills(): string[] {
+    const raw = store?.readSettings?.()?.installedPromptSkills;
+    if (!Array.isArray(raw)) return [];
+    const validIds = new Set(listOfficialPromptStoreSkills().map((s) => s.id));
+    return Array.from(
+      new Set(raw.map((id: any) => String(id || "").trim()).filter((id) => validIds.has(id)))
+    );
   }
 
   const channelManager = createChannelManager({
@@ -597,6 +610,17 @@ export function createServer({
       mailIntegrations,
       channelIntegrations: channelManager.getStatusPayload(),
       installedSkills,
+      installedPromptSkills: getInstalledPromptSkills(),
+      promptStoreSkills: (() => {
+        const installedPromptIds = new Set(getInstalledPromptSkills());
+        return listOfficialPromptStoreSkills().map((s) => ({
+          ...s,
+          desc: s.description,
+          descEn: s.descriptionEn || s.description,
+          installed: installedPromptIds.has(s.id),
+          removable: true,
+        }));
+      })(),
       skillsCatalog,
       customSkills: store?.listCustomSkills?.() || [],
     };
@@ -1023,16 +1047,43 @@ export function createServer({
     }
   }
 
-  hostBridge = createHostBridge({ wsServer });
+  hostBridge = createHostBridge({ wsServer, store });
   server.hostBridge = hostBridge;
   if (runner && typeof runner === "object" && !runner.hostBridge) {
     runner.hostBridge = hostBridge;
   }
 
+  const promptOtaDataDir = String(finalConfig.dataDir || store?.dataDir || "").trim();
+  const broadcastEvent = (ev: Record<string, unknown>) => {
+    if (typeof runner?.broadcastGlobal === "function") {
+      runner.broadcastGlobal(ev);
+    } else {
+      wsServer.broadcast(ev);
+    }
+  };
+  const activePromptOtaManager =
+    promptOtaManager ??
+    (promptOtaDataDir
+      ? createPromptOtaManager({
+          dataDir: promptOtaDataDir,
+          appVersion: APP_VERSION,
+          projectRoot: PROJECT_ROOT,
+          fetchImpl: billingFetchImpl || fetch,
+          allowLoopbackForTest: Boolean(finalConfig.allowLoopbackPromptOtaForTest),
+          onSkillsChanged: () => {
+            try {
+              broadcastEvent({ type: "skills_catalog_updated" });
+              broadcastEvent({ type: "skills_updated" });
+            } catch {}
+          },
+        })
+      : undefined);
+
   ctx = {
     projectRoot: PROJECT_ROOT,
     publicDir: PUBLIC_DIR,
     getEffectivePublicDir,
+    promptOtaManager: activePromptOtaManager,
     otaController,
     desktopController,
     appVersion: APP_VERSION,
@@ -1065,6 +1116,7 @@ export function createServer({
     getDiscoveryPayload,
     isLanAccessEnabled,
     getInstalledSkills,
+    getInstalledPromptSkills,
     broadcastSkillsUpdated,
     getSanitizedMailState,
     sanitizeMcpServersMap,
@@ -1074,13 +1126,7 @@ export function createServer({
     hasUsableProviderConfig,
     getMergedSettings,
     billingFetchImpl,
-    broadcastEvent: (ev: Record<string, unknown>) => {
-      if (typeof runner?.broadcastGlobal === "function") {
-        runner.broadcastGlobal(ev);
-      } else {
-        wsServer.broadcast(ev);
-      }
-    },
+    broadcastEvent,
   };
 
   let billingRefreshInFlight = false;
@@ -1115,6 +1161,11 @@ export function createServer({
         relayManager.bootAutoStart();
       } catch {}
     }
+    if (finalConfig.autoCheckPromptOta === true) {
+      try {
+        activePromptOtaManager?.startPolling?.();
+      } catch {}
+    }
     if (
       runtimeState.deployEnv === "local" &&
       finalConfig.lanAccess &&
@@ -1137,6 +1188,9 @@ export function createServer({
       clearInterval(billingRefreshTimer);
     } catch {}
     try {
+      activePromptOtaManager?.dispose?.();
+    } catch {}
+    try {
       unsubscribeWs();
     } catch {}
     try {
@@ -1152,6 +1206,9 @@ export function createServer({
   server.on("close", () => {
     try {
       clearInterval(billingRefreshTimer);
+    } catch {}
+    try {
+      activePromptOtaManager?.dispose?.();
     } catch {}
     try {
       unsubscribeWs();
@@ -1207,7 +1264,10 @@ if (
   store.markInterrupted();
   scheduler.start();
   const server = createServer({
-    config,
+    config: {
+      ...config,
+      autoCheckPromptOta: (config as Record<string, any>).autoCheckPromptOta ?? true,
+    },
     store,
     runner,
     executor,

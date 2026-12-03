@@ -2,7 +2,7 @@
 id: skills-channels-and-vault
 title: 技能商店、外部聊天通道（飞书 / Telegram）、邮箱与保险库
 summary: 左下角技能商店入口、自定义 SKILL.md 管理、飞书/Telegram 多机器人接入与 6 位配对码审批、多邮箱配置以及 AES 加密保险库
-keywords: 技能商店, 自定义技能, SKILL.md, 飞书, feishu, Telegram, 机器人, 配对码, 白名单, 21001, 邮箱, QQ邮箱, 授权码, 保险库, Vault, secret_ref
+keywords: 技能商店, 自定义技能, SKILL.md, 飞书, feishu, Telegram, 机器人, 配对码, 白名单, 21001, 邮箱, QQ邮箱, 授权码, 保险库, Vault, secret_ref, 暂存区, staging, 转正, promote, ⌘⇧K, Ctrl+Shift+K, 密钥胶囊, secret_refs, 环境变量, 明文捕获, 脱敏
 platforms: [desktop, mobile, web]
 ---
 
@@ -32,5 +32,10 @@ platforms: [desktop, mobile, web]
 
 ## 保险库（Vault）与敏感凭据防泄漏
 
-- **界面位置**：「设置 → 保险库」管理联系人、账号记录与加密密码，底层使用本机 AES-256-GCM 密文落盘（`vault.json`）。
-- **凭据安全流转**：`vault_manage(action: "get_secret", item: "...")` 返回不透明句柄 `secret_ref`（格式 `{{secret:cred_...}}`）；仅可将该句柄传给 `browser_type`（首选）或 OS 级 `type_text`（跨域登录框/原生窗口聚焦后输入），**严禁写入 `run_shell`、URL 或回显给用户**。
+- **多类型加密存储与位置**：「设置 → 保险库」管理联系人、账号与各类凭据（支持 `api_key`、`token`、`login`、`ssh_key`、`env_secret`、`contact`、`note`，含建议环境变量名 `envVarName`、附加字段 `extraFields` 与备注 `notes`），底层使用本机 AES-256-GCM 密文持久化在 `vault.json`。
+- **输入框手动安全录入（`🔒` / `⌘⇧K` / `Ctrl+Shift+K`）**：点击聊天输入框工具栏的 🔒 按钮或按下 `⌘⇧K`（Windows/Linux 为 `Ctrl+Shift+K`）可手动打开「保险箱快速录入 / 引用」浮层——支持粘贴新密钥直接加密存入「暂存区」并向输入框插入不透明持久句柄 `{{vault:<id>}}`（或子字段 `{{vault:<id>.<field>}}`），发送后在消息流中渲染为可点击的 🔒 密钥胶囊（不向模型暴露明文或尾号）。录入过程完全由用户手动触发，不在打字时自动猜测截获。
+- **暂存区（Staging）与转正**：通过输入框或对话捕获的新密钥默认进入 **「设置 → 保险库 → 暂存区」**（加密持久保存，不会自动删除），支持筛选、编辑标题/`envVarName`/`extraFields`/`notes`、一键 **「转正（Promote）」** 为正式条目（也可由 Bot 调用 `vault_manage(action: "promote")`）或一键清空暂存区。
+- **Shell 与浏览器全链路隔离**：
+  - `run_shell` / `host_run_shell` 通过 `secret_refs: [{ ref, env?, as_file? }]`（或命令内 `{{vault:<id>}}` 引用）在执行前将密钥隔离注入子进程环境变量或 `0600` 权限临时文件（`ssh_key` 默认走临时文件并在 `finally` 中删除），强制校验环境变量名白名单并拦截 `PATH`/`LD_PRELOAD`/`NODE_OPTIONS` 等高危系统变量，且对 stdout/stderr/异常执行明文、Base64/Base64URL、URL 编码与 JSON 转义的多编码 `[REDACTED_SECRET]` 脱敏。
+  - `browser_type` / `type_text` 仅在 `text` 参数支持传入 `{{vault:<id>}}` 或 `vault_manage(action: "get_secret")` 返回的 `{{secret:cred_...}}`；其余 Sandbox、Host、MCP 与只读子任务工具统一拒绝未解析的密钥句柄，严禁回显给用户。
+- **明文自动捕获与历史脱敏**：若用户在聊天中直接发送明文 API Key/Token/密码/私钥，Bot 会立即调用 `vault_manage(action: "capture_secret")` 将其加密存入暂存区，同时原子重写当前会话的 `.history.json` 与 `.ndjson` 历史（替换为 `{{vault:sec_xxxx}}`），并实时广播 `session_redacted` 刷新界面气泡显示为密钥胶囊。

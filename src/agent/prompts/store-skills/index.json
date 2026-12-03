@@ -1,0 +1,38 @@
+[
+  {
+    "id": "daily-briefing",
+    "name": "每日晨报与待办整理",
+    "nameEn": "Daily Briefing & Action Digest",
+    "icon": "☀️",
+    "category": "prompt-workflow",
+    "description": "汇总今日日程、待办事项、未读邮件要点与阻塞风险，生成结构化晨报",
+    "descriptionEn": "Summarize today's schedule, action items, unread email highlights, and blockers into a concise daily briefing",
+    "triggers": ["每日晨报", "今日待办", "daily briefing", "morning digest"],
+    "promptFile": "daily-briefing.md",
+    "minCoreVersion": "1.0.0"
+  },
+  {
+    "id": "meeting-notes",
+    "name": "会议纪要与行动项提炼",
+    "nameEn": "Meeting Notes & Action Extractor",
+    "icon": "📝",
+    "category": "prompt-workflow",
+    "description": "将杂乱会议记录或语音转写整理为结论、分工、截止时间与待确认问题",
+    "descriptionEn": "Turn raw meeting notes or transcripts into structured decisions, owners, due dates, and open questions",
+    "triggers": ["会议纪要", "整理会议", "meeting notes", "action items"],
+    "promptFile": "meeting-notes.md",
+    "minCoreVersion": "1.0.0"
+  },
+  {
+    "id": "code-audit-checklist",
+    "name": "代码变更审校清单",
+    "nameEn": "Code Review & Security Checklist",
+    "icon": "🔍",
+    "category": "prompt-workflow",
+    "description": "按边界条件、权限隔离、错误处理与回归风险系统审校代码变更",
+    "descriptionEn": "Systematically review code diffs for edge cases, secret hygiene, error handling, and regression risks",
+    "triggers": ["代码审查", "code review", "audit checklist", "安全检查"],
+    "promptFile": "code-audit-checklist.md",
+    "minCoreVersion": "1.0.0"
+  }
+]

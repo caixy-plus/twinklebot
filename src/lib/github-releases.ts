@@ -126,6 +126,7 @@ export function validateGithubManifestUrls(
     manifest.bundles?.desktop,
     manifest.bundles?.desktopCore,
     manifest.bundles?.mobile,
+    manifest.bundles?.prompts,
   ]) {
     if (b?.bundleUrl) urlsToCheck.push(b.bundleUrl);
   }

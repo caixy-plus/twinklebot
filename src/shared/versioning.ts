@@ -23,6 +23,8 @@ export const CURRENT_API_CAPABILITIES = [
   "mobile-mcp-v1",
   "openai-chatgpt-oauth-v1",
   "routing-thinking-levels-v1",
+  "prompt-ota-v1",
+  "vault-inline-v1",
 ] as const;
 
 export const DEFAULT_GITHUB_OWNER = "caixy-plus";
@@ -96,6 +98,17 @@ export interface CoreOtaBundleInfo {
   apiCapabilities?: string[];
 }
 
+export interface PromptOtaBundleInfo {
+  target: "prompts";
+  promptBuild: string;
+  contentHash?: string;
+  schemaVersion: number;
+  minCoreVersion: string;
+  bundleUrl: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
 export interface BackendReleaseInfo {
   latestVersion: string;
   minCompatibleVersion: string;
@@ -110,6 +123,7 @@ export interface VersionManifest {
   releaseNotes?: string;
   webBuild: string;
   coreBuild?: string;
+  promptBuild?: string;
   shells: {
     desktop?: ShellReleaseInfo;
     android?: ShellReleaseInfo;
@@ -120,6 +134,7 @@ export interface VersionManifest {
     desktop?: WebOtaBundleInfo;
     desktopCore?: CoreOtaBundleInfo;
     mobile?: WebOtaBundleInfo;
+    prompts?: PromptOtaBundleInfo;
   };
 }
 

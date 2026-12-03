@@ -8,12 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Release mode: ota-only (fast pure-frontend hot update) or full (all platform installers + OTA)"
+        description: "Release mode: ota-only (fast core + web hot update), prompt-only (silent prompt & store skills OTA), or full (all platform installers + OTA)"
         required: true
         default: "ota-only"
         type: choice
         options:
           - ota-only
+          - prompt-only
           - full
       release_tag:
         description: "Optional explicit tag (e.g. ota-20261118.1 or v1.0.0; auto-generated for ota-only if empty)"
@@ -101,6 +102,8 @@ jobs:
               TAG="$INPUT_TAG"
             elif [[ "$MODE" == "full" ]]; then
               TAG="v${PKG_VER}"
+            elif [[ "$MODE" == "prompt-only" ]]; then
+              TAG="prompts-${STAMP}.${GITHUB_RUN_NUMBER}"
             else
               TAG="ota-${STAMP}.${GITHUB_RUN_NUMBER}"
             fi
@@ -278,6 +281,7 @@ jobs:
             dist-ota/twinklebot-core-desktop.tar.gz
             dist-ota/twinklebot-web-desktop.tar.gz
             dist-ota/twinklebot-web-mobile.tar.gz
+            dist-ota/twinklebot-prompts.tar.gz
 
       - name: Refresh rolling ota-channel pointer asset
         env:
@@ -315,6 +319,7 @@ jobs:
             dist-ota/twinklebot-core-desktop.tar.gz \
             dist-ota/twinklebot-web-desktop.tar.gz \
             dist-ota/twinklebot-web-mobile.tar.gz \
+            dist-ota/twinklebot-prompts.tar.gz \
             --repo "$LEGACY_REPO" \
             --target main \
             --prerelease \
@@ -345,6 +350,113 @@ jobs:
             -f source_ref="$SOURCE_SHA" \
             -f web_build_id="$WEB_BUILD_ID" \
             -f ota_tag="$OTA_TAG"
+
+  publish-prompt-only:
+    name: Silent Prompt & Store Skills OTA Release
+    needs: [prepare, release-e2e]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.release-e2e.result == 'success' || needs.release-e2e.result == 'skipped') && needs.prepare.outputs.mode == 'prompt-only' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies & compile prompt helpers
+        run: |
+          npm ci
+          npx tsc -p tsconfig.shared.json
+          npx tsc -p tsconfig.json
+          node scripts/copy-prompts.mjs
+
+      - name: Fetch previous authoritative version-manifest.json (inherit shell & bundle links)
+        env:
+          GH_TOKEN: ${{ vars.RELEASE_REPO && (secrets.RELEASE_PAT || secrets.GITHUB_TOKEN) || secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+          LEGACY_REPO: ${{ vars.LEGACY_RELEASE_REPO || '' }}
+        run: |
+          gh release download ota-channel --repo "$TARGET_REPO" -p "version-manifest.json" -O prev-manifest.json || \
+          gh release download --repo "$TARGET_REPO" -p "version-manifest.json" -O prev-manifest.json || \
+          { [ -n "$LEGACY_REPO" ] && gh release download ota-channel --repo "$LEGACY_REPO" -p "version-manifest.json" -O prev-manifest.json; } || true
+
+      - name: Build Prompt OTA bundle & update manifest
+        env:
+          WEB_BUILD_ID: "${{ needs.prepare.outputs.web_build_id }}"
+          RELEASE_TAG: "${{ needs.prepare.outputs.release_tag }}"
+          RELEASE_NOTES: "${{ needs.prepare.outputs.release_notes }}"
+          TWINKLEBOT_GITHUB_REPO: "${{ vars.RELEASE_REPO || github.repository }}"
+        run: |
+          node scripts/build-ota-packages.mjs \
+            --mode=prompt-only \
+            --release-tag="$RELEASE_TAG" \
+            --base-manifest=prev-manifest.json
+          cat dist-ota/version-manifest.json
+
+      - name: Publish Prompt OTA Tag Release
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ vars.RELEASE_REPO || github.repository }}
+          token: ${{ vars.RELEASE_REPO && (secrets.RELEASE_PAT || secrets.GITHUB_TOKEN) || secrets.GITHUB_TOKEN }}
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: "TwinkleBot Prompt OTA (${{ needs.prepare.outputs.release_tag }})"
+          target_commitish: ${{ vars.RELEASE_REPO && 'main' || github.sha }}
+          prerelease: true
+          make_latest: false
+          generate_release_notes: true
+          files: |
+            dist-ota/version-manifest.json
+            dist-ota/twinklebot-prompts.tar.gz
+
+      - name: Refresh rolling ota-channel pointer asset
+        env:
+          GH_TOKEN: ${{ vars.RELEASE_REPO && (secrets.RELEASE_PAT || secrets.GITHUB_TOKEN) || secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+          TARGET_REF: ${{ vars.RELEASE_REPO && 'main' || github.sha }}
+        run: |
+          gh release delete ota-channel --repo "$TARGET_REPO" --cleanup-tag --yes || true
+          gh release create ota-channel dist-ota/version-manifest.json \
+            --repo "$TARGET_REPO" \
+            --target "$TARGET_REF" \
+            --prerelease \
+            --title "TwinkleBot Authoritative Update Channel" \
+            --notes "Active version-manifest.json pointer (${{ needs.prepare.outputs.release_tag }})."
+
+      - name: Mirror Prompt OTA release & manifest to legacy repository (transitional)
+        if: ${{ vars.LEGACY_RELEASE_REPO != '' && vars.LEGACY_RELEASE_REPO != (vars.RELEASE_REPO || github.repository) }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+          PRIMARY_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+          LEGACY_REPO: ${{ vars.LEGACY_RELEASE_REPO }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          mkdir -p dist-ota-legacy
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { rewriteManifestRepoUrls } from "./scripts/build-ota-packages.mjs";
+            const raw = JSON.parse(fs.readFileSync("dist-ota/version-manifest.json", "utf8"));
+            const rewritten = rewriteManifestRepoUrls(raw, process.env.PRIMARY_REPO, process.env.LEGACY_REPO);
+            fs.writeFileSync("dist-ota-legacy/version-manifest.json", JSON.stringify(rewritten, null, 2));
+          '
+          gh release delete "$RELEASE_TAG" --repo "$LEGACY_REPO" --cleanup-tag --yes || true
+          gh release create "$RELEASE_TAG" \
+            dist-ota-legacy/version-manifest.json \
+            dist-ota/twinklebot-prompts.tar.gz \
+            --repo "$LEGACY_REPO" \
+            --target main \
+            --prerelease \
+            --title "TwinkleBot Prompt OTA (${RELEASE_TAG})" \
+            --notes "Mirrored Prompt OTA update from ${PRIMARY_REPO} (${RELEASE_TAG})."
+          gh release delete ota-channel --repo "$LEGACY_REPO" --cleanup-tag --yes || true
+          gh release create ota-channel dist-ota-legacy/version-manifest.json \
+            --repo "$LEGACY_REPO" \
+            --target main \
+            --prerelease \
+            --title "TwinkleBot Authoritative Update Channel" \
+            --notes "Active version-manifest.json pointer (${RELEASE_TAG})."
 
   build-desktop:
     name: Build Desktop (${{ matrix.platform }})
@@ -581,6 +693,7 @@ jobs:
             dist-ota/twinklebot-core-desktop.tar.gz \
             dist-ota/twinklebot-web-desktop.tar.gz \
             dist-ota/twinklebot-web-mobile.tar.gz \
+            dist-ota/twinklebot-prompts.tar.gz \
             --repo "$TARGET_REPO" \
             --clobber
           for f in release-meta/_asset-meta-*.json; do
