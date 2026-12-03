@@ -2483,3 +2483,49 @@ test("operator HTTP lifecycle hooks can deny a tool and annotate real tool outco
     assert.ok(!JSON.stringify(requests).includes(privateText));
   }
 });
+
+test("executor snapshot evidence interrupts queued operations and advertises only available skill tools", async (t) => {
+  for (const enableBotTools of [true, false]) {
+    const { store, cleanup } = createTestStore();
+    t.after(cleanup);
+    const session = store.ensureAdminBot();
+    const executor = createFakeExecutor({ routes: {
+      "/browser/type": { ok: true, typed: { ref: "e1", submit: false },
+        challenge_detected: { type: "turnstile", reason: "Cloudflare Turnstile challenge detected" } },
+    } });
+    const calls = [
+      { id: "input", name: "browser_type", args: { ref: "e1", text: "sample" } },
+      { id: "submit", name: "browser_click", args: { ref: "e2" } },
+    ];
+    const model = createFakeModel([{ text: "", thoughts: [], calls,
+      outputSteps: calls.map(call => ({ type: "function_call", id: call.id, name: call.name, arguments: call.args })),
+    }]);
+    await runTask({ sessionId: session.id, userText: "填写表单", deps: {
+      store, model, executor, enableBotTools, config: { maxSteps: 3, settleMs: 0 },
+    } });
+    assert.equal(executor.calls.filter(c => c.route === "/browser/type").length, 1);
+    assert.equal(executor.calls.some(c => c.route === "/browser/click"), false);
+    const results = model.historyCalls[1].input.filter((s: any) => s.type === "function_result");
+    const hint = JSON.parse(results.find((s: any) => s.call_id === "input").result)._hook_hint;
+    assert.match(hint, /取得控制权/);
+    assert.equal(hint.includes("builtin/browser-interaction"), enableBotTools);
+    assert.match(results.find((s: any) => s.call_id === "submit").result, /skipped remaining batched/);
+  }
+});
+
+test("legacy boolean verification from a desktop click still stops the GUI batch", async (t) => {
+  const { store, cleanup } = createTestStore();
+  t.after(cleanup);
+  const executor = createFakeExecutor({ routes: { "/click": { ok: true, challenge_detected: true } } });
+  const calls = [{ id: "first", name: "click", args: { x: 10, y: 20 } },
+    { id: "second", name: "key", args: { keys: "Enter" } }];
+  const model = createFakeModel([{ text: "", thoughts: [], calls,
+    outputSteps: calls.map(call => ({ type: "function_call", id: call.id, name: call.name, arguments: call.args })),
+  }]);
+  await runTask({ sessionId: store.ensureAdminBot().id, userText: "点击控件", deps: {
+    store, model, executor, config: { maxSteps: 3, settleMs: 0 },
+  } });
+  assert.equal(executor.calls.filter(c => c.route === "/click").length, 1);
+  assert.equal(executor.calls.some(c => c.route === "/key"), false);
+  assert.match(model.historyCalls[1].input.find((s: any) => s.call_id === "second").result, /skipped remaining batched/);
+});

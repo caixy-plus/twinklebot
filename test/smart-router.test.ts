@@ -1304,3 +1304,13 @@ test("tierFromPlan, resolveStepFromPlan, and runTask honor default medium floors
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("executor snapshot evidence routes host challenges to the active browser", () => {
+  const rt = createRouteRuntime();
+  const call = { name: "browser_click", browserMode: "local_debug" as const,
+    result: { ok: true, challenge_detected: { type: "captcha", reason: "CAPTCHA challenge widget detected" } } };
+  recordToolOutcome(rt, call);
+  const nudge = decideEscalation(rt)?.nudge || "";
+  assert.match(nudge, /visible host Chrome/);
+  assert.doesNotMatch(nudge, /Bot 的电脑/);
+});

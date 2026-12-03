@@ -52,6 +52,23 @@ export function isBrowserAutomationTool(toolName: string): boolean {
   return BROWSER_AUTOMATION_TOOLS.has(String(toolName || ""));
 }
 
+/** Recognize the executor snapshot format and older boolean challenge signals. */
+export function hasVerificationChallenge(toolName: string, result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const evidence = (result as Record<string, unknown>).challenge_detected;
+  if (evidence === true) return true;
+  if (!isBrowserAutomationTool(toolName) || !evidence || typeof evidence !== "object" || Array.isArray(evidence)) return false;
+  const { type, reason } = evidence as Record<string, unknown>;
+  return typeof type === "string" && type.trim().length > 0 &&
+    typeof reason === "string" && reason.trim().length > 0;
+}
+
+export function browserTakeoverInstruction(mode?: string): string {
+  if (mode === "local_headless") return "Headless Chrome has no window. Ask the user before switching to a visible browser for manual takeover.";
+  if (mode === "local_debug") return "Ask the user to take over the visible host Chrome window and confirm when finished.";
+  return "请用户打开「Bot 的电脑」并点击「取得控制权」，待用户交还控制后继续。";
+}
+
 export function normalizeBrowserAutomationMode(raw: unknown): BrowserAutomationMode {
   const s = String(raw || "").trim();
   if (s === "local_headless" || s === "local_debug" || s === "bot_computer") {

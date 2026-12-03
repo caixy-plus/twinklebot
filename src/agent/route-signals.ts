@@ -5,6 +5,7 @@
  * and decides when to escalate (Hydrogen → Argon → Carbon) or step back down.
  */
 import crypto from "node:crypto";
+import { browserTakeoverInstruction, hasVerificationChallenge, isBrowserAutomationTool } from "../shared/browser-automation.js";
 import type { RoutingThinkingLevels } from "../shared/config.js";
 import { getModelPricing, normalizeModelId } from "./pricing.js";
 import type { RouteTier } from "./router.js";
@@ -80,6 +81,7 @@ export interface RouteRuntime {
   sleepPollCount: number;
   consecutiveUnchangedGuiSteps: number;
   challengeStallDetected: boolean;
+  stalledBrowserMode?: string;
   noProgressSteps: number;
   escalationRequests: number;
   pendingDeepSteps: number;
@@ -155,7 +157,7 @@ export function beginStep(rt: RouteRuntime): void {
 /** Records the outcome of one executed tool call. */
 export function recordToolOutcome(
   rt: RouteRuntime,
-  { name = "", args = {}, result = undefined }: { name?: string; args?: unknown; result?: any } = {}
+  { name = "", args = {}, result = undefined, browserMode }: { name?: string; args?: unknown; result?: any; browserMode?: string } = {}
 ): "hard" | "soft" | "ok" {
   const kind = classifyToolResult(result);
   if (kind === "hard") {
@@ -208,10 +210,12 @@ export function recordToolOutcome(
     rt.sleepPollCount = 0;
   }
 
-  if (result?.challenge_detected === true) {
+  if (hasVerificationChallenge(name, result)) {
+    rt.stalledBrowserMode = isBrowserAutomationTool(name) ? browserMode : undefined;
     rt.challengeStallDetected = true;
     rt.consecutiveUnchangedGuiSteps += 1;
   } else if (result?.screen_changed === false) {
+    rt.stalledBrowserMode = isBrowserAutomationTool(name) ? browserMode : undefined;
     rt.consecutiveUnchangedGuiSteps += 1;
   } else if (result?.screen_changed === true || (!GUI_SCREEN_TOOLS.has(name) && !isSleepPoll && kind === "ok")) {
     rt.consecutiveUnchangedGuiSteps = 0;
@@ -350,7 +354,7 @@ export function decideEscalation(
   // 0. CAPTCHA / verification challenge or 4+ consecutive unchanged GUI steps → immediate takeover fuse
   if (rt.challengeStallDetected || rt.consecutiveUnchangedGuiSteps >= 4) {
     const challengeNudge =
-      'Warning: Visual/CAPTCHA challenge or repeated unchanged screen detected. STOP blind coordinate clicking or OCR brute-force scripts. Guide the user to open "Bot 的电脑" and click "取得控制权" to complete the login/verification directly.';
+      `Verification or repeated unchanged screen detected. Pause automation. ${browserTakeoverInstruction(rt.stalledBrowserMode)}`;
     if (hotCacheContext) {
       return {
         tier: baseTier,

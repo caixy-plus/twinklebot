@@ -183,3 +183,39 @@ test("only explicit bounded operator files outside agent write roots supply hook
   fs.writeFileSync(file, " ".repeat(16385));
   assert.throws(() => fromFile(file));
 });
+
+test("executor snapshot evidence on browser actions triggers mode-specific guidance and optional skill lookup", () => {
+  const challenge = { type: "cloudflare", reason: "Cloudflare human verification / challenge page detected" };
+  const run = (toolName: string, browserMode: string, fields: object, skillToolAvailable = true) =>
+    runPostToolHooks(createTurnHookState(), {
+      sessionId: "s", toolName, args: {}, stepNo: 1, browserMode, skillToolAvailable,
+    } as ToolHookContext, { ok: true, ...fields }).hint || "";
+
+  for (const tool of ["browser_snapshot", "browser_click", "browser_type", "browser_wait", "browser_scroll", "browser_select", "browser_upload_file"]) {
+    for (const [mode, route] of [
+      ["bot_computer", /取得控制权/], ["local_debug", /visible host Chrome/], ["local_headless", /switch.*visible/i],
+    ] as const) {
+      const evidence = { challenge_detected: challenge, iframes: [{ cross_origin: true }] };
+      const hint = run(tool, mode, evidence);
+      assert.match(hint, route);
+      assert.match(hint, /custom_skill_manage.*get.*builtin\/browser-interaction/);
+      const noSkill = run(tool, mode, evidence, false);
+      assert.match(noSkill, route);
+      assert.doesNotMatch(noSkill, /custom_skill_manage|builtin\//);
+      assert.doesNotMatch(hint, /screenshot/);
+    }
+    const frame = { iframes: [{ cross_origin: true }] };
+    assert.match(run(tool, "bot_computer", frame), /screenshot.*custom_skill_manage/);
+    for (const mode of ["bot_computer", "local_debug", "local_headless"]) {
+      assert.match(run(tool, mode, frame), /content.*unverified/i);
+    }
+    assert.doesNotMatch(run(tool, "bot_computer", frame, false), /custom_skill_manage/);
+  }
+
+  for (const value of [false, null, {}, [], "true", { type: true, reason: "x" }, { type: "captcha", reason: " " }]) {
+    assert.equal(run("browser_click", "bot_computer", { challenge_detected: value }), "");
+  }
+  assert.equal(run("read_file", "bot_computer", { challenge_detected: challenge }), "");
+  assert.equal(run("browser_click", "bot_computer", { text_excerpt: "CAPTCHA iframe human verification" }), "");
+  assert.equal(run("browser_type", "bot_computer", { iframes: [{ cross_origin: "true" }] }), "");
+});

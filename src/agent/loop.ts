@@ -4,6 +4,7 @@ import { TOOL_DECLARATIONS, runTool, hashScreenshot } from "./tools.js";
 import { SCREEN_REQUIRED_TOOLS } from "../shared/screen-pool.js";
 import {
   isBrowserAutomationTool,
+  hasVerificationChallenge,
   normalizeBrowserAutomationSettings,
   resolveEffectiveBrowserMode,
 } from "../shared/browser-automation.js";
@@ -1949,7 +1950,8 @@ async function runTaskInner({
       toolName: string,
       toolArgs: Record<string, any> | undefined,
       rawResult: any,
-      browserMode?: string
+      browserMode?: string,
+      skillToolAvailable = false
     ) => {
       const rawErr =
         rawResult && typeof rawResult === "object"
@@ -1983,6 +1985,7 @@ async function runTaskInner({
           args: toolArgs || {},
           stepNo: currentStepNo,
           browserMode,
+          skillToolAvailable,
           botWorkspaceRoot,
           isExternalChannel: Boolean(userMeta?.channelMeta),
         },
@@ -3711,7 +3714,7 @@ async function runTaskInner({
           consecutiveErrors = 0;
         }
         if (smart) {
-          recordToolOutcome(smart.runtime, { name: call.name, args: call.args, result: toolResult });
+          recordToolOutcome(smart.runtime, { name: call.name, args: call.args, result: toolResult, browserMode: policyConfig.browserAutomationMode });
         }
         if (isBrowserAutomationTool(call.name) && toolResult && typeof toolResult === "object") {
           if (typeof toolResult.url === "string" && toolResult.url.trim()) {
@@ -3743,7 +3746,7 @@ async function runTaskInner({
           ((BATCHED_GUI_ACTIONS.has(call.name) || isBrowserAutomationTool(call.name)) &&
             (toolResult?.error ||
               toolResult?.ok === false ||
-              toolResult?.challenge_detected === true)) ||
+              hasVerificationChallenge(call.name, toolResult))) ||
           ((call.name === "browser_click" || call.name === "browser_type") &&
             (toolResult?.switched_to_new_tab ||
               toolResult?.submitted === true ||
@@ -3765,7 +3768,8 @@ async function runTaskInner({
         }
 
         toolResult = scrubDeepWithTurnAndVaultSecrets(toolResult);
-        toolResult = attachPostHookDiagnostics(stepNo, call.name, call.args, toolResult, policyConfig.browserAutomationMode);
+        toolResult = attachPostHookDiagnostics(stepNo, call.name, call.args, toolResult, policyConfig.browserAutomationMode,
+          stepTools.some((tool: any) => tool.name === "custom_skill_manage"));
         if (dispatched && operatorHooks.length) toolResult = await addOperatorContext(call.name, toolResult);
         const displayResult = truncateForDisplay(toolResult);
         emitTagged({
