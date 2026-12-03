@@ -384,22 +384,25 @@ export async function probeLocalSandboxForDesktop(
   };
 }
 
-/**
- * Reads enabled providers and routing from an installed `data/settings.json` strictly read-only
- * and writes an isolated copy under `targetDataDir/settings.json` capped at `maxTurnUsd`.
- */
-export function cloneSettingsForIsolatedDesktop(
-  sourceSettingsPath: string,
-  targetDataDir: string,
-  maxTurnUsd = 0.25
-): { cloned: boolean; enabledProviderCount: number; secretValues: string[] } {
-  fs.mkdirSync(targetDataDir, { recursive: true });
-  const targetStore = createStore(targetDataDir);
+export interface InstalledLiveProviderConfig {
+  source: string;
+  settingsPath: string;
+  providers: Array<Record<string, any>>;
+  routing: Record<string, any>;
+  oauthState: Record<string, any> | null;
+  secretValues: string[];
+}
 
-  if (!sourceSettingsPath || !fs.existsSync(sourceSettingsPath)) {
-    targetStore.writeSettings({ onboardingCompleted: true });
-    return { cloned: false, enabledProviderCount: 0, secretValues: [] };
-  }
+function readInstalledSettingsSnapshot(
+  sourceSettingsPath: string,
+  maxTurnUsd = 0.25
+): {
+  providers: Array<Record<string, any>>;
+  routing: Record<string, any>;
+  oauthState: Record<string, any> | null;
+  secretValues: string[];
+} | null {
+  if (!sourceSettingsPath || !fs.existsSync(sourceSettingsPath)) return null;
 
   const sourceDataDir = path.dirname(sourceSettingsPath);
   const rawSettings = readJsonSafe(sourceSettingsPath) || {};
@@ -440,10 +443,6 @@ export function cloneSettingsForIsolatedDesktop(
     .filter((k: string) => k.length >= 8);
 
   if (oauthState && Object.keys(oauthAccounts).length > 0) {
-    createLocalCrypto(targetDataDir, { forceKeyfile: true }).writeEncryptedJsonFile(
-      path.join(targetDataDir, "openai-oauth.json"),
-      oauthState
-    );
     for (const acc of Object.values(oauthAccounts) as any[]) {
       for (const field of [acc?.accessToken, acc?.refreshToken]) {
         const tok = String(field || "").trim();
@@ -460,19 +459,76 @@ export function cloneSettingsForIsolatedDesktop(
   const cappedBudget =
     Number.isFinite(srcCap) && srcCap > 0 ? Math.min(srcCap, maxTurnUsd) : maxTurnUsd;
 
-  targetStore.writeSettings({
-    onboardingCompleted: true,
+  return {
     providers: enabledProviders,
     routing: {
       ...srcRouting,
       maxTurnUsd: cappedBudget,
     },
+    oauthState: Object.keys(oauthAccounts).length > 0 ? oauthState : null,
+    secretValues: Array.from(new Set(secretValues)),
+  };
+}
+
+/**
+ * Reads & decrypts enabled LLM providers/routing from the locally installed TwinkleBot Desktop
+ * strictly read-only in memory, capping per-turn spend at `maxTurnUsd`. Never modifies userData.
+ */
+export async function readInstalledLiveProviderConfig(opts?: {
+  sourceSettingsPath?: string;
+  maxTurnUsd?: number;
+}): Promise<InstalledLiveProviderConfig | null> {
+  const settingsPath =
+    String(opts?.sourceSettingsPath || "").trim() ||
+    (await discoverInstalledDesktop({ probeRunning: false })).settingsPath;
+  const snap = readInstalledSettingsSnapshot(settingsPath, opts?.maxTurnUsd ?? 0.25);
+  if (!snap || snap.providers.length === 0) return null;
+  const firstId = String(snap.providers[0]?.id || snap.providers[0]?.type || "installed");
+  return {
+    source: `installedDesktop:${firstId}`,
+    settingsPath,
+    providers: snap.providers,
+    routing: snap.routing,
+    oauthState: snap.oauthState,
+    secretValues: snap.secretValues,
+  };
+}
+
+/**
+ * Reads enabled providers and routing from an installed `data/settings.json` strictly read-only
+ * and writes an isolated copy under `targetDataDir/settings.json` capped at `maxTurnUsd`.
+ */
+export function cloneSettingsForIsolatedDesktop(
+  sourceSettingsPath: string,
+  targetDataDir: string,
+  maxTurnUsd = 0.25
+): { cloned: boolean; enabledProviderCount: number; secretValues: string[] } {
+  fs.mkdirSync(targetDataDir, { recursive: true });
+  const targetStore = createStore(targetDataDir);
+
+  const snap = readInstalledSettingsSnapshot(sourceSettingsPath, maxTurnUsd);
+  if (!snap) {
+    targetStore.writeSettings({ onboardingCompleted: true });
+    return { cloned: false, enabledProviderCount: 0, secretValues: [] };
+  }
+
+  if (snap.oauthState) {
+    createLocalCrypto(targetDataDir, { forceKeyfile: true }).writeEncryptedJsonFile(
+      path.join(targetDataDir, "openai-oauth.json"),
+      snap.oauthState
+    );
+  }
+
+  targetStore.writeSettings({
+    onboardingCompleted: true,
+    providers: snap.providers,
+    routing: snap.routing,
   });
 
   return {
-    cloned: enabledProviders.length > 0,
-    enabledProviderCount: enabledProviders.length,
-    secretValues: Array.from(new Set(secretValues)),
+    cloned: snap.providers.length > 0,
+    enabledProviderCount: snap.providers.length,
+    secretValues: snap.secretValues,
   };
 }
 

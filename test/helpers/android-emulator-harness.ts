@@ -414,6 +414,23 @@ async function waitForAndroidBoot(
 }
 
 /**
+ * Selects a reusable online ADB device. Unless `requestedSerial` is explicitly
+ * provided (e.g. `TWINKLEBOT_ANDROID_SERIAL`), physical USB devices are never
+ * implicitly selected — only an already-running emulator is reused.
+ */
+export function selectReusableAdbDevice(
+  devices: AdbDeviceInfo[],
+  requestedSerial?: string
+): AdbDeviceInfo | null {
+  const online = devices.filter((d) => d.state === "device");
+  const trimmed = requestedSerial?.trim();
+  if (trimmed) {
+    return online.find((d) => d.serial === trimmed) || null;
+  }
+  return online.find((d) => d.isEmulator) || null;
+}
+
+/**
  * Ensures a booted Android device/emulator is available via `adb`, booting an AVD if needed.
  */
 export async function ensureAndroidEmulator(opts: {
@@ -432,7 +449,7 @@ export async function ensureAndroidEmulator(opts: {
 
   const existing = listConnectedAdbDevices(sdk).filter((d) => d.state === "device");
   if (opts.serial) {
-    const chosen = existing.find((d) => d.serial === opts.serial);
+    const chosen = selectReusableAdbDevice(existing, opts.serial);
     if (!chosen) {
       throw new Error(`Requested Android serial '${opts.serial}' is not online in adb devices`);
     }
@@ -442,9 +459,10 @@ export async function ensureAndroidEmulator(opts: {
       stop: async () => {},
     };
   }
-  if (existing.length > 0) {
+  const existingEmu = selectReusableAdbDevice(existing);
+  if (existingEmu) {
     return {
-      serial: existing[0].serial,
+      serial: existingEmu.serial,
       bootedByHarness: false,
       stop: async () => {},
     };
