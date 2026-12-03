@@ -848,7 +848,7 @@ test("POST /api/images/convert & /api/images/generate fallback APIs work end-to-
   }
 });
 
-test("declarations, system prompt, and SVG sanitizer expose fallback and /api/images/convert contract", async () => {
+test("image tools carry rendering instructions while the system prompt carries service configuration", async () => {
   const genDecl = BOT_COLLAB_TOOL_DECLARATIONS.find((d) => d.name === "generate_image");
   assert.ok(genDecl);
   assert.ok(genDecl.parameters.properties.output_format);
@@ -872,9 +872,14 @@ test("declarations, system prompt, and SVG sanitizer expose fallback and /api/im
     providers: [],
     routing: { tiers: {} },
   });
-  assert.match(sysUnconfigured, /generate_image/);
-  assert.match(sysUnconfigured, /SKIP `generate_image` completely/);
-  assert.match(sysUnconfigured, /\/api\/images\/convert/);
+  assert.doesNotMatch(sysUnconfigured, /generate_image|\/api\/images\/convert|degraded_reason/);
+  assert.match(genDecl.description, /fenced.*svg.*html/i);
+  assert.match(genDecl.description, /degraded_reason/);
+  const sysConfigured = buildSystemInstruction({
+    enableBotTools: true, port: 4321, routing: { tiers: { image: { model: "fixture-image-model" } } },
+  });
+  assert.match(sysConfigured, /fixture-image-model/);
+  assert.match(sysConfigured, /127\.0\.0\.1:4321/);
 
   const sanitized = extractAndSanitizeSvg(
     '<svg width="100%" height="100%" onload="bad()"><script>x()</script><text>J &amp; R & Co</text><circle cx="10" cy="10" r="5"/></svg>',

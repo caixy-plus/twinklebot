@@ -5,6 +5,7 @@ import {
   PROMPT_BUDGET_SOFT_LIMIT_CHARS,
 } from "../src/agent/prompt.js";
 import { readKnowledgeTopic } from "../src/agent/knowledge-loader.js";
+import { BOT_COLLAB_TOOL_DECLARATIONS } from "../src/agent/bot-tools/declarations.js";
 
 test("system instruction carries the rules", () => {
   const s = buildSystemInstruction({
@@ -46,6 +47,18 @@ test("system instruction provides defaults when config is omitted", () => {
   assert.ok(s.includes('risk: "high"'));
 });
 
+test("installed skill directories share a single loading instruction and require the skill tool", () => {
+  const catalogs = {
+    customSkills: [{ id: "check-invoices", name: "Invoice check", description: "Reconcile invoices" }],
+    promptStoreSkills: [{ id: "meeting-notes", name: "Meeting notes", description: "Summarize meetings" }],
+  };
+  const available = buildSystemInstruction({ ...catalogs, enableBotTools: true });
+  assert.ok(available.includes("check-invoices") && available.includes("meeting-notes"));
+  assert.equal(available.match(/custom_skill_manage\(action: "get"/g)?.length, 1);
+  const unavailable = buildSystemInstruction({ ...catalogs, enableBotTools: false });
+  assert.doesNotMatch(unavailable, /check-invoices|meeting-notes|custom_skill_manage/);
+});
+
 test("always-on admin system instruction stays within PROMPT_BUDGET_SOFT_LIMIT_CHARS and offloads provisioning playbook", () => {
   const adminSys = buildSystemInstruction({
     enableBotTools: true,
@@ -57,7 +70,8 @@ test("always-on admin system instruction stays within PROMPT_BUDGET_SOFT_LIMIT_C
     adminSys.length <= PROMPT_BUDGET_SOFT_LIMIT_CHARS,
     `Admin prompt length ${adminSys.length} exceeded soft budget ${PROMPT_BUDGET_SOFT_LIMIT_CHARS}`
   );
-  assert.match(adminSys, /app_knowledge\(action: "read", topic: "computers-and-memory"/);
+  const provision = BOT_COLLAB_TOOL_DECLARATIONS.find(tool => tool.name === "computer_provision");
+  assert.match(provision?.description || "", /app_knowledge\(action: "read", topic: "computers-and-memory"/);
 
   const section = readKnowledgeTopic("computers-and-memory", {
     section: "环境初始化与排障",

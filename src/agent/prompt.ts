@@ -1,6 +1,6 @@
 import path from "node:path";
 import fs from "node:fs";
-import { createBotSkillIndexEntry } from "./builtin-skills.js";
+import { listBuiltinSkillMetadata } from "./builtin-skills.js";
 import { readOperatorRules } from "./runtime-rules.js";
 import type { McpRuntimeProfile } from "../lib/mcp-client.js";
 import { renderPromptTemplate } from "./prompt-loader.js";
@@ -304,9 +304,9 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
         });
       } else if (isWinHost) {
         kimiCuLine = renderPromptSection("system/capabilities-mcp.md", "kimi_windows_unsupported");
-      } else if (kimiAdded && config.mcpStatusNote) {
+      } else if (kimiAdded) {
         kimiCuLine = renderPromptSection("system/capabilities-mcp.md", "kimi_unavailable", {
-          mcpStatusNote: config.mcpStatusNote,
+          mcpStatusNote: config.mcpStatusNote || "no live tools",
         });
       } else {
         kimiCuLine = renderPromptSection("system/capabilities-mcp.md", "kimi_not_added");
@@ -331,9 +331,11 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
         addedLine,
       })
     );
-    const { selector, description } = createBotSkillIndexEntry();
+    const workflowIndex = listBuiltinSkillMetadata()
+      .map(skill => `${skill.selector} — ${skill.description}`)
+      .join("\n");
     sections.push(
-      `Built-in workflow: \`${selector}\` — ${description}\nRead a matching workflow via custom_skill_manage(action: "get", skill: "<selector>") before doing that work.`
+      `Read matching workflows with custom_skill_manage(action: "get", skill: "<selector>"):\n${workflowIndex}`
     );
 
     sections.push(renderPromptSection("system/capabilities-vault.md", "vault_guidance"));
@@ -347,13 +349,12 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     ? "\n" + renderPromptSection("system/capabilities-routing.md", "smart_routing_active")
     : "";
 
-  sections.push(
-    renderPromptTemplate("web-grounding.md", {
-      width,
-      height,
-      smartRoutingLine,
-    })
-  );
+  if (config.enableBotTools) {
+    if (smartRoutingLine) sections.push(smartRoutingLine.trim());
+  } else {
+    // Standalone callers have browser tools but no workflow reader.
+    sections.push(renderPromptTemplate("web-grounding.md", { width, height, smartRoutingLine }));
+  }
 
   sections.push(renderPromptTemplate("safety-and-style.md"));
 
@@ -388,7 +389,7 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
     }
   }
 
-  const rawCustomSkills = Array.isArray(config.customSkills) ? config.customSkills : [];
+  const rawCustomSkills = config.enableBotTools && Array.isArray(config.customSkills) ? config.customSkills : [];
   const currentBotId = typeof botIdentity?.id === "string" ? botIdentity.id.trim() : "";
   const enabledCustomSkills = rawCustomSkills.filter((s: any) => {
     if (!s || s.enabled === false || !s.id || !s.name) return false;
@@ -411,11 +412,11 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       })
       .join("\n");
     sections.push(
-      `Shared Custom Workflow Skills (Progressive Disclosure Index):\n${skillIndexLines}\n- For a matching skill, call \`custom_skill_manage(action: "get", skill: "<id>")\` to read its SKILL.md before use.`
+      `Shared Custom Workflow Skills (Progressive Disclosure Index):\n${skillIndexLines}`
     );
   }
 
-  const rawPromptStoreSkills = Array.isArray(config.promptStoreSkills) ? config.promptStoreSkills : [];
+  const rawPromptStoreSkills = config.enableBotTools && Array.isArray(config.promptStoreSkills) ? config.promptStoreSkills : [];
   const enabledPromptStoreSkills = rawPromptStoreSkills.filter(
     (s: any) => s && s.id && s.name
   );
@@ -430,7 +431,7 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       })
       .join("\n");
     sections.push(
-      `Official Store Workflow Skills (Progressive Disclosure Index):\n${promptStoreLines}\n- For a matching store skill, call \`custom_skill_manage(action: "get", skill: "<id>")\` to read its instructions.`
+      `Official Store Workflow Skills (Progressive Disclosure Index):\n${promptStoreLines}`
     );
   }
 

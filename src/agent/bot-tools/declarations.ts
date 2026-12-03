@@ -286,7 +286,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "generate_image",
     description:
-      "Generate a brand-new AI image or edit/restyle a reference image using the user's configured image generation model (Settings -> 模型接入与路由 -> 生图模型). IMPORTANT — WHEN TO SKIP THIS TOOL: If the user explicitly asks to draw with code or write SVG / HTML / Canvas markup (e.g. '用代码画', '用 svg 生成', '写一段 SVG/HTML/Canvas'), DO NOT call `generate_image` — skip this tool and write the ```svg ... ``` (or ```html ... ```) code directly in your reply using your own coding capability (the chat UI natively renders interactive SVG/HTML preview cards). Only call `generate_image` for normal image/illustration/poster/avatar/photo generation or reference-image editing requests. When called and no image model is configured or the image model is unexpectedly unavailable, this tool automatically falls back to LLM-coded `.svg` (returning `.svg` by default unless a specific raster/PDF format was requested in `output_format`), and returns `degraded` + `degraded_reason` so you MUST inform the user about the fallback and its reason. Backend format conversion API `POST /api/images/convert` (body: `{ path | svg | dataBase64, format: 'png'|'jpg'|'webp'|'gif'|'bmp'|'ico'|'pdf', width?, height?, title? }`) is also exposed if an existing SVG/image needs converting later.",
+      "Generate or edit an image with the configured image model. For explicit code-drawn SVG, HTML or Canvas, DO NOT call `generate_image`; return fenced svg/html code for inline preview. Otherwise show the returned Markdown image. If the model is missing or unavailable, the tool falls back to generated SVG; report degraded_reason and use output_format for a requested raster or PDF. To convert an existing image, POST /api/images/convert on the local service with {path | svg | dataBase64, format, width?, height?, title?}. Supported formats: png, jpg, webp, gif, bmp, ico, pdf.",
     parameters: {
       type: "object",
       properties: {
@@ -1252,7 +1252,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "computer_provision",
     description:
-      "ADMIN-BOT EXCLUSIVE: Probe, initialize/install, or verify Bot's Computer sandbox environment (Windows: WSL + Ubuntu + GUI; macOS: OrbStack + Ubuntu + GUI; Cloud: already ready). Regular non-admin Bots are strictly forbidden from calling install.",
+      "Admin only. Probe before installing or repairing Bot's Computer, then verify. For setup and recovery, read app_knowledge(action: \"read\", topic: \"computers-and-memory\", section: \"环境初始化与排障\"). The tool manages the executor token internally; keep credential stores private.",
     parameters: {
       type: "object",
       properties: {

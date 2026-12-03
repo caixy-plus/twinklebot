@@ -5,7 +5,7 @@
   "entries": [
     {
       "path": "app-capabilities.md",
-      "sha256": "eb7d9a0fdac161432675d7d13b656ccd11a3277a901cecd975e17e6c5612a77f",
+      "sha256": "81d6eed0a36b3121e5d73209d4d1bcb742b085df6618946c06375cf196a74ea7",
       "kind": "system"
     },
     {
@@ -80,12 +80,12 @@
     },
     {
       "path": "knowledge/computers-and-memory.md",
-      "sha256": "4d74f24fd671ce5c9a8bdbffa5836446e5ad865de1bccf352d6b21ccd32e3430",
+      "sha256": "e036633ec89e7e246a4357c90cb1e19d150071edf2fb049b93f9e670ecb424ed",
       "kind": "knowledge"
     },
     {
       "path": "knowledge/skills-channels-and-vault.md",
-      "sha256": "1b2c1fabe05e88b506e42fadd580a78fc45125cae79ba3faf8a2e30160ef9ef4",
+      "sha256": "82513b41eb39d8221c99d28dff5d330d8d4d02c4180e760bad3d0491b2ccbbd9",
       "kind": "knowledge"
     },
     {
@@ -100,12 +100,12 @@
     },
     {
       "path": "memory-and-skills.md",
-      "sha256": "89d3561962393d7a92d5f374dc900268d1c8a9f6d987172cebf0e16f52447980",
+      "sha256": "f8045d2297244637ea767aec4f3bb38b1e4996fd5c3a930e79ba93cb9914fe17",
       "kind": "system"
     },
     {
       "path": "safety-and-style.md",
-      "sha256": "8a4a23712664c461e64710792a1b4acebe963f40af5be1769233390e3842caab",
+      "sha256": "373dba672cf01fd6adad7829d498bdf771b03b10983e124de3572ba2d5631173",
       "kind": "system"
     },
     {
@@ -130,17 +130,17 @@
     },
     {
       "path": "system/capabilities-browser.md",
-      "sha256": "72b6b9d2c8e5922d4b30fb4a0bc01ab9098af0570c02d44bb9bcb840357c5939",
+      "sha256": "42480901a0950e2ef7e6a45707a803e395523ce07d0cdaf0c86c89774e6c055d",
       "kind": "system"
     },
     {
       "path": "system/capabilities-host.md",
-      "sha256": "0aab20fc35aa870be80ad701ae25b0047c410c1c4c85a0517cc1f57aea96a80f",
+      "sha256": "22439fcabd0c792846355393cd31a7a755b846d5090bf38275a71acfbe70d965",
       "kind": "system"
     },
     {
       "path": "system/capabilities-image.md",
-      "sha256": "696810ff877a88b5fac14d45b7347b23631ceaef2fc298fb304018a1f209e4c3",
+      "sha256": "65229232d9a03abb384bbddf787743a908e26eae5bb32fc5c7a87bc159f048da",
       "kind": "system"
     },
     {
@@ -150,7 +150,7 @@
     },
     {
       "path": "system/capabilities-mcp.md",
-      "sha256": "da683b3643507d839fc89f3fa595c13108ef6335d21415412ddc1b7fec681b13",
+      "sha256": "7c5d4684cf391aea8c0814229f20f1f91398dd58fe03af411d842ca96379b54c",
       "kind": "system"
     },
     {
@@ -165,7 +165,7 @@
     },
     {
       "path": "system/identity.md",
-      "sha256": "d77d71c74ea5e0c52ab249ef4b9a22c6a0035161884309b00e2391efa2eb052f",
+      "sha256": "2d6996a257e5503dc8c112a0c0c443a2fb89e0978edce1fbc62184457bdfbcbe",
       "kind": "system"
     },
     {

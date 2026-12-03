@@ -32,9 +32,11 @@ test("PI-014/001/002/011: Markdown prompt templates load cleanly with App UI sel
   assert.match(prompt, /Bot 的电脑/);
   assert.match(prompt, /NEVER paste raw noVNC URLs/i);
 
-  // PI-002: Cross-origin iframe OS fallback
-  assert.match(prompt, /cross-origin/i);
-  assert.match(prompt, /screenshot.*click\(x, y\).*type_text/s);
+  // PI-002: Agent mode discovers the workflow; standalone mode carries its fallback inline.
+  assert.match(prompt, /builtin\/browser-interaction/);
+  const standalone = buildSystemInstruction({ enableBotTools: false });
+  assert.match(standalone, /cross-origin/i);
+  assert.match(standalone, /screenshot.*click\(x, y\).*type_text/s);
 
   // PI-011: Sandbox auto-allowed vs Host mode distinction
   assert.match(prompt, /Isolated Ubuntu Sandbox, Auto-Allowed by Default/);

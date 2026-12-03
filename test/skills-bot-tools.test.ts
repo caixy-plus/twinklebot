@@ -55,6 +55,31 @@ test("a built-in workflow exposes its package description on discovery and its i
   assert.ok(!buildSystemInstruction({ enableBotTools: false }).includes(selector));
 });
 
+test("browser workflow is discoverable without exposing its procedure or shadowing an installed skill", async (t) => {
+  const { ctx, store } = setup(t);
+  store.saveCustomSkill({ id: "browser-interaction", name: "Browser team", description: "User workflow", instructions: "Team procedure." });
+  const manage = (args: object) => runBotCollabTool("custom_skill_manage", args, ctx());
+  const selector = "builtin/browser-interaction";
+  const loaded = await manage({ action: "get", skill: selector });
+  assert.equal(loaded.ok, true);
+  const directory = await manage({ action: "list" });
+  assert.deepEqual(directory.builtInSkills.find((item: any) => item.selector === selector),
+    { selector, description: loaded.skill.description });
+  assert.equal((await manage({ action: "get", skill: "browser-interaction" })).skill.instructions, "Team procedure.");
+  const prompt = buildSystemInstruction({ enableBotTools: true });
+  assert.ok(prompt.includes(loaded.skill.description) && prompt.includes(selector));
+  assert.doesNotMatch(prompt, /browser_wait|click\(x, y\)/);
+  assert.match(loaded.skill.instructions, /browser_snapshot/);
+  assert.match(loaded.skill.instructions, /cross-origin/i);
+  assert.match(loaded.skill.instructions, /screenshot.*click\(x, y\).*type_text/s);
+  assert.match(loaded.skill.instructions, /Headless/);
+  const standalone = buildSystemInstruction({ enableBotTools: false });
+  assert.ok(!standalone.includes(selector));
+  assert.match(standalone, /browser_snapshot/);
+  assert.match(standalone, /cross-origin/i);
+  assert.match(standalone, /screenshot.*click\(x, y\).*type_text/s);
+});
+
 test("skill tools are declared and mail tools are filtered when no mail skill is added", () => {
   const names = BOT_COLLAB_TOOL_DECLARATIONS.map((d) => d.name);
   assert.ok(names.includes("skill_list"));
@@ -336,6 +361,12 @@ test("mail tools ignore accounts of removed skills", async (t) => {
   });
   const r = await runBotCollabTool("mail_list_accounts", {}, ctx());
   assert.equal(r.count, 0);
+});
+
+test("an installed KimiCU with no live tools reports unavailable even without a connection error", () => {
+  const prompt = buildSystemInstruction({ enableBotTools: true, hostPlatform: "darwin", installedSkills: ["kimi-cu"], kimiCuActive: false });
+  assert.match(prompt, /KimiCU unavailable/);
+  assert.doesNotMatch(prompt, /KimiCU is not installed/);
 });
 
 test("system prompt describes added skills, dual-computer model, and kimi-cu grounding rules", () => {

@@ -196,7 +196,7 @@ export const TOOL_DECLARATIONS = [
   {
     type: "function",
     name: "run_shell",
-    description: "Execute a bash shell command in the Ubuntu desktop environment.",
+    description: "Execute a bash shell command in the Ubuntu desktop environment. Batch related checks and use their output to verify the result.",
     parameters: {
       type: "object",
       properties: {
@@ -332,7 +332,7 @@ export const TOOL_DECLARATIONS = [
     type: "function",
     name: "browser_snapshot",
     description:
-      "Inspect the active tab in this Bot's dedicated Google Chrome window via Chrome DevTools Protocol (CDP) WITHOUT taking a screenshot. Optionally opens/navigates to `url` first. Traverses Open Shadow DOM and same-origin iframes, prioritizes in-viewport interactive elements (`[e1]..[eN]`), and reports `iframes`, `challenge_detected`, and `focused` metadata.",
+      "Inspect the active Chrome tab via CDP, optionally navigating to `url`. When a target is hidden from DOM refs or needs human takeover, first load the guide with custom_skill_manage(action: \"get\", skill: \"builtin/browser-interaction\") if available. Returns DOM refs ([e1]..[eN]), open shadow and same-origin frame controls, iframes, challenge_detected and focused metadata without a screenshot.",
     parameters: {
       type: "object",
       properties: {

@@ -189,8 +189,13 @@ test("regular bot blocked from computer provisioning and update_bot_computer whi
     hostPlatform: "win32",
   });
   assert.match(winAdminPrompt, /Windows PC/);
-  assert.match(winAdminPrompt, /WSL_UTF8=1/);
-  assert.match(winAdminPrompt, /needsReboot/);
+  assert.doesNotMatch(winAdminPrompt, /WSL_UTF8=1|needsReboot/);
+  const setupGuide = await runBotCollabTool("app_knowledge", {
+    action: "read", topic: "computers-and-memory", section: "环境初始化与排障",
+  }, { store, senderSessionId: admin.id, senderBot: admin });
+  assert.equal(setupGuide.ok, true);
+  assert.match(setupGuide.content, /WSL_UTF8=1/);
+  assert.match(setupGuide.content, /needsReboot/);
 });
 
 test("wsl-ubuntu helpers handle UTF-16LE distro lists, Ubuntu-24.04 selection, path translation, and reboot errors", () => {

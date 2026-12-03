@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { selectGroupSpeakers, MAX_GROUP_TURNS } from "../../src/agent/group-coordinator.js";
+import { runBotCollabTool } from "../../src/agent/bot-tools.js";
 import { buildSystemInstruction } from "../../src/agent/prompt.js";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
 import { SAMPLE_PNG_BASE64, SAMPLE_PNG_BUFFER } from "../helpers/e2e-protocol-fixtures.js";
@@ -312,7 +313,7 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       priority: "P1",
       featureTier: "F2",
       difficulty: "D1",
-      title: "模块化 Markdown 系统提示词(PI-001/002/011/014)：5 份模板装配、UI 自认知、跨域 iframe 兜底与动态注入校验",
+      title: "主 Bot 组装系统提示词，按需读取跨域浏览器操作手册，并保留 UI、权限和动态配置",
       module: "Modular Prompts & Prompt Loader",
     },
     async () => {
@@ -331,8 +332,13 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       });
       // PI-001 app self-awareness (Bot's Computer panel, never raw VNC URL)
       assert.match(assembled, /Bot 的电脑|Bot's Computer/i, "Prompt must include app-capabilities.md self-awareness");
-      // PI-002 cross-origin iframe OS-level fallback
-      assert.match(assembled, /iframe|screenshot|type_text/i, "Prompt must include web-grounding.md cross-origin fallback");
+      // PI-002: the model can discover and load the cross-origin fallback when it needs it.
+      assert.match(assembled, /builtin\/browser-interaction/);
+      const guide = await runBotCollabTool("custom_skill_manage",
+        { action: "get", skill: "builtin/browser-interaction" }, { store: ws.store });
+      assert.equal(guide.ok, true);
+      assert.match(guide.skill.instructions, /cross-origin[\s\S]+screenshot[\s\S]+click\(x, y\)/i);
+      assert.ok(!assembled.includes(guide.skill.instructions));
       // PI-011 dual-computer semantics
       assert.match(assembled, /Bot's Computer|Your Computer|宿主机|沙盒/i, "Prompt must include dual-computer.md rules");
       // Dynamic injections

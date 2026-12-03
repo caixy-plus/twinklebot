@@ -52,7 +52,7 @@ import {
   SKILL_NOT_ADDED_ERROR,
   getInstalledSkillIds,
 } from "./declarations.js";
-import { CREATE_BOT_SKILL, createBotSkillIndexEntry, readCreateBotSkill } from "../builtin-skills.js";
+import { getBuiltinSkill, listBuiltinSkillMetadata } from "../builtin-skills.js";
 import { getOfficialPromptStoreSkill } from "../prompt-registry.js";
 
 export const UNHANDLED_BOT_TOOL = Symbol.for("twinklebot.unhandled_bot_tool");
@@ -756,7 +756,8 @@ export async function handleIntegrationBotTool(
       if ((action === "create" || action === "update") && !canAccessScope(requestedScope)) {
         return { ok: false, error: "无法管理其他 Bot 的专属技能" };
       }
-      const selected = selector && selector !== CREATE_BOT_SKILL && action !== "list" && action !== "create"
+      const builtin = getBuiltinSkill(selector);
+      const selected = selector && !builtin && action !== "list" && action !== "create"
         ? store.getCustomSkill?.(selector) : undefined;
       if (selected && !canAccessScope(selected.scope)) {
         return { ok: false, error: "未找到可用的自定义技能" };
@@ -797,7 +798,7 @@ export async function handleIntegrationBotTool(
           count: filteredList.length,
           enabledCount: filteredList.filter((s: any) => s.enabled !== false).length,
           skills: filteredList.map(slimSkillSummary),
-          builtInSkills: [createBotSkillIndexEntry()],
+          builtInSkills: listBuiltinSkillMetadata(),
         };
       }
 
@@ -805,8 +806,8 @@ export async function handleIntegrationBotTool(
         if (!selector) {
           return { ok: false, error: "get 操作需要提供 skill 或 id" };
         }
-        if (selector === CREATE_BOT_SKILL) {
-          return { ok: true, skill: readCreateBotSkill() };
+        if (builtin) {
+          return { ok: true, skill: builtin };
         }
         const found = selected;
         if (!found) {

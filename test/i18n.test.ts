@@ -114,10 +114,14 @@ test("SSR UI exposes language selectors and renders English cleanly when setting
 test("buildSystemInstruction reflects uiLocale while respecting user message language", () => {
   const enPrompt = buildSystemInstruction({ uiLocale: "en" });
   assert.ok(enPrompt.includes("currently English"));
-  assert.ok(enPrompt.includes("Always reply in the same language"));
+  assert.ok(enPrompt.includes("Use English when the input language is unclear"));
 
   const zhPrompt = buildSystemInstruction({ uiLocale: "zh-CN" });
   assert.ok(zhPrompt.includes("currently Simplified Chinese"));
+  assert.ok(zhPrompt.includes("Use Simplified Chinese when the input language is unclear"));
+  for (const prompt of [enPrompt, zhPrompt]) {
+    assert.ok(prompt.includes("reply in the user's language"));
+  }
 });
 
 test("POST /api/settings validates and persists language preference (system / zh-CN / en)", async (tCtx) => {

@@ -38,6 +38,8 @@ platforms: [desktop, mobile, web]
 
 本地管理员 Bot 先用 `computer_provision(action: "probe")` 检测，再用 `install` 初始化或修复。已有环境仅升级执行器时用 `system_diagnostics(action: "update_bot_computer")`。工具自动部署 Ubuntu 桌面栈、同步令牌并验证执行器（7300）、noVNC（6080）及 Chrome CDP（9222）。避免查阅 desktop-config.json、accounts.json、vault.json、解包 app.asar 或搜索其他产品的凭据。
 
+Windows 宿主机的 `host_run_shell` 默认运行 PowerShell 5.1，启用了 UTF-8 和 `WSL_UTF8=1`。用分号串联 PowerShell 命令，执行 Linux 命令可选 WSL shell。
+
 Windows 会复用已有 Ubuntu 或安装新发行版。根据返回结果处理后重试：
 
 - `needsElevation`：请用户批准 UAC，必要时以管理员身份运行 `wsl --install -d Ubuntu --no-launch`。
