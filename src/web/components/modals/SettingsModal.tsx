@@ -113,7 +113,14 @@ import {
   useI18n,
 } from "../../services/i18n.js";
 import { DialogCloseButton, dismissOnBackdrop } from "../common/DialogControls.js";
+import { SettingsRow } from "../common/SettingsRow.js";
 import { StatusText, UiIcon } from "../common/Icon.js";
+import {
+  InlineEditor,
+  InlineEditorActions,
+  InlineEditorHeader,
+  InlineEditorSaveButton,
+} from "../common/InlineEditor.js";
 import { AppSelect } from "../common/AppSelect.js";
 import { NetworkStatusBanner } from "../common/NetworkStatusBanner.js";
 import {
@@ -2300,15 +2307,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
   };
 
   const renderMemoryEditor = (inline: boolean, visible: boolean) => (
-    <div
+    <InlineEditor
       id="new-memory-form-card"
-      className={`custom-skill-editor settings-inline-editor${inline ? " is-inline-row-editor" : ""}`}
+      className="settings-inline-editor"
+      inline={inline}
       hidden={!visible}
     >
       {!inline && (
-        <div className="custom-skill-editor-top">
-          <strong>{t("settings.memEditorNewTitle")}</strong>
-        </div>
+        <InlineEditorHeader title={t("settings.memEditorNewTitle")} />
       )}
       <div className="custom-skill-fields">
         <label className="field-group">
@@ -2351,22 +2357,15 @@ const SettingsModalBody = memo(function SettingsModalBody({
           />
         </label>
       </div>
-      <div className="inline-form-actions">
-        <button
-          id="cancel-memory-btn"
-          type="button"
-          className="skill-pill-btn"
-          onClick={() => {
-            setMemFormOpen(false);
-            setEditingMemId(null);
-          }}
-        >
-          {t("common.cancel")}
-        </button>
-        <button
+      <InlineEditorActions
+        cancelId="cancel-memory-btn"
+        onCancel={() => {
+          setMemFormOpen(false);
+          setEditingMemId(null);
+        }}
+      >
+        <InlineEditorSaveButton
           id="save-memory-btn"
-          type="button"
-          className="skill-pill-btn is-primary"
           onClick={async () => {
             const content = memContent.trim();
             if (!content) {
@@ -2417,9 +2416,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
           }}
         >
           {t("settings.memSaveBtn")}
-        </button>
-      </div>
-    </div>
+        </InlineEditorSaveButton>
+      </InlineEditorActions>
+    </InlineEditor>
   );
 
   const editingProvObj = provId ? providers.find((x: any) => x.id === provId) : null;
@@ -2503,9 +2502,11 @@ const SettingsModalBody = memo(function SettingsModalBody({
   };
 
   const renderProviderEditor = (inline: boolean, visible: boolean) => (
-    <form
+    <InlineEditor
+      as="form"
       id="provider-form"
-      className={`custom-skill-editor settings-inline-editor provider-form-card${inline ? " is-inline-row-editor" : ""}`}
+      className="settings-inline-editor provider-form-card"
+      inline={inline}
       hidden={!visible}
       onSubmit={async (e: FormEvent) => {
         e.preventDefault();
@@ -2543,9 +2544,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
     >
       <input id="provider-id-input" type="hidden" value={provId} readOnly />
       {!inline && (
-        <div className="custom-skill-editor-top">
-          <strong>{t("settings.provAddTitle")}</strong>
-        </div>
+        <InlineEditorHeader title={t("settings.provAddTitle")} />
       )}
 
       <div className="custom-skill-fields">
@@ -2973,19 +2972,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
         <StatusText text={provFeedback.text} />
       </div>
 
-      <div className="inline-form-actions">
-        <button
-          id="provider-cancel-btn"
-          type="button"
-          className="skill-pill-btn"
-          onClick={() => {
-            stopOAuthPolling();
-            setProvFormOpen(false);
-            setProvId("");
-          }}
-        >
-          {t("common.cancel")}
-        </button>
+      <InlineEditorActions
+        cancelId="provider-cancel-btn"
+        onCancel={() => {
+          stopOAuthPolling();
+          setProvFormOpen(false);
+          setProvId("");
+        }}
+      >
         {(!isOpenAiOAuthMode || isOAuthConnected) && (
           <>
             <button
@@ -3021,17 +3015,16 @@ const SettingsModalBody = memo(function SettingsModalBody({
             >
               {t("settings.provTestBtn")}
             </button>
-            <button
+            <InlineEditorSaveButton
               id="provider-save-btn"
               type="submit"
-              className="skill-pill-btn is-primary"
             >
               {t("settings.provSaveBtn")}
-            </button>
+            </InlineEditorSaveButton>
           </>
         )}
-      </div>
-    </form>
+      </InlineEditorActions>
+    </InlineEditor>
   );
 
   const revealEditingVaultSecret = async (): Promise<boolean> => {
@@ -3054,15 +3047,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
   };
 
   const renderVaultEditor = (inline: boolean, visible: boolean) => (
-    <div
+    <InlineEditor
       id="vault-new-form"
-      className={`custom-skill-editor settings-inline-editor${inline ? " is-inline-row-editor" : ""}`}
+      className="settings-inline-editor"
+      inline={inline}
       hidden={!visible}
     >
       {!inline && (
-        <div className="custom-skill-editor-top">
-          <strong>{t("settings.vaultNewItemTitle")}</strong>
-        </div>
+        <InlineEditorHeader title={t("settings.vaultNewItemTitle")} />
       )}
       <div className="custom-skill-fields">
         <div className="custom-skill-row-two">
@@ -3335,30 +3327,23 @@ const SettingsModalBody = memo(function SettingsModalBody({
           </div>
         )}
       </div>
-      <div className="inline-form-actions">
-        <button
-          type="button"
-          className="skill-pill-btn"
-          id="cancel-vault-item-btn"
-          onClick={() => {
-            setVaultFormOpen(false);
-            setEditingVaultId(null);
-            setVaultPassword("");
-            setVaultPasswordTouched(false);
-            setVaultPasswordVisible(false);
-            setVaultExtraFields([]);
-            setVaultExtraFieldsTouched(false);
-            setVaultExtraFieldsRevealed(true);
-            if (getState().selectedVaultItemId) {
-              setState({ selectedVaultItemId: null });
-            }
-          }}
-        >
-          {t("common.cancel")}
-        </button>
-        <button
-          type="button"
-          className="skill-pill-btn is-primary"
+      <InlineEditorActions
+        cancelId="cancel-vault-item-btn"
+        onCancel={() => {
+          setVaultFormOpen(false);
+          setEditingVaultId(null);
+          setVaultPassword("");
+          setVaultPasswordTouched(false);
+          setVaultPasswordVisible(false);
+          setVaultExtraFields([]);
+          setVaultExtraFieldsTouched(false);
+          setVaultExtraFieldsRevealed(true);
+          if (getState().selectedVaultItemId) {
+            setState({ selectedVaultItemId: null });
+          }
+        }}
+      >
+        <InlineEditorSaveButton
           id="save-vault-item-btn"
           onClick={async () => {
             const title = vaultTitle.trim();
@@ -3445,13 +3430,13 @@ const SettingsModalBody = memo(function SettingsModalBody({
           }}
         >
           {t("settings.vaultSaveBtn")}
-        </button>
-      </div>
-    </div>
+        </InlineEditorSaveButton>
+      </InlineEditorActions>
+    </InlineEditor>
   );
 
   const renderRuleInlineEditor = (kind: "ask" | "allow", rule: any) => (
-    <div className="custom-skill-editor settings-inline-editor is-inline-row-editor">
+    <InlineEditor className="settings-inline-editor" inline>
       <div className="custom-skill-fields">
         <div className="custom-skill-row-two">
           <label className="field-group custom-skill-name-field">
@@ -3483,17 +3468,8 @@ const SettingsModalBody = memo(function SettingsModalBody({
           </label>
         </div>
       </div>
-      <div className="inline-form-actions">
-        <button
-          type="button"
-          className="skill-pill-btn"
-          onClick={() => setEditingRuleKey(null)}
-        >
-          {t("common.cancel")}
-        </button>
-        <button
-          type="button"
-          className="skill-pill-btn is-primary"
+      <InlineEditorActions onCancel={() => setEditingRuleKey(null)}>
+        <InlineEditorSaveButton
           onClick={async () => {
             const pat = editRulePattern.trim();
             if (kind === "allow") {
@@ -3531,9 +3507,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
           }}
         >
           {t("settings.permSaveRuleBtn")}
-        </button>
-      </div>
-    </div>
+        </InlineEditorSaveButton>
+      </InlineEditorActions>
+    </InlineEditor>
   );
 
   return (
@@ -3739,11 +3715,10 @@ const SettingsModalBody = memo(function SettingsModalBody({
 
             <div className="settings-group-label">{t("settings.generalGroupAppearance")}</div>
             <div className="settings-card">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("lang.label")}</div>
-                  <div className="settings-row-sub">{t("lang.desc")}</div>
-                </div>
+              <SettingsRow
+                title={t("lang.label")}
+                description={t("lang.desc")}
+              >
                 <AppSelect
                   id="setting-language-select"
                   className="settings-select"
@@ -3755,10 +3730,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   <option value="zh-CN">{t("lang.zhCN")}</option>
                   <option value="en">{t("lang.en")}</option>
                 </AppSelect>
-              </div>
+              </SettingsRow>
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <span className="settings-row-title">{t("theme.label")}</span>
+              <SettingsRow title={t("theme.label")}>
                 <AppSelect
                   id="setting-theme-select"
                   className="settings-select"
@@ -3770,10 +3744,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   <option value="light">{t("theme.light")}</option>
                   <option value="dark">{t("theme.dark")}</option>
                 </AppSelect>
-              </div>
+              </SettingsRow>
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <span className="settings-row-title">{t("accent.label")}</span>
+              <SettingsRow title={t("accent.label")}>
                 <AppSelect
                   id="setting-accent-mode"
                   className="settings-select"
@@ -3791,10 +3764,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   <option value="bot">{t("accent.bot")}</option>
                   <option value="default">{t("accent.custom")}</option>
                 </AppSelect>
-              </div>
+              </SettingsRow>
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <span className="settings-row-title">{t("settings.spellcheckTitle")}</span>
+              <SettingsRow title={t("settings.spellcheckTitle")}>
                 <label className="ios-switch" aria-label={t("settings.spellcheckTitle")}>
                   <input
                     id="setting-spellcheck-toggle"
@@ -3804,15 +3776,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   />
                   <span className="ios-switch-track" />
                 </label>
-              </div>
+              </SettingsRow>
               {desktopAutoLaunchApi && (
                 <>
                   <div className="settings-divider" />
-                  <div className="settings-item-row">
-                    <div>
-                      <div className="settings-row-title">{t("settings.launchAtLoginTitle")}</div>
-                      <div className="settings-row-sub">{t("settings.launchAtLoginDesc")}</div>
-                    </div>
+                  <SettingsRow
+                    title={t("settings.launchAtLoginTitle")}
+                    description={t("settings.launchAtLoginDesc")}
+                  >
                     <label className="ios-switch" aria-label={t("settings.launchAtLoginTitle")}>
                       <input
                         id="setting-launch-at-login-toggle"
@@ -3850,7 +3821,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                       />
                       <span className="ios-switch-track" />
                     </label>
-                  </div>
+                  </SettingsRow>
                 </>
               )}
             </div>
@@ -3859,11 +3830,10 @@ const SettingsModalBody = memo(function SettingsModalBody({
               <>
                 <div className="settings-group-label">{t("notifications.settingsGroup")}</div>
                 <div className="settings-card">
-                  <div className="settings-item-row">
-                    <div>
-                      <div className="settings-row-title">{t("notifications.settingsTitle")}</div>
-                      <div className="settings-row-sub">{t("notifications.settingsDescription")}</div>
-                    </div>
+                  <SettingsRow
+                    title={t("notifications.settingsTitle")}
+                    description={t("notifications.settingsDescription")}
+                  >
                     <label className="ios-switch" aria-label={t("notifications.settingsTitle")}>
                       <input
                         id="native-activity-notifications-toggle"
@@ -3884,7 +3854,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                       />
                       <span className="ios-switch-track" />
                     </label>
-                  </div>
+                  </SettingsRow>
                 </div>
               </>
             )}
@@ -3896,13 +3866,10 @@ const SettingsModalBody = memo(function SettingsModalBody({
             >
             <div className="settings-group-label">{t("settings.smartRoutingGroup")}</div>
             <div className="settings-card">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.smartRouterToggleTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.smartRouterToggleDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.smartRouterToggleTitle")}
+                description={t("settings.smartRouterToggleDesc")}
+              >
                 <label className="ios-switch" aria-label={t("settings.smartRouterToggleTitle")}>
                   <input
                     id="setting-smart-router-toggle"
@@ -3919,15 +3886,13 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   />
                   <span className="ios-switch-track" />
                 </label>
-              </div>
+              </SettingsRow>
               <div className="settings-divider" />
-              <div className="settings-item-row settings-routing-mode-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.routingModeTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.routingModeDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.routingModeTitle")}
+                description={t("settings.routingModeDesc")}
+                className="settings-routing-mode-row"
+              >
                 <AppSelect
                   id="setting-routing-mode"
                   className="settings-select"
@@ -3947,15 +3912,12 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   <option value="balanced">{t("settings.routingModeBalanced")}</option>
                   <option value="quality">{t("settings.routingModeQuality")}</option>
                 </AppSelect>
-              </div>
+              </SettingsRow>
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.turnBudgetTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t(budgetUnlimited ? "settings.turnBudgetUnlimitedDesc" : "settings.turnBudgetDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.turnBudgetTitle")}
+                description={t(budgetUnlimited ? "settings.turnBudgetUnlimitedDesc" : "settings.turnBudgetDesc")}
+              >
                 <div className="settings-budget-controls">
                   <AppSelect
                     id="setting-routing-budget-preset"
@@ -3995,22 +3957,22 @@ const SettingsModalBody = memo(function SettingsModalBody({
                     }}
                   />}
                 </div>
-              </div>
+              </SettingsRow>
             </div>
 
             <div className="settings-group-label">{t("settings.ctxCompressGroup")}</div>
             <div className="settings-card">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.ctxCompressEnableTitle")}</div>
-                  <div className="settings-row-sub" id="ctx-compress-summary-sub">
-                    {!ctxEnabled
-                      ? t("settings.ctxCompressDisabledSub")
-                      : presetMeta
-                        ? t("settings.ctxCompressPresetSub", { label: presetMeta.label, desc: presetMeta.desc })
-                        : t("settings.ctxCompressCustomSub", { pct: ctxEffective.triggerPercent })}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.ctxCompressEnableTitle")}
+                description={
+                  !ctxEnabled
+                    ? t("settings.ctxCompressDisabledSub")
+                    : presetMeta
+                      ? t("settings.ctxCompressPresetSub", { label: presetMeta.label, desc: presetMeta.desc })
+                      : t("settings.ctxCompressCustomSub", { pct: ctxEffective.triggerPercent })
+                }
+                descriptionId="ctx-compress-summary-sub"
+              >
                 <label className="ios-switch" aria-label={t("settings.ctxCompressEnableTitle")}>
                   <input
                     id="setting-ctx-compress-enabled"
@@ -4023,7 +3985,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   />
                   <span className="ios-switch-track" />
                 </label>
-              </div>
+              </SettingsRow>
 
               <div
                 id="ctx-compress-presets-wrap"
@@ -4974,11 +4936,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
               ).map(([tKey, selId, title, sub, aria], idx) => (
                 <Fragment key={tKey}>
                   {idx > 0 && <div className="settings-divider" />}
-                  <div className="settings-item-row">
-                    <div>
-                      <div className="settings-row-title">{title}</div>
-                      <div className="settings-row-sub">{sub}</div>
-                    </div>
+                  <SettingsRow title={title} description={sub}>
                     <AppSelect
                       id={selId}
                       className="settings-select tier-select"
@@ -4996,18 +4954,15 @@ const SettingsModalBody = memo(function SettingsModalBody({
                         ))
                       )}
                     </AppSelect>
-                  </div>
+                  </SettingsRow>
                 </Fragment>
               ))}
 
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.tierImageTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.tierImageDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.tierImageTitle")}
+                description={t("settings.tierImageDesc")}
+              >
                 <AppSelect
                   id="tier-image-select"
                   className="settings-select tier-select"
@@ -5022,7 +4977,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                     </option>
                   ))}
                 </AppSelect>
-              </div>
+              </SettingsRow>
             </div>
 
             {supportsThinkingLevels && (
@@ -5039,11 +4994,11 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   ).map(([slot, selId, title, sub, aria], idx) => (
                     <Fragment key={slot}>
                       {idx > 0 && <div className="settings-divider" />}
-                      <div className="settings-item-row settings-routing-mode-row">
-                        <div>
-                          <div className="settings-row-title">{title}</div>
-                          <div className="settings-row-sub">{sub}</div>
-                        </div>
+                      <SettingsRow
+                        title={title}
+                        description={sub}
+                        className="settings-routing-mode-row"
+                      >
                         <AppSelect
                           id={selId}
                           className="settings-select"
@@ -5062,7 +5017,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                             </option>
                           ))}
                         </AppSelect>
-                      </div>
+                      </SettingsRow>
                     </Fragment>
                   ))}
                 </div>
@@ -5325,13 +5280,10 @@ const SettingsModalBody = memo(function SettingsModalBody({
 
             <div className="settings-group-label">{t("settings.computerYourPc")}</div>
             <div className="settings-card">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.computerHostExecTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.computerHostExecDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.computerHostExecTitle")}
+                description={t("settings.computerHostExecDesc")}
+              >
                 <AppSelect
                   id="host-exec-mode-select"
                   className="settings-select"
@@ -5352,7 +5304,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   <option value="ask">{t("settings.computerExecAsk")}</option>
                   <option value="off">{t("settings.computerExecOff")}</option>
                 </AppSelect>
-              </div>
+              </SettingsRow>
             </div>
 
             {localBrowserSupported && (
@@ -5486,15 +5438,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   {onlineCloudHosts.map((h: any, idx: number) => (
                     <Fragment key={h.clientId}>
                       {idx > 0 && <div className="settings-divider" />}
-                      <div className="settings-item-row">
-                        <div>
-                          <div className="settings-row-title">
-                            {h.hostname || h.clientId}
-                          </div>
-                          <div className="settings-row-sub">
+                      <SettingsRow
+                        title={h.hostname || h.clientId}
+                        description={
+                          <>
                             {h.platform || "Host"} · {h.arch || ""}
-                          </div>
-                        </div>
+                          </>
+                        }
+                      >
                         <button
                           type="button"
                           className={
@@ -5517,7 +5468,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                             ? t("settings.computerHostSelectedBtn")
                             : t("settings.computerHostSelectBtn")}
                         </button>
-                      </div>
+                      </SettingsRow>
                     </Fragment>
                   ))}
                 </div>
@@ -5616,13 +5567,10 @@ const SettingsModalBody = memo(function SettingsModalBody({
 
             <div className="settings-group-label">{t("settings.computerBotPcGroup")}</div>
             <div className="settings-card">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.computerUpdateTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.computerUpdateDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.computerUpdateTitle")}
+                description={t("settings.computerUpdateDesc")}
+              >
                 <button
                   type="button"
                   className="settings-pill-btn"
@@ -5646,15 +5594,12 @@ const SettingsModalBody = memo(function SettingsModalBody({
                 >
                   {updatingComputer ? t("settings.computerUpdatingBtn") : t("settings.computerUpdateBtn")}
                 </button>
-              </div>
+              </SettingsRow>
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.computerResetTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.computerResetDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.computerResetTitle")}
+                description={t("settings.computerResetDesc")}
+              >
                 <button
                   type="button"
                   className="settings-red-btn"
@@ -5687,15 +5632,15 @@ const SettingsModalBody = memo(function SettingsModalBody({
                 >
                   {resettingComputer ? t("settings.computerResettingBtn") : t("settings.computerResetBtn")}
                 </button>
-              </div>
+              </SettingsRow>
               {multiDisplaySupported && (
                 <>
                   <div className="settings-divider" />
                   <div className="settings-item-block" id="settings-screen-pool-block">
-                    <div className="settings-item-row" style={{ padding: 0 }}>
-                      <div>
-                        <div className="settings-row-title">{t("settings.screenPoolTitle")}</div>
-                        <div className="settings-row-sub">
+                    <SettingsRow
+                      title={t("settings.screenPoolTitle")}
+                      description={
+                        <>
                           {t("settings.screenPoolDesc")}
                           {computerDisplays?.pool
                             ? t("settings.screenPoolActiveMeta", {
@@ -5707,12 +5652,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
                                     : "",
                               })
                             : ""}
-                        </div>
-                      </div>
+                        </>
+                      }
+                      style={{ padding: 0 }}
+                    >
                       <span className="ctx-percent-value" id="screen-pool-limit-label">
                         {t("settings.screenPoolLimitLabel", { n: screenPoolEffective.maxConcurrentScreens })}
                       </span>
-                    </div>
+                    </SettingsRow>
 
                     <div className="ctx-presets-grid">
                       {[
@@ -5882,13 +5829,10 @@ const SettingsModalBody = memo(function SettingsModalBody({
             <h2 className="settings-pane-title">{t("settings.tabPermissions")}</h2>
 
             <div className="settings-card">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.permAutoAuditTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.permAutoAuditDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.permAutoAuditTitle")}
+                description={t("settings.permAutoAuditDesc")}
+              >
                 <label className="ios-switch" aria-label={t("settings.permAutoAuditAria")}>
                   <input
                     id="policy-auto-audit-toggle"
@@ -5906,17 +5850,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   />
                   <span className="ios-switch-track" />
                 </label>
-              </div>
+              </SettingsRow>
             </div>
 
             <div className="settings-perm-block">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.permAlwaysAskTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.permAlwaysAskDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.permAlwaysAskTitle")}
+                description={t("settings.permAlwaysAskDesc")}
+              >
                 <button
                   type="button"
                   className="settings-pill-btn"
@@ -5925,16 +5866,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
                 >
                   {t("settings.permAddRuleBtn")}
                 </button>
-              </div>
+              </SettingsRow>
 
-              <div
+              <InlineEditor
                 id="ask-rule-form"
-                className="custom-skill-editor settings-inline-editor"
+                className="settings-inline-editor"
                 hidden={!askFormOpen}
               >
-                <div className="custom-skill-editor-top">
-                  <strong>{t("settings.permAddAskTitle")}</strong>
-                </div>
+                <InlineEditorHeader title={t("settings.permAddAskTitle")} />
                 <div className="custom-skill-fields">
                   <div className="custom-skill-row-two">
                     <label className="field-group custom-skill-name-field">
@@ -5964,17 +5903,8 @@ const SettingsModalBody = memo(function SettingsModalBody({
                     </label>
                   </div>
                 </div>
-                <div className="inline-form-actions">
-                  <button
-                    type="button"
-                    className="skill-pill-btn"
-                    onClick={() => setAskFormOpen(false)}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    type="button"
-                    className="skill-pill-btn is-primary"
+                <InlineEditorActions onCancel={() => setAskFormOpen(false)}>
+                  <InlineEditorSaveButton
                     id="save-ask-rule-btn"
                     onClick={async () => {
                       const pat = askPattern.trim();
@@ -5998,9 +5928,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
                     }}
                   >
                     {t("settings.permSaveAskRuleBtn")}
-                  </button>
-                </div>
-              </div>
+                  </InlineEditorSaveButton>
+                </InlineEditorActions>
+              </InlineEditor>
 
               <div id="ask-rules-list" className="perm-rules-list">
                 {askRules.map((rule: any) => {
@@ -6083,13 +6013,10 @@ const SettingsModalBody = memo(function SettingsModalBody({
             </div>
 
             <div className="settings-perm-block">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.permAlwaysAllowTitle")}</div>
-                  <div className="settings-row-sub">
-                    {t("settings.permAlwaysAllowDesc")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={t("settings.permAlwaysAllowTitle")}
+                description={t("settings.permAlwaysAllowDesc")}
+              >
                 <button
                   type="button"
                   className="settings-pill-btn"
@@ -6098,16 +6025,14 @@ const SettingsModalBody = memo(function SettingsModalBody({
                 >
                   {t("settings.permAddRuleBtn")}
                 </button>
-              </div>
+              </SettingsRow>
 
-              <div
+              <InlineEditor
                 id="allow-rule-form"
-                className="custom-skill-editor settings-inline-editor"
+                className="settings-inline-editor"
                 hidden={!allowFormOpen}
               >
-                <div className="custom-skill-editor-top">
-                  <strong>{t("settings.permAddAllowTitle")}</strong>
-                </div>
+                <InlineEditorHeader title={t("settings.permAddAllowTitle")} />
                 <div className="custom-skill-fields">
                   <div className="custom-skill-row-two">
                     <label className="field-group custom-skill-name-field">
@@ -6137,17 +6062,8 @@ const SettingsModalBody = memo(function SettingsModalBody({
                     </label>
                   </div>
                 </div>
-                <div className="inline-form-actions">
-                  <button
-                    type="button"
-                    className="skill-pill-btn"
-                    onClick={() => setAllowFormOpen(false)}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    type="button"
-                    className="skill-pill-btn is-primary"
+                <InlineEditorActions onCancel={() => setAllowFormOpen(false)}>
+                  <InlineEditorSaveButton
                     id="save-allow-rule-btn"
                     onClick={async () => {
                       const pat = allowPattern.trim();
@@ -6182,9 +6098,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
                     }}
                   >
                     {t("settings.permSaveAllowRuleBtn")}
-                  </button>
-                </div>
-              </div>
+                  </InlineEditorSaveButton>
+                </InlineEditorActions>
+              </InlineEditor>
 
               <div id="allow-rules-list" className="perm-rules-list">
                 {allowRules.map((rule: any) => {
@@ -7598,22 +7514,23 @@ const SettingsModalBody = memo(function SettingsModalBody({
 
             <div className="settings-group-label">{t("settings.diagRuntimeGroupTitle")}</div>
             <div className="settings-card">
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title" id="diag-version-line">
-                    {diagnostics
-                      ? `TwinkleBot v${diagnostics.appVersion || "1.0.0"} (${diagnostics.platform || "local"})`
-                      : "TwinkleBot v1.0.0"}
-                  </div>
-                  <div className="settings-row-sub" id="update-check-status">
-                    {diagnostics
-                      ? t("settings.diagRuntimeSub", {
-                          node: diagnostics.nodeVersion || "",
-                          count: diagnostics.sessionCount ?? 0,
-                        })
-                      : t("settings.diagRuntimeLoading")}
-                  </div>
-                </div>
+              <SettingsRow
+                title={
+                  diagnostics
+                    ? `TwinkleBot v${diagnostics.appVersion || "1.0.0"} (${diagnostics.platform || "local"})`
+                    : "TwinkleBot v1.0.0"
+                }
+                titleId="diag-version-line"
+                description={
+                  diagnostics
+                    ? t("settings.diagRuntimeSub", {
+                        node: diagnostics.nodeVersion || "",
+                        count: diagnostics.sessionCount ?? 0,
+                      })
+                    : t("settings.diagRuntimeLoading")
+                }
+                descriptionId="update-check-status"
+              >
                 <span
                   className={`online-dot${diagLlmReady ? "" : " is-warn"}`}
                   id="diag-api-badge"
@@ -7626,7 +7543,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                     {diagLlmReady ? t("settings.diagModelsReadyBadge") : t("settings.diagModelsMissingBadge")}
                   </span>
                 </span>
-              </div>
+              </SettingsRow>
               {Boolean(updateState?.connectedNodeStatus?.nodeOutdated) && (
                 <>
                   <div className="settings-divider" />
@@ -7639,56 +7556,53 @@ const SettingsModalBody = memo(function SettingsModalBody({
                 </>
               )}
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.diagExecutorTitle")}</div>
-                  <div className="settings-row-sub" id="diag-executor-line">
-                    {!diagnostics ? (
-                      t("settings.diagExecutorChecking")
-                    ) : diagExecOnline ? (
-                      <>
-                        <span className="status-dot-inline is-ok" aria-hidden="true" />{" "}
-                        {t("settings.diagExecutorOnlineLine", {
-                          url: diagExecUrl,
-                          ms: diagnostics.executorLatencyMs ?? 0,
-                        })}
-                      </>
-                    ) : (
-                      <>
-                        <span className="status-dot-inline is-err" aria-hidden="true" />{" "}
-                        {t("settings.diagExecutorOfflineLine", {
-                          url: diagExecUrl,
-                          error: diagnostics.executorError || t("settings.diagExecutorNoResp"),
-                        })}
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
+              <SettingsRow
+                title={t("settings.diagExecutorTitle")}
+                description={
+                  !diagnostics ? (
+                    t("settings.diagExecutorChecking")
+                  ) : diagExecOnline ? (
+                    <>
+                      <span className="status-dot-inline is-ok" aria-hidden="true" />{" "}
+                      {t("settings.diagExecutorOnlineLine", {
+                        url: diagExecUrl,
+                        ms: diagnostics.executorLatencyMs ?? 0,
+                      })}
+                    </>
+                  ) : (
+                    <>
+                      <span className="status-dot-inline is-err" aria-hidden="true" />{" "}
+                      {t("settings.diagExecutorOfflineLine", {
+                        url: diagExecUrl,
+                        error: diagnostics.executorError || t("settings.diagExecutorNoResp"),
+                      })}
+                    </>
+                  )
+                }
+                descriptionId="diag-executor-line"
+              />
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.diagEnabledModelsTitle")}</div>
-                  <div className="settings-row-sub" id="diag-models-line">
-                    {!diagnostics
-                      ? t("settings.diagEnabledModelsLoading")
-                      : diagAllModels.length > 0
-                        ? diagAllModels.join(" · ")
-                        : t("settings.diagEnabledModelsEmpty")}
-                  </div>
-                </div>
-              </div>
+              <SettingsRow
+                title={t("settings.diagEnabledModelsTitle")}
+                description={
+                  !diagnostics
+                    ? t("settings.diagEnabledModelsLoading")
+                    : diagAllModels.length > 0
+                      ? diagAllModels.join(" · ")
+                      : t("settings.diagEnabledModelsEmpty")
+                }
+                descriptionId="diag-models-line"
+              />
               <div className="settings-divider" />
-              <div className="settings-item-row">
-                <div>
-                  <div className="settings-row-title">{t("settings.diagWriteRootTitle")}</div>
-                  <div className="settings-row-sub" id="diag-workspace-line">
-                    {Array.isArray(diagnostics?.writeRoots)
-                      ? diagnostics.writeRoots.join("  |  ")
-                      : "~/TwinkleBot/workspace"}
-                  </div>
-                </div>
-              </div>
+              <SettingsRow
+                title={t("settings.diagWriteRootTitle")}
+                description={
+                  Array.isArray(diagnostics?.writeRoots)
+                    ? diagnostics.writeRoots.join("  |  ")
+                    : "~/TwinkleBot/workspace"
+                }
+                descriptionId="diag-workspace-line"
+              />
             </div>
             </>
             )}

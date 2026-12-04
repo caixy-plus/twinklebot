@@ -283,7 +283,13 @@
   flex: 1;
 }
 
-#mobile-active-node-name,
+#mobile-active-node-name {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+#mobile-active-node-name > span,
 #mobile-active-node-sub {
   white-space: nowrap;
   overflow: hidden;

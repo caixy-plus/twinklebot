@@ -529,7 +529,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "移动端全抽屉深入交互：检查器活动/资料库 Tab、人设弹窗编辑保存、编辑 Bot 13×11、设置 6 项独立子页返回闭环与拖拽手势",
+      title: "移动端设置和抽屉：账号图标对齐、设置子页返回、记忆表单保存和取消、检查器和人设编辑、Bot 头像修改与上传草稿取消",
       module: "Mobile Deep Sheets & Drag Gestures",
     },
     async () => {
@@ -551,6 +551,13 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       assert.equal(aboutCheck.hasAvatar, true, "Mobile About entry must render main Bot avatar (#15)");
       assert.equal(aboutCheck.hasVerPill, true, "Mobile About entry must render version pill (#15)");
       assert.equal(aboutCheck.hasGuide, true, "Mobile About entry must render guidance text (#15)");
+      const accountIconCenterOffset = await tab.evalJs<number>(`(() => {
+        const name = document.querySelector('#mobile-active-node-name');
+        const title = name.getBoundingClientRect();
+        const icon = name.querySelector('svg').getBoundingClientRect();
+        return Math.abs(icon.top + icon.height / 2 - (title.top + title.height / 2));
+      })()`);
+      assert.ok(accountIconCenterOffset <= 0.5, "Account icon must be vertically centered in the name row");
 
       for (const rowId of [
         "#mobile-settings-more-row",
@@ -566,6 +573,27 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         await tab.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden`, 4000);
         await tab.waitFor(`!document.querySelector('#mobile-settings-sheet')?.hidden`, 4000);
       }
+
+      // Global memory uses the same inline editor in More Settings on mobile.
+      const memoryTitles = () =>
+        (ws.store.readSettings().globalMemories ?? []).map((memory: { name: string }) => memory.name);
+      await tab.click("#mobile-settings-more-row");
+      await tab.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden === false`);
+      await tab.click("#new-memory-btn");
+      await tab.fill("#memory-name-input", "取消的移动端记忆");
+      await tab.fill("#memory-content-input", "此草稿不应保存");
+      await tab.click("#cancel-memory-btn");
+      await tab.waitFor(`document.querySelector('#new-memory-form-card')?.hidden === true`);
+      assert.ok(!memoryTitles().includes("取消的移动端记忆"));
+
+      await tab.click("#new-memory-btn");
+      await tab.fill("#memory-name-input", "移动端回归记忆");
+      await tab.fill("#memory-content-input", "使用现有设置编辑器保存");
+      await tab.click("#save-memory-btn");
+      await tab.waitFor(`document.querySelector('#global-memories-list')?.textContent?.includes('移动端回归记忆')`);
+      assert.ok(memoryTitles().includes("移动端回归记忆"));
+      await tab.click("#mobile-settings-modal-back-btn");
+      await tab.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden === true`);
 
       // Custom mobile <AppSelect> sheet replaces OS native select picker & respects Android Back
       await tab.click('[data-app-select-for="mobile-settings-language-select"]');
@@ -662,6 +690,32 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       await tab.click("#mobile-bot-colors-grid .mobile-color-dot:nth-child(3)");
       await tab.click("#mobile-bot-save-btn");
       await tab.waitFor(`document.querySelector('#mobile-bot-editor-sheet')?.hidden`, 5000);
+      const primaryAvatar = () => ws.store.listSessions().find((session) => session.isAdmin)?.avatar;
+      await ws.waitUntil(
+        () => primaryAvatar()?.shape === "square" && primaryAvatar()?.color === "red",
+        4000,
+        "mobile avatar preset persisted"
+      );
+
+      await tab.click("#header-bot-pill");
+      await tab.waitFor(`document.querySelector('#mobile-inspector-sheet')?.hidden === false`);
+      await tab.click("#mobile-edit-bot-btn");
+      await tab.waitFor(`document.querySelector('#mobile-bot-editor-sheet')?.hidden === false`);
+      await tab.click("#mobile-bot-shapes-grid .mobile-shape-btn:nth-child(1)");
+      await tab.click("#mobile-bot-colors-grid .mobile-color-dot:nth-child(1)");
+      await tab.click('[data-mobile-avatar-tab="upload"]');
+      const avatarPath = path.join(ws.tmpDir, "mobile-avatar-draft.png");
+      fs.writeFileSync(avatarPath, SAMPLE_PNG_BUFFER);
+      await tab.setFileInputFiles("#mobile-bot-avatar-file-input", [avatarPath]);
+      await tab.waitFor(`(() => {
+        const preview = document.querySelector('#mobile-bot-upload-preview-img');
+        return preview?.naturalWidth === 128 && preview.naturalHeight === 128;
+      })()`);
+      await tab.click("#mobile-bot-editor-close-btn");
+      await tab.waitFor(`document.querySelector('#mobile-bot-editor-sheet')?.hidden === true`);
+      assert.equal(primaryAvatar()?.shape, "square");
+      assert.equal(primaryAvatar()?.color, "red");
+      assert.ok(!primaryAvatar()?.imageDataUrl);
     },
     { getChrome: () => chrome }
   );

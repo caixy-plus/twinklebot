@@ -57,6 +57,12 @@ import {
   StatusText,
   UiIcon,
 } from "../common/Icon.js";
+import {
+  InlineEditor,
+  InlineEditorActions,
+  InlineEditorHeader,
+  InlineEditorSaveButton,
+} from "../common/InlineEditor.js";
 import { NetworkStatusBanner } from "../common/NetworkStatusBanner.js";
 
 function SkillIconGraphic({
@@ -1280,19 +1286,22 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
   ];
 
   const renderCustomSkillEditorForm = (inline: boolean, visible: boolean) => (
-    <form
+    <InlineEditor
+      as="form"
       id="custom-skill-editor-form"
-      className={`custom-skill-editor${inline ? " is-inline-row-editor" : ""}`}
+      inline={inline}
       noValidate
       hidden={!visible}
       onSubmit={handleSaveCustomSkill}
     >
-      <div className="custom-skill-editor-top">
-        <strong id="custom-skill-editor-title">
-          {editingCustomSkillId
+      <InlineEditorHeader
+        titleId="custom-skill-editor-title"
+        title={
+          editingCustomSkillId
             ? t("skills.customEditTitle", { name: csName || editingCustomSkillId })
-            : t("skills.customNewTitle")}
-        </strong>
+            : t("skills.customNewTitle")
+        }
+      >
         <button
           id="custom-skill-preview-toggle-btn"
           type="button"
@@ -1305,7 +1314,7 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
         >
           {customSkillPreviewMode ? t("skills.customBackToFormBtn") : t("skills.customPreviewMdBtn")}
         </button>
-      </div>
+      </InlineEditorHeader>
 
       <div
         id="custom-skill-fields-pane"
@@ -1389,43 +1398,33 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
         {customSkillFeedback}
       </div>
 
-      <div className="custom-skill-editor-actions">
-        <label className="custom-skill-enabled-check">
-          <input
-            id="custom-skill-enabled-input"
-            type="checkbox"
-            checked={csEnabled}
-            onChange={(e) => setCsEnabled(e.target.checked)}
-          />
-          <span>{t("skills.customShareAllBots")}</span>
-        </label>
-        <div className="custom-skill-editor-btns">
-          <button
-            id="custom-skill-cancel-btn"
-            type="button"
-            className="skill-pill-btn"
-            onClick={() =>
-              setState({
-                customSkillEditorOpen: false,
-                editingCustomSkillId: null,
-                customSkillPreviewMode: false,
-                customSkillFeedback: "",
-              })
-            }
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            id="custom-skill-save-btn"
-            type="submit"
-            className="skill-pill-btn is-primary"
-            disabled={csSaving}
-          >
-            {t("skills.customSaveBtn")}
-          </button>
-        </div>
-      </div>
-    </form>
+      <InlineEditorActions
+        cancelId="custom-skill-cancel-btn"
+        onCancel={() =>
+          setState({
+            customSkillEditorOpen: false,
+            editingCustomSkillId: null,
+            customSkillPreviewMode: false,
+            customSkillFeedback: "",
+          })
+        }
+        aside={
+          <label className="custom-skill-enabled-check">
+            <input
+              id="custom-skill-enabled-input"
+              type="checkbox"
+              checked={csEnabled}
+              onChange={(e) => setCsEnabled(e.target.checked)}
+            />
+            <span>{t("skills.customShareAllBots")}</span>
+          </label>
+        }
+      >
+        <InlineEditorSaveButton id="custom-skill-save-btn" type="submit" disabled={csSaving}>
+          {t("skills.customSaveBtn")}
+        </InlineEditorSaveButton>
+      </InlineEditorActions>
+    </InlineEditor>
   );
 
   const renderMailFormEditorShell = (inline: boolean, visible: boolean) => (
