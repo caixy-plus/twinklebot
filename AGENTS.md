@@ -39,6 +39,8 @@ Its multi-bot runtime orchestrates Gemini / Vertex AI / OpenAI / DeepSeek / Open
 ## Shared Project Instructions
 
 - Write shared rules in terms of required behavior, inputs, and verification. Keep them usable across coding agents without naming or requiring a specific coding agent or an agent-exclusive feature.
+- Author reusable model behavior instructions as Markdown under [`src/agent/prompts/`](src/agent/prompts/). Register new templates in the [prompt manifest](src/agent/prompts/manifest.json) and load them through the existing registry.
+  Keep model-facing tool descriptions focused on the tool contract. Use capability-scoped templates for optional guidance. Verify template loading and prompt OTA compatibility with [the prompt registry tests](test/prompt-registry-and-ota.test.ts).
 
 ## Handling User Interruptions
 
