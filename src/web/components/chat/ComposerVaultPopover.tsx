@@ -12,7 +12,11 @@ import {
 import { useI18n } from "../../services/i18n.js";
 import { isImeConfirmEnter } from "../../state/helpers.js";
 import { getState, useStore } from "../../state/store.js";
-import { UiIcon } from "../common/Icon.js";
+import {
+  DialogHeader,
+  dismissOnBackdrop,
+  dismissOnNativeBackdrop,
+} from "../common/DialogControls.js";
 
 const COMPOSER_VAULT_KINDS: Array<{
   id: "api_key" | "token" | "login" | "ssh_key" | "env_secret";
@@ -257,7 +261,10 @@ export function ComposerVaultPopover({
       aria-labelledby="composer-vault-title"
       open={legacyModal && open ? true : undefined}
       hidden={!open}
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        dismissOnNativeBackdrop(onClose)(e);
+        e.stopPropagation();
+      }}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -283,20 +290,11 @@ export function ComposerVaultPopover({
         }
       }}
     >
-      <div className="compact-dialog-header">
+      <DialogHeader closeId="composer-vault-close-btn" onDismiss={onClose}>
         <h2 id="composer-vault-title" className="compact-dialog-title">
           {t("composer.vaultDialogTitle")}
         </h2>
-        <button
-          type="button"
-          id="composer-vault-close-btn"
-          className="modal-close-btn"
-          aria-label={t("common.close")}
-          onClick={onClose}
-        >
-          <UiIcon name="x" size={14} />
-        </button>
-      </div>
+      </DialogHeader>
       <div className="vault-popover-body" hidden={tab !== "new"}>
         <label className="vault-popover-field">
           <span className="sr-only">{t("composer.vaultSecretPh")}</span>
@@ -597,7 +595,7 @@ export function ComposerVaultPopover({
   );
   return legacyModal && open
     ? createPortal(
-        <div className="modal-backdrop composer-vault-legacy-backdrop" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop composer-vault-legacy-backdrop" onClick={dismissOnBackdrop(onClose)}>
           {dialog}
         </div>,
         document.body

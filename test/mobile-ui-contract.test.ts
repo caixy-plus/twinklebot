@@ -95,18 +95,18 @@ test("public/index.html, React App & mobile.css provide 2-level stack navigation
   assert.match(mobileCss, /#mobile-settings-sheet\s+\.mobile-settings-about-card\s*\{[^}]*margin-top:\s*auto/);
   assert.ok(html.includes("更多设置"));
 
-  // Unified top-left back buttons across fullscreen mobile pages without X close buttons or drawer back buttons
-  for (const backBtnId of [
-    "mobile-back-btn",
+  // Chat navigation keeps its back button. Mobile dialogs use the shared close control.
+  assert.ok(html.includes('id="mobile-back-btn"'));
+  for (const closeBtnId of [
+    "mobile-inspector-close-btn",
     "mobile-settings-close-btn",
     "mobile-bot-editor-close-btn",
+    "mobile-node-close-btn",
     "mobile-settings-modal-back-btn",
     "mobile-apps-back-btn",
   ]) {
-    assert.ok(html.includes(`id="${backBtnId}"`), `missing mobile back button #${backBtnId}`);
+    assert.match(html, new RegExp(`<button[^>]*id="${closeBtnId}"[^>]*data-dialog-close="true"`));
   }
-  assert.equal(html.includes('id="mobile-inspector-close-btn"'), false);
-  assert.equal(html.includes('id="mobile-node-sheet-close-btn"'), false);
   assert.match(mobileCss, /\.apps-modal\s+\.modal-close-btn,\s*\.settings-modal\s+\.modal-close-btn\s*\{[^}]*display:\s*none\s*!important/s);
 
   assert.ok(html.includes('id="mobile-apps-back-btn"') || html.includes("mobile-apps-back-btn"));
@@ -484,7 +484,8 @@ test("SE3 small-screen, keyboard viewport lock, and direct-attach composer contr
 
   assert.ok(mobileCss.includes(".mobile-sheet-panel > *:not(.mobile-inspector-scroll)"));
   assert.ok(mobileCss.includes(".mobile-sheet.is-fullscreen.is-open::before"));
-  assert.ok(mobileCss.includes("#mobile-bot-editor-sheet .mobile-sheet-header"));
+  assert.ok(mobileCss.includes(".mobile-sheet-header.is-dialog-header"));
+  assert.match(html, /class="mobile-sheet-header is-dialog-header"><button[^>]*id="mobile-bot-editor-close-btn"/);
   assert.ok(mobileCss.includes("grid-template-columns: minmax(var(--mobile-icon-control-size), 1fr) minmax(0, auto) minmax(var(--mobile-icon-control-size), 1fr)"));
   assert.ok(mobileCss.includes(".msg-reply-anchor"));
   assert.ok(mobileCss.includes("font-size: 16px !important"));

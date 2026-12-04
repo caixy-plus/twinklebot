@@ -1,6 +1,5 @@
 export const ZH_CN_MESSAGES = {
   // Common actions & primitives
-  "common.back": "返回",
   "common.cancel": "取消",
   "common.checking": "检测中…",
   "common.close": "关闭",

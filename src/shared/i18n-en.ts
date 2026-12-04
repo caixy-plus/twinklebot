@@ -2,7 +2,6 @@ import type { I18nKey } from "./i18n-zh.js";
 
 export const EN_MESSAGES: Record<I18nKey, string> = {
   // Common actions & primitives
-  "common.back": "Back",
   "common.cancel": "Cancel",
   "common.checking": "Checking…",
   "common.close": "Close",

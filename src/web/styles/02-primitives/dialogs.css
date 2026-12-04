@@ -24,7 +24,7 @@
 .modal-close-btn {
   position: absolute;
   top: 16px;
-  right: 16px;
+  left: 16px;
   width: 28px;
   height: 28px;
   border-radius: 999px;
@@ -38,6 +38,13 @@
   cursor: pointer;
   z-index: 4;
 }
+
+.modal-close-btn.is-inline {
+  position: static;
+  flex-shrink: 0;
+}
+
+.modal-close-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .compact-dialog {
   width: 100%;
@@ -55,7 +62,7 @@
 .compact-dialog-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
 }
 
@@ -383,7 +390,6 @@ dialog::backdrop {
 .app-select-sheet-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   padding: 6px 16px 10px;
   border-bottom: 1px solid var(--border-hairline);
@@ -398,21 +404,6 @@ dialog::backdrop {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.app-select-sheet-close {
-  width: 30px;
-  height: 30px;
-  border-radius: 999px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-modal-card);
-  color: var(--text-secondary);
-  font-size: 13px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
 }
 
 .app-select-popover {

@@ -511,7 +511,7 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
       })()`);
       await chrome!.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden`, 4000);
 
-      // 2. ConfirmDialog cancel & Escape dismissal without executing destructive action!
+      // 2. All confirmation dismissal routes preserve the conversation.
       const tempBot = ws.store.createSession({ title: "ConfirmCancelBot" });
       ws.store.appendEvent(tempBot.id, { type: "user", text: "保留这条消息" });
       await chrome!.reload(true);
@@ -529,17 +529,23 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
          Boolean(document.querySelector('.msg-group.is-user'))`,
         5000
       );
-      await chrome!.click("#clear-session-btn");
-      await chrome!.waitFor(`document.querySelector('#app-confirm-dialog')?.open`, 4000);
-      await chrome!.click("#app-confirm-cancel-btn");
-      await chrome!.waitFor(`!document.querySelector('#app-confirm-dialog')?.open`, 4000);
-      await new Promise((r) => setTimeout(r, 120));
+      for (const dismiss of [
+        () => chrome!.click("#app-confirm-cancel-btn"),
+        () => chrome!.click("#app-confirm-close-btn"),
+        () => chrome!.pressKey("Escape"),
+        async () => {
+          const params = { x: 12, y: 12, button: "left", clickCount: 1 };
+          await chrome!.cdpCall("Input.dispatchMouseEvent", { type: "mousePressed", ...params });
+          await chrome!.cdpCall("Input.dispatchMouseEvent", { type: "mouseReleased", ...params });
+        },
+      ]) {
+        await chrome!.click("#clear-session-btn");
+        await chrome!.waitFor(`document.querySelector('#app-confirm-dialog')?.open`, 4000);
+        await dismiss();
+        await chrome!.waitFor(`!document.querySelector('#app-confirm-dialog')?.open`, 4000);
+        await chrome!.waitFor(`Boolean(document.querySelector('.msg-group.is-user')?.textContent?.includes('保留这条消息'))`, 4000);
+      }
 
-      // Trigger again and dismiss with Escape
-      await chrome!.click("#clear-session-btn");
-      await chrome!.waitFor(`document.querySelector('#app-confirm-dialog')?.open`, 4000);
-      await chrome!.pressKey("Escape");
-      await chrome!.waitFor(`!document.querySelector('#app-confirm-dialog')?.open`, 4000);
       assert.ok(ws.store.getSession(tempBot.id), "Canceling confirm dialog must preserve session");
     },
     { getChrome: () => chrome }

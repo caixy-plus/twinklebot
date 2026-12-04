@@ -16,7 +16,7 @@
 .screen-zoom-pill {
   position: absolute;
   top: 20px;
-  left: 24px;
+  right: 24px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -54,7 +54,7 @@
 .screen-exit-btn {
   position: absolute;
   top: 20px;
-  right: 24px;
+  left: 24px;
   width: 36px;
   height: 36px;
   border-radius: 999px;
@@ -66,6 +66,10 @@
   justify-content: center;
   cursor: pointer;
   z-index: 6;
+}
+
+.screen-exit-btn:hover {
+  background: #363639;
 }
 
 .screen-stage-outer {
@@ -270,6 +274,13 @@
 }
 
 /* Takeover confirmation card when pressing keyboard in View-Only mode */
+.screen-takeover-confirm-layer {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.24);
+  z-index: 11;
+}
+
 .screen-takeover-confirm {
   position: fixed;
   left: max(14px, env(safe-area-inset-left));
@@ -286,13 +297,19 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  z-index: 11;
 }
 
 .screen-takeover-confirm-head {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.screen-takeover-confirm-close {
+  position: static;
+  width: 28px;
+  height: 28px;
 }
 
 .screen-takeover-confirm-title {
@@ -303,6 +320,7 @@
 }
 
 .screen-takeover-confirm-desc {
+  grid-column: 2;
   font-size: 12.5px;
   color: #b4b4bd;
   line-height: 1.45;

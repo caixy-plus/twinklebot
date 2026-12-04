@@ -204,25 +204,16 @@
   justify-content: space-between;
   gap: 10px;
 }
-.mobile-sheet-header.is-centered {
-  justify-content: center;
-}
-
-#mobile-settings-sheet .mobile-sheet-header,
-#mobile-bot-editor-sheet .mobile-sheet-header,
-#mobile-inspector-sheet > .mobile-sheet-panel > .mobile-sheet-header {
+.mobile-sheet-header.is-dialog-header {
   display: grid;
   grid-template-columns: minmax(var(--mobile-icon-control-size), 1fr) minmax(0, auto) minmax(var(--mobile-icon-control-size), 1fr);
   align-items: center;
 }
-#mobile-settings-close-btn,
-#mobile-bot-editor-close-btn {
+.mobile-sheet-header.is-dialog-header > .modal-close-btn {
   grid-column: 1;
   justify-self: start;
 }
-#mobile-settings-sheet .mobile-sheet-title,
-#mobile-bot-editor-title,
-#mobile-inspector-title {
+.mobile-sheet-header.is-dialog-header > .mobile-sheet-title {
   grid-column: 2;
   justify-self: center;
   text-align: center;

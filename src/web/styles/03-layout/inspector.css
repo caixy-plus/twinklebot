@@ -138,12 +138,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   margin-bottom: 12px;
 }
 
 .avatar-source-tabs { display: inline-flex; gap: 4px; }
 .avatar-source-tab {
-  padding: 4px 10px;
+  padding: 4px 6px;
   border-radius: 999px;
   border: none;
   background: transparent;

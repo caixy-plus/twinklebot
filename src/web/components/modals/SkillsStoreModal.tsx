@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 import { useAnimatedSheet } from "../../hooks/useAnimatedSheet.js";
+import { DialogCloseButton, dismissOnBackdrop } from "../common/DialogControls.js";
 import {
   PAGE_JUMP_BACK_OFFSET_PX,
   PAGE_JUMP_EASING,
@@ -175,9 +176,7 @@ export function SkillsStoreModal() {
       ref={modalAnim.backdropRef}
       className={`modal-backdrop${modalAnim.stateClass ? ` ${modalAnim.stateClass}` : ""}`}
       hidden={modalAnim.hidden}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) closeAppsModal();
-      }}
+      onClick={dismissOnBackdrop(closeAppsModal)}
     >
       {shouldRenderBody && (
         <SkillsStoreModalBody
@@ -2227,26 +2226,7 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
         aria-label={t("skills.title")}
         {...panelHandleProps}
       >
-        <button
-          id="close-apps-modal-btn"
-          type="button"
-          className="modal-close-btn"
-          title={t("common.close")}
-          aria-label={t("common.close")}
-          onClick={(e) => {
-            e.stopPropagation();
-            closeAppsModal();
-          }}
-        >
-          <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path
-              d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-            />
-          </svg>
-        </button>
+        <DialogCloseButton id="close-apps-modal-btn" onDismiss={closeAppsModal} />
 
         <NetworkStatusBanner
           placement="modal"
@@ -2262,16 +2242,11 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
           hidden={skillsView !== "store"}
         >
           <div className="skills-header-row">
-            <button
+            <DialogCloseButton
               id="mobile-apps-back-btn"
-              type="button"
               className="mobile-circle-btn mobile-only"
-              title={t("common.back")}
-              aria-label={t("common.back")}
-              onClick={closeAppsModal}
-            >
-              <UiIcon name="chevron-left" />
-            </button>
+              onDismiss={closeAppsModal}
+            />
             <h2 className="apps-modal-title" id="skills-store-title" tabIndex={-1}>
               {t("skills.title")}
             </h2>
@@ -2641,17 +2616,23 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
           className="apps-modal-view skills-view"
           hidden={skillsView !== "manage"}
         >
-          <button
-            id="back-to-apps-btn"
-            type="button"
-            className="modal-back-btn"
-            title={t("skills.backToStoreAria")}
-            aria-label={t("skills.backToStoreAria")}
-            onClick={() => openAppsModal("store")}
-          >
-            <UiIcon name="chevron-left" className="inline-ui-icon" />
-            <span>{t("skills.title")}</span>
-          </button>
+          <div className="skills-subview-controls">
+            <DialogCloseButton
+              className="mobile-circle-btn mobile-only"
+              onDismiss={closeAppsModal}
+            />
+            <button
+              id="back-to-apps-btn"
+              type="button"
+              className="modal-back-btn"
+              title={t("skills.backToStoreAria")}
+              aria-label={t("skills.backToStoreAria")}
+              onClick={() => openAppsModal("store")}
+            >
+              <UiIcon name="chevron-left" className="inline-ui-icon" />
+              <span>{t("skills.title")}</span>
+            </button>
+          </div>
 
           <div className="apps-header-row skills-subheader">
             <h2 className="apps-modal-title" id="skills-manage-title" tabIndex={-1}>
@@ -3039,23 +3020,29 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
           className="apps-modal-view skills-view"
           hidden={skillsView !== "detail"}
         >
-          <button
-            id="skill-detail-back-btn"
-            type="button"
-            className="modal-back-btn"
-            title={t("skills.detailBackBtnTitle", { label: detailBackLabel })}
-            aria-label={t("skills.detailBackBtnTitle", { label: detailBackLabel })}
-            onClick={() => {
-              if (!isMcpSkill && mailEditorOpen && detailProviderAccounts.length > 0) {
-                setState({ mailEditorOpen: false, editingMailAccountId: null });
-                return;
-              }
-              openAppsModal(detailFrom === "manage" ? "manage" : "store");
-            }}
-          >
-            <UiIcon name="chevron-left" className="inline-ui-icon" />
-            <span id="skill-detail-back-label">{detailBackLabel}</span>
-          </button>
+          <div className="skills-subview-controls">
+            <DialogCloseButton
+              className="mobile-circle-btn mobile-only"
+              onDismiss={closeAppsModal}
+            />
+            <button
+              id="skill-detail-back-btn"
+              type="button"
+              className="modal-back-btn"
+              title={t("skills.detailBackBtnTitle", { label: detailBackLabel })}
+              aria-label={t("skills.detailBackBtnTitle", { label: detailBackLabel })}
+              onClick={() => {
+                if (!isMcpSkill && mailEditorOpen && detailProviderAccounts.length > 0) {
+                  setState({ mailEditorOpen: false, editingMailAccountId: null });
+                  return;
+                }
+                openAppsModal(detailFrom === "manage" ? "manage" : "store");
+              }}
+            >
+              <UiIcon name="chevron-left" className="inline-ui-icon" />
+              <span id="skill-detail-back-label">{detailBackLabel}</span>
+            </button>
+          </div>
 
           <div className="skill-detail-header">
             <div className="skill-row-icon" id="skill-detail-icon" aria-hidden="true">

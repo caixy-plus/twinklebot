@@ -112,6 +112,7 @@ import {
   resolveLocalizedVaultItem,
   useI18n,
 } from "../../services/i18n.js";
+import { DialogCloseButton, dismissOnBackdrop } from "../common/DialogControls.js";
 import { StatusText, UiIcon } from "../common/Icon.js";
 import { AppSelect } from "../common/AppSelect.js";
 import { NetworkStatusBanner } from "../common/NetworkStatusBanner.js";
@@ -542,9 +543,7 @@ export function SettingsModal() {
       ref={modalAnim.backdropRef}
       className={`modal-backdrop${modalAnim.stateClass ? ` ${modalAnim.stateClass}` : ""}`}
       hidden={modalAnim.hidden}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) closeSettingsModal();
-      }}
+      onClick={dismissOnBackdrop(closeSettingsModal)}
     >
       {shouldRenderBody && (
         <SettingsModalBody
@@ -3546,23 +3545,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
         aria-label={t("settings.modalAria")}
         {...panelHandleProps}
       >
-        <button
-          id="close-settings-modal-btn"
-          type="button"
-          className="modal-close-btn"
-          title={t("common.close")}
-          aria-label={t("common.close")}
-          onClick={closeSettingsModal}
-        >
-          <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path
-              d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-            />
-          </svg>
-        </button>
+        <DialogCloseButton id="close-settings-modal-btn" onDismiss={closeSettingsModal} />
 
         {edgePullHint && !isStandalone && (
           <div
@@ -3586,16 +3569,11 @@ const SettingsModalBody = memo(function SettingsModalBody({
         )}
 
         <div className="settings-mobile-topbar">
-          <button
+          <DialogCloseButton
             id="mobile-settings-modal-back-btn"
-            type="button"
             className="mobile-circle-btn mobile-only"
-            title={t("common.back")}
-            aria-label={t("common.back")}
-            onClick={closeSettingsModal}
-          >
-            <UiIcon name="chevron-left" />
-          </button>
+            onDismiss={closeSettingsModal}
+          />
           {isMobileSubpage && (
             <h2 className="settings-mobile-subpage-title mobile-only">
               {settingsTabLabels[activeTab] || activeTab}

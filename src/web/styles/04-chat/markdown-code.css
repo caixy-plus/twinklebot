@@ -255,15 +255,17 @@
 }
 .lightbox-top-actions {
   position: fixed;
-  top: 20px;
-  right: 24px;
+  top: max(20px, env(safe-area-inset-top));
+  right: max(24px, env(safe-area-inset-right));
   display: flex;
   align-items: center;
   gap: 10px;
   z-index: 265;
 }
-.lightbox-top-actions .screen-exit-btn {
-  position: static;
+.image-lightbox-modal > .screen-exit-btn {
+  position: fixed;
+  top: max(20px, env(safe-area-inset-top));
+  left: max(24px, env(safe-area-inset-left));
 }
 .lightbox-download-btn {
   display: inline-flex;

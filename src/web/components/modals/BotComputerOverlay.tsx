@@ -40,6 +40,7 @@ import {
 } from "../../state/store.js";
 import { AvatarNode } from "../common/AvatarView.js";
 import { AppSelect } from "../common/AppSelect.js";
+import { DialogCloseButton, dismissOnBackdrop } from "../common/DialogControls.js";
 
 const DEFAULT_FOCUS_ANCHOR: RemoteFocusAnchor = { nx: 0.5, ny: 0.48 };
 
@@ -499,6 +500,7 @@ export function BotComputerOverlay() {
   };
 
   const handleOuterTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.target === e.currentTarget) return;
     const state = outerTouchRef.current;
     if (e.touches.length >= 2) {
       const t0 = e.touches[0];
@@ -686,6 +688,7 @@ export function BotComputerOverlay() {
     kbBottomOffset > 0
       ? ({ "--bc-kb-inset": `${kbBottomOffset}px` } as CSSProperties)
       : undefined;
+  const onScreenBackdropClick = dismissOnBackdrop(closeBotScreenOverlay);
 
   return (
     <section
@@ -699,7 +702,14 @@ export function BotComputerOverlay() {
       aria-modal="true"
       aria-label={t("computer.screenAria", { name: displayName })}
       hidden={!screenOverlayOpen}
+      onClick={onScreenBackdropClick}
     >
+      <DialogCloseButton
+        id="exit-fullscreen-btn"
+        className="screen-exit-btn"
+        label={t("computer.exitBtn")}
+        onDismiss={closeBotScreenOverlay}
+      />
       <div className="screen-zoom-pill" id="screen-zoom-pill">
         <button
           id="screen-zoom-btn"
@@ -723,28 +733,10 @@ export function BotComputerOverlay() {
         )}
       </div>
 
-      <button
-        id="exit-fullscreen-btn"
-        type="button"
-        className="screen-exit-btn"
-        title={t("computer.exitBtn")}
-        aria-label={t("computer.exitBtn")}
-        onClick={closeBotScreenOverlay}
-      >
-        <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path
-            d="M16.5 3.5L12 8M12 8H16M12 8V4M3.5 16.5L8 12M8 12H4M8 12V16"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </button>
-
       <div
         ref={stageOuterRef}
         className="screen-stage-outer"
+        onClick={onScreenBackdropClick}
         onTouchStart={handleOuterTouchStart}
         onTouchMove={handleOuterTouchMove}
         onTouchEnd={handleOuterTouchEnd}
@@ -931,44 +923,54 @@ export function BotComputerOverlay() {
 
       {takeoverConfirmOpen && viewOnly && (
         <div
-          id="screen-takeover-confirm"
-          className="screen-takeover-confirm"
-          role="alertdialog"
-          aria-modal="false"
-          aria-labelledby="screen-takeover-confirm-title"
-          aria-describedby="screen-takeover-confirm-desc"
+          className="screen-takeover-confirm-layer"
+          onClick={dismissOnBackdrop(handleCancelTakeoverConfirm)}
         >
-          <div className="screen-takeover-confirm-head">
-            <div id="screen-takeover-confirm-title" className="screen-takeover-confirm-title">
-              {isRunning
-                ? t("computer.takeoverConfirmTitleBusy")
-                : t("computer.takeoverConfirmTitleIdle")}
+          <div
+            id="screen-takeover-confirm"
+            className="screen-takeover-confirm"
+            role="alertdialog"
+            aria-modal="false"
+            aria-labelledby="screen-takeover-confirm-title"
+            aria-describedby="screen-takeover-confirm-desc"
+          >
+            <div className="screen-takeover-confirm-head">
+              <DialogCloseButton
+                id="screen-takeover-confirm-close-btn"
+                className="screen-exit-btn screen-takeover-confirm-close"
+                onDismiss={handleCancelTakeoverConfirm}
+              />
+              <div id="screen-takeover-confirm-title" className="screen-takeover-confirm-title">
+                {isRunning
+                  ? t("computer.takeoverConfirmTitleBusy")
+                  : t("computer.takeoverConfirmTitleIdle")}
+              </div>
+              <div id="screen-takeover-confirm-desc" className="screen-takeover-confirm-desc">
+                {isRunning
+                  ? t("computer.takeoverConfirmDescBusy")
+                  : t("computer.takeoverConfirmDescIdle")}
+              </div>
             </div>
-            <div id="screen-takeover-confirm-desc" className="screen-takeover-confirm-desc">
-              {isRunning
-                ? t("computer.takeoverConfirmDescBusy")
-                : t("computer.takeoverConfirmDescIdle")}
+            <div className="screen-takeover-confirm-actions">
+              <button
+                id="screen-takeover-confirm-cancel"
+                type="button"
+                className="screen-takeover-confirm-btn"
+                onClick={handleCancelTakeoverConfirm}
+              >
+                {isRunning
+                  ? t("computer.takeoverConfirmCancelBusy")
+                  : t("computer.takeoverConfirmCancelIdle")}
+              </button>
+              <button
+                id="screen-takeover-confirm-ok"
+                type="button"
+                className="screen-takeover-confirm-btn is-primary"
+                onClick={handleConfirmTakeoverAndKeyboard}
+              >
+                {t("computer.takeoverConfirmOk")}
+              </button>
             </div>
-          </div>
-          <div className="screen-takeover-confirm-actions">
-            <button
-              id="screen-takeover-confirm-cancel"
-              type="button"
-              className="screen-takeover-confirm-btn"
-              onClick={handleCancelTakeoverConfirm}
-            >
-              {isRunning
-                ? t("computer.takeoverConfirmCancelBusy")
-                : t("computer.takeoverConfirmCancelIdle")}
-            </button>
-            <button
-              id="screen-takeover-confirm-ok"
-              type="button"
-              className="screen-takeover-confirm-btn is-primary"
-              onClick={handleConfirmTakeoverAndKeyboard}
-            >
-              {t("computer.takeoverConfirmOk")}
-            </button>
           </div>
         </div>
       )}

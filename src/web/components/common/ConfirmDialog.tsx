@@ -1,7 +1,8 @@
-import { useEffect, useRef, type MouseEvent } from "react";
+import { useEffect, useRef } from "react";
 import { resolveConfirmDialog } from "../../services/actions.js";
 import { useI18n } from "../../services/i18n.js";
 import { getState, useStore } from "../../state/store.js";
+import { DialogCloseButton, dismissOnNativeBackdrop } from "./DialogControls.js";
 
 export function ConfirmDialog() {
   const confirmDialog = useStore((s) => s.confirmDialog);
@@ -42,6 +43,7 @@ export function ConfirmDialog() {
     const dialog = dialogRef.current;
     if (!dialog) return;
     const handleNativeClose = () => {
+      if (dialog.open) return;
       const confirmed = dialog.returnValue === "confirm";
       dialog.returnValue = "";
       if (getState().confirmDialog.open) {
@@ -54,20 +56,10 @@ export function ConfirmDialog() {
     };
   }, []);
 
-  const handleDialogClick = (event: MouseEvent<HTMLDialogElement>) => {
+  const dismiss = () => {
     const dialog = dialogRef.current;
-    if (!dialog || typeof HTMLDialogElement === "undefined") return;
-    if ("closedBy" in HTMLDialogElement.prototype) return;
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    const isDialogContent =
-      rect.top <= event.clientY &&
-      event.clientY <= rect.top + rect.height &&
-      rect.left <= event.clientX &&
-      event.clientX <= rect.left + rect.width;
-    if (!isDialogContent) {
-      dialog.close("cancel");
-    }
+    if (typeof dialog?.close === "function") dialog.close("cancel");
+    else resolveConfirmDialog(false);
   };
 
   const isPrimary = confirmDialog.tone === "primary";
@@ -80,10 +72,15 @@ export function ConfirmDialog() {
       closedby="any"
       aria-labelledby="app-confirm-title"
       aria-describedby="app-confirm-message"
-      onClick={handleDialogClick}
+      onClick={dismissOnNativeBackdrop(dismiss)}
     >
       <form method="dialog" className="app-confirm-shell">
         <div className="app-confirm-header">
+          <DialogCloseButton
+            id="app-confirm-close-btn"
+            className="modal-close-btn is-inline"
+            onDismiss={dismiss}
+          />
           <div
             id="app-confirm-icon"
             className={`app-confirm-icon ${isPrimary ? "is-primary" : "is-danger"}`}

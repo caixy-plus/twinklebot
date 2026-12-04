@@ -449,6 +449,34 @@ test("MessageGroup, MarkdownRenderer, MarkupPreviewCard, and InteractiveCards re
   assert.ok(arrayErrHtml.includes('class="error-card-details"'));
 });
 
+test("App dialogs expose the shared close control with a cancel-safe button type", () => {
+  const html = renderAppHtml({
+    sessions: [{ id: "bot_modal", title: "Fixture Bot", type: "bot" }],
+    activeSessionId: "bot_modal",
+    primarySessionId: "bot_modal",
+    diagnostics: { apiCapabilities: ["core-v1", "vault-inline-v1"] },
+    settingsModal: { open: true, tab: "general" },
+    appsModalOpen: true,
+  });
+  for (const id of [
+    "app-confirm-close-btn", "onboarding-close-btn", "close-search-modal-btn",
+    "close-bot-memory-modal-btn", "close-schedule-modal-btn", "close-settings-modal-btn",
+    "close-apps-modal-btn", "close-lightbox-btn", "close-html-preview-dialog-btn",
+    "close-shortcuts-dialog-btn", "close-cloud-account-modal-btn", "desktop-pairing-dismiss-btn",
+    "composer-vault-close-btn", "mobile-inspector-close-btn", "mobile-settings-close-btn",
+    "mobile-node-close-btn", "mobile-pair-close-btn", "mobile-lan-offline-close-btn",
+    "mobile-bot-editor-close-btn", "close-exchange-sheet-btn", "close-trace-drawer-btn",
+    "exit-fullscreen-btn", "close-avatar-editor-btn", "bot-persona-close-btn",
+    "mobile-inspector-persona-close-btn", "mobile-settings-modal-back-btn", "mobile-apps-back-btn",
+  ]) {
+    const button = html.match(new RegExp(`<button[^>]*id="${id}"[^>]*>`))?.[0];
+    assert.ok(button, `missing close button: ${id}`);
+    assert.match(button, /type="button"/);
+    assert.match(button, /data-dialog-close="true"/);
+    assert.match(button, /aria-label="[^"]+"/);
+  }
+});
+
 test("Native <dialog> elements, Settings 7 tabs, Skills Store 3 views, and App shell data attributes", async () => {
   const html = renderAppHtml({
     sidebarCompact: true,

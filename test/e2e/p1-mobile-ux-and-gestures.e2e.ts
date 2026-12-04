@@ -574,17 +574,28 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         `Array.from(document.querySelectorAll('#app-select-overlay .app-select-option')).map(b => b.getAttribute('data-option-value'))`
       );
       assert.deepEqual(langOpts, ["system", "zh-CN", "en"]);
+      const assertSettingsStillOpen = async () => {
+        await tab.waitFor(`!document.querySelector('#app-select-overlay')`, 4000);
+        assert.equal(
+          await tab.evalJs<boolean>(`Boolean(document.querySelector('#mobile-settings-sheet')?.hidden)`),
+          false,
+          "Dismissing AppSelect must keep the underlying Mobile Settings sheet open"
+        );
+      };
+      await tab.click("#app-select-overlay [data-dialog-close]");
+      await assertSettingsStillOpen();
+      await tab.click('[data-app-select-for="mobile-settings-language-select"]');
+      await tab.waitFor(`Boolean(document.querySelector('#app-select-overlay .app-select-sheet'))`, 4000);
+      await tab.evalJs(`document.querySelector('#app-select-overlay').click()`);
+      await assertSettingsStillOpen();
+      await tab.click('[data-app-select-for="mobile-settings-language-select"]');
+      await tab.waitFor(`Boolean(document.querySelector('#app-select-overlay .app-select-sheet'))`, 4000);
       // Fire Android hardware back button -> closes ONLY the AppSelect sheet, keeping #mobile-settings-sheet open
       await tab.evalJs(`(() => {
         const ls = window.__e2eCapCalls?.backListeners || [];
         for (let i = ls.length - 1; i >= 0; i--) { ls[i](); break; }
       })()`);
-      await tab.waitFor(`!document.querySelector('#app-select-overlay')`, 4000);
-      assert.equal(
-        await tab.evalJs<boolean>(`Boolean(document.querySelector('#mobile-settings-sheet')?.hidden)`),
-        false,
-        "Hardware back on AppSelect must keep #mobile-settings-sheet open"
-      );
+      await assertSettingsStillOpen();
 
       // Select English, verify bridged <select> updates, then restore Chinese
       await tab.click('[data-app-select-for="mobile-settings-language-select"]');
@@ -604,7 +615,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         "zh-CN"
       );
 
-      // Close fullscreen mobile settings sheet via back button
+      // Close fullscreen mobile settings sheet via the top-left button
       await tab.click("#mobile-settings-close-btn");
       await tab.waitFor(`document.querySelector('#mobile-settings-sheet')?.hidden`, 4000);
 

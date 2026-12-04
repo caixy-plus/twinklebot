@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { parseRelayInvite } from "/accounts-store.js";
 import {
   describeCronExpression,
@@ -33,25 +33,8 @@ import {
 import { getState, setState, useStore } from "../../state/store.js";
 import { SessionAvatar } from "../common/AvatarView.js";
 import { AppSelect } from "../common/AppSelect.js";
+import { DialogCloseButton, DialogHeader, dismissOnBackdrop, dismissOnNativeBackdrop } from "../common/DialogControls.js";
 import { getMemoryCategoryLabelKey } from "../common/SharedPanels.js";
-
-function handleDialogOutsideFallback(
-  event: ReactMouseEvent<HTMLDialogElement>,
-  dialog: HTMLDialogElement | null
-) {
-  if (!dialog || typeof HTMLDialogElement === "undefined") return;
-  if ("closedBy" in HTMLDialogElement.prototype) return;
-  if (event.target !== dialog) return;
-  const rect = dialog.getBoundingClientRect();
-  const isDialogContent =
-    rect.top <= event.clientY &&
-    event.clientY <= rect.top + rect.height &&
-    rect.left <= event.clientX &&
-    event.clientX <= rect.left + rect.width;
-  if (!isDialogContent) {
-    dialog.close();
-  }
-}
 
 export function SecondaryModals() {
   const searchModalOpen = useStore((s) => s.searchModalOpen);
@@ -414,6 +397,28 @@ export function SecondaryModals() {
       ? imageLightbox.alt
       : `${imageLightbox.alt || "generated"}.png`;
 
+  const dismissSearch = () => setState({ searchModalOpen: false });
+  const dismissMemory = () => setState((prev) => ({
+    botMemoryModal: { ...prev.botMemoryModal, open: false },
+  }));
+  const dismissSchedule = () => setState({ scheduleModalOpen: false, editingScheduleId: null });
+  const dismissLightbox = () => setState({ imageLightbox: { open: false, url: "", alt: "" } });
+  const dismissCloud = () => setState((prev) => ({
+    cloudAccountModal: { ...prev.cloudAccountModal, open: false },
+  }));
+  const dismissPairing = () => setState((prev) => ({
+    desktopPairingModal: { ...prev.desktopPairingModal, open: false },
+  }));
+  const dismissHtmlPreview = () => {
+    if (typeof htmlPreviewDialogRef.current?.close === "function") {
+      htmlPreviewDialogRef.current.close();
+      return;
+    }
+    teardownPreviewIframe(htmlPreviewFrameRef.current);
+    setState((prev) => ({ htmlPreviewModal: { ...prev.htmlPreviewModal, open: false } }));
+  };
+  const dismissShortcuts = () => setState({ shortcutsDialogOpen: false });
+
   return (
     <>
       {/* ==================== SEARCH COMMAND PALETTE MODAL ==================== */}
@@ -421,12 +426,11 @@ export function SecondaryModals() {
         id="search-modal-backdrop"
         className="modal-backdrop"
         hidden={!searchModalOpen}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) setState({ searchModalOpen: false });
-        }}
+        onClick={dismissOnBackdrop(dismissSearch)}
       >
         <div className="search-palette-modal" role="dialog" aria-modal="true" aria-label={t("common.search")}>
           <div className="search-palette-top">
+            <DialogCloseButton id="close-search-modal-btn" className="modal-close-btn is-inline" onDismiss={dismissSearch} />
             <svg className="search-palette-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <circle cx="9" cy="9" r="5.6" stroke="currentColor" strokeWidth="1.6" />
               <path
@@ -527,13 +531,7 @@ export function SecondaryModals() {
         id="bot-memory-modal-backdrop"
         className="modal-backdrop"
         hidden={!botMemoryModal.open}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            setState((prev) => ({
-              botMemoryModal: { ...prev.botMemoryModal, open: false },
-            }));
-          }
-        }}
+        onClick={dismissOnBackdrop(dismissMemory)}
       >
         <div
           className="compact-dialog"
@@ -543,9 +541,11 @@ export function SecondaryModals() {
             botMemoryModal.memoryId ? t("memory.modalEditTitle") : t("memory.modalCreateTitle")
           }
         >
-          <h3 className="compact-dialog-title">
-            {botMemoryModal.memoryId ? t("memory.modalEditTitle") : t("memory.modalCreateTitle")}
-          </h3>
+          <DialogHeader closeId="close-bot-memory-modal-btn" onDismiss={dismissMemory}>
+            <h3 className="compact-dialog-title">
+              {botMemoryModal.memoryId ? t("memory.modalEditTitle") : t("memory.modalCreateTitle")}
+            </h3>
+          </DialogHeader>
           <input
             id="bot-memory-modal-name-input"
             type="text"
@@ -594,11 +594,7 @@ export function SecondaryModals() {
               id="cancel-bot-memory-modal-btn"
               type="button"
               className="settings-pill-btn"
-              onClick={() =>
-                setState((prev) => ({
-                  botMemoryModal: { ...prev.botMemoryModal, open: false },
-                }))
-              }
+              onClick={dismissMemory}
             >
               {t("common.cancel")}
             </button>
@@ -619,11 +615,7 @@ export function SecondaryModals() {
         id="schedule-modal-backdrop"
         className="modal-backdrop"
         hidden={!scheduleModalOpen}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            setState({ scheduleModalOpen: false, editingScheduleId: null });
-          }
-        }}
+        onClick={dismissOnBackdrop(dismissSchedule)}
       >
         <div
           className="compact-dialog"
@@ -633,9 +625,11 @@ export function SecondaryModals() {
             editingScheduleId ? t("schedule.modalEditTitle") : t("schedule.modalCreateTitle")
           }
         >
-          <h3 className="compact-dialog-title">
-            {editingScheduleId ? t("schedule.modalEditTitle") : t("schedule.modalCreateTitle")}
-          </h3>
+          <DialogHeader closeId="close-schedule-modal-btn" onDismiss={dismissSchedule}>
+            <h3 className="compact-dialog-title">
+              {editingScheduleId ? t("schedule.modalEditTitle") : t("schedule.modalCreateTitle")}
+            </h3>
+          </DialogHeader>
           <input
             id="sched-title-input"
             type="text"
@@ -791,7 +785,7 @@ export function SecondaryModals() {
               id="cancel-sched-modal-btn"
               type="button"
               className="settings-pill-btn"
-              onClick={() => setState({ scheduleModalOpen: false, editingScheduleId: null })}
+              onClick={dismissSchedule}
             >
               {t("common.cancel")}
             </button>
@@ -815,12 +809,9 @@ export function SecondaryModals() {
         aria-modal="true"
         aria-label={t("actions.imagePreviewAlt")}
         hidden={!imageLightbox.open}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            setState({ imageLightbox: { open: false, url: "", alt: "" } });
-          }
-        }}
+        onClick={dismissOnBackdrop(dismissLightbox)}
       >
+        <DialogCloseButton id="close-lightbox-btn" className="screen-exit-btn" label={t("lightbox.closePreviewAria")} onDismiss={dismissLightbox} />
         <div className="lightbox-top-actions">
           <a
             id="download-lightbox-btn"
@@ -830,22 +821,6 @@ export function SecondaryModals() {
           >
             {t("lightbox.downloadOriginal")}
           </a>
-          <button
-            id="close-lightbox-btn"
-            type="button"
-            className="screen-exit-btn"
-            aria-label={t("lightbox.closePreviewAria")}
-            onClick={() => setState({ imageLightbox: { open: false, url: "", alt: "" } })}
-          >
-            <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path
-                d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
         </div>
         <img
           id="lightbox-img"
@@ -863,8 +838,9 @@ export function SecondaryModals() {
         className="html-preview-dialog"
         closedby="any"
         aria-labelledby="html-preview-dialog-title"
-        onClose={() => {
-          if (htmlPreviewDialogRef.current) htmlPreviewDialogRef.current.returnValue = "";
+        onClose={(event) => {
+          if (event.currentTarget.open) return;
+          event.currentTarget.returnValue = "";
           teardownPreviewIframe(htmlPreviewFrameRef.current);
           if (htmlPreviewModal.open) {
             setState((prev) => ({
@@ -872,11 +848,12 @@ export function SecondaryModals() {
             }));
           }
         }}
-        onClick={(e) => handleDialogOutsideFallback(e, htmlPreviewDialogRef.current)}
+        onClick={dismissOnNativeBackdrop(dismissHtmlPreview)}
       >
         <div className="html-preview-dialog-shell">
           <div className="html-preview-dialog-header">
             <div className="html-preview-dialog-title-group">
+              <DialogCloseButton id="close-html-preview-dialog-btn" className="modal-close-btn is-inline" label={t("lightbox.closePreviewAria")} onDismiss={dismissHtmlPreview} />
               <h2 id="html-preview-dialog-title" className="html-preview-dialog-title">
                 {htmlPreviewModal.badgeLabel || t("actions.htmlPreviewBadge")}
               </h2>
@@ -1039,23 +1016,6 @@ export function SecondaryModals() {
               >
                 {t("card.previewDownload")}
               </button>
-
-              <button
-                id="close-html-preview-dialog-btn"
-                type="button"
-                className="modal-close-btn html-preview-close-btn"
-                aria-label={t("lightbox.closePreviewAria")}
-                onClick={() => htmlPreviewDialogRef.current?.close()}
-              >
-                <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path
-                    d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </button>
             </div>
           </div>
 
@@ -1097,35 +1057,21 @@ export function SecondaryModals() {
         className="shortcuts-help-dialog"
         closedby="any"
         aria-labelledby="shortcuts-dialog-title"
-        onClose={() => {
-          if (shortcutsDialogRef.current) shortcutsDialogRef.current.returnValue = "";
+        onClose={(event) => {
+          if (event.currentTarget.open) return;
+          event.currentTarget.returnValue = "";
           if (shortcutsDialogOpen) {
             setState({ shortcutsDialogOpen: false });
           }
         }}
-        onClick={(e) => handleDialogOutsideFallback(e, shortcutsDialogRef.current)}
+        onClick={dismissOnNativeBackdrop(dismissShortcuts)}
       >
         <div className="shortcuts-dialog-shell">
-          <div className="shortcuts-dialog-header">
+          <div className="compact-dialog-header">
+            <DialogCloseButton id="close-shortcuts-dialog-btn" label={t("shortcuts.closeAria")} onDismiss={dismissShortcuts} />
             <h2 id="shortcuts-dialog-title" className="shortcuts-dialog-title">
               {t("shortcuts.title")}
             </h2>
-            <button
-              id="close-shortcuts-dialog-btn"
-              type="button"
-              className="modal-close-btn"
-              aria-label={t("shortcuts.closeAria")}
-              onClick={() => shortcutsDialogRef.current?.close()}
-            >
-              <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path
-                  d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
           </div>
           <div className="shortcuts-dialog-body">
             <div className="shortcuts-section-label">{t("shortcuts.sectionNav")}</div>
@@ -1171,13 +1117,7 @@ export function SecondaryModals() {
         id="cloud-account-modal"
         className="modal-backdrop"
         hidden={!cloudAccountModal.open}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            setState((prev) => ({
-              cloudAccountModal: { ...prev.cloudAccountModal, open: false },
-            }));
-          }
-        }}
+        onClick={dismissOnBackdrop(dismissCloud)}
       >
         <div
           className="compact-dialog cloud-account-dialog"
@@ -1185,31 +1125,11 @@ export function SecondaryModals() {
           aria-modal="true"
           aria-label={t("cloudModal.title")}
         >
-          <div className="vault-header-row">
+          <DialogHeader closeId="close-cloud-account-modal-btn" onDismiss={dismissCloud}>
             <h3 className="compact-dialog-title" id="cloud-account-modal-title">
               {t("cloudModal.title")}
             </h3>
-            <button
-              id="close-cloud-account-modal-btn"
-              type="button"
-              className="modal-close-btn"
-              aria-label={t("common.close")}
-              onClick={() =>
-                setState((prev) => ({
-                  cloudAccountModal: { ...prev.cloudAccountModal, open: false },
-                }))
-              }
-            >
-              <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path
-                  d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
-          </div>
+          </DialogHeader>
           <input id="cloud-account-id-input" type="hidden" value={cloudAccountModal.id} readOnly />
           <label className="onboarding-field">
             <span>{t("cloudModal.urlLabel")}</span>
@@ -1362,11 +1282,7 @@ export function SecondaryModals() {
               id="cancel-cloud-account-btn"
               type="button"
               className="settings-pill-btn"
-              onClick={() =>
-                setState((prev) => ({
-                  cloudAccountModal: { ...prev.cloudAccountModal, open: false },
-                }))
-              }
+              onClick={dismissCloud}
             >
               {t("common.cancel")}
             </button>
@@ -1387,13 +1303,7 @@ export function SecondaryModals() {
         id="desktop-pairing-modal"
         className="modal-backdrop"
         hidden={!desktopPairingModal.open}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            setState((prev) => ({
-              desktopPairingModal: { ...prev.desktopPairingModal, open: false },
-            }));
-          }
-        }}
+        onClick={dismissOnBackdrop(dismissPairing)}
       >
         <div
           className="compact-dialog"
@@ -1401,7 +1311,9 @@ export function SecondaryModals() {
           aria-modal="true"
           aria-label={t("pairingModal.aria")}
         >
-          <h3 className="compact-dialog-title">{t("pairing.title")}</h3>
+          <DialogHeader closeId="desktop-pairing-dismiss-btn" onDismiss={dismissPairing}>
+            <h3 className="compact-dialog-title">{t("pairing.title")}</h3>
+          </DialogHeader>
           <p className="settings-row-sub" id="desktop-pairing-device-meta">
             {desktopPairingModal.deviceName
               ? t("pairingModal.withDevice", { device: desktopPairingModal.deviceName })
@@ -1428,11 +1340,7 @@ export function SecondaryModals() {
               id="desktop-pairing-close-btn"
               type="button"
               className="settings-blue-pill"
-              onClick={() =>
-                setState((prev) => ({
-                  desktopPairingModal: { ...prev.desktopPairingModal, open: false },
-                }))
-              }
+              onClick={dismissPairing}
             >
               {t("pairingModal.gotItBtn")}
             </button>

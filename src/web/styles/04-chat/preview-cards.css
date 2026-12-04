@@ -419,12 +419,6 @@
   gap: 8px;
 }
 
-.html-preview-close-btn {
-  position: static;
-  width: 28px;
-  height: 28px;
-}
-
 .html-preview-dialog-body {
   flex: 1;
   min-height: 0;

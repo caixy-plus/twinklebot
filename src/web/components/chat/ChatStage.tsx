@@ -52,6 +52,7 @@ import {
   type StreamItem,
 } from "../../state/store.js";
 import { AvatarNode, MascotSvg, SessionAvatar } from "../common/AvatarView.js";
+import { DialogCloseButton, dismissOnBackdrop } from "../common/DialogControls.js";
 import { UiIcon } from "../common/Icon.js";
 import { NetworkStatusBanner } from "../common/NetworkStatusBanner.js";
 import { TraceEventsList } from "../common/SharedPanels.js";
@@ -106,6 +107,7 @@ export function ChatStage({
     setState((prev) => ({
       botExchangeSheet: { ...prev.botExchangeSheet, open: false },
     }));
+  const closeTraceDrawer = () => setState({ traceDrawerOpen: false });
   const exchangeAnim = useAnimatedSheet(botExchangeSheet.open, closeExchangeSheet, { axis: "y" });
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const newChatInputRef = useRef<HTMLInputElement | null>(null);
@@ -990,7 +992,7 @@ export function ChatStage({
         <div
           className="exchange-sheet-backdrop"
           id="exchange-sheet-backdrop"
-          onClick={closeExchangeSheet}
+          onClick={dismissOnBackdrop(closeExchangeSheet)}
         />
         <div ref={exchangeAnim.panelRef} className="exchange-sheet-panel">
           <div
@@ -999,6 +1001,11 @@ export function ChatStage({
             {...exchangeAnim.handleProps}
           />
           <div className="exchange-sheet-header">
+            <DialogCloseButton
+              id="close-exchange-sheet-btn"
+              className="modal-close-btn is-inline"
+              onDismiss={closeExchangeSheet}
+            />
             <div className="exchange-participants-bar" id="exchange-participants-bar">
               {botExchangeSheet.participants.map((p: any, i: number) => (
                 <Fragment key={p.id || p.title || i}>
@@ -1020,27 +1027,6 @@ export function ChatStage({
                 </Fragment>
               ))}
             </div>
-            <button
-              id="close-exchange-sheet-btn"
-              type="button"
-              className="modal-close-btn"
-              style={{ position: "static" }}
-              aria-label={t("common.close")}
-              onClick={() =>
-                setState((prev) => ({
-                  botExchangeSheet: { ...prev.botExchangeSheet, open: false },
-                }))
-              }
-            >
-              <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path
-                  d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
           </div>
           <div id="exchange-messages-list" className="exchange-messages-list">
             {botExchangeSheet.messages.map((m: any, idx: number) => (
@@ -1072,61 +1058,47 @@ export function ChatStage({
         <div
           className="exchange-sheet-backdrop"
           id="trace-drawer-backdrop"
-          onClick={() => setState({ traceDrawerOpen: false })}
+          onClick={dismissOnBackdrop(closeTraceDrawer)}
         />
         <div className="exchange-sheet-panel trace-drawer-panel">
           <div className="exchange-sheet-header">
+            <DialogCloseButton
+              id="close-trace-drawer-btn"
+              className="modal-close-btn is-inline"
+              onDismiss={closeTraceDrawer}
+            />
             <div className="exchange-participants-bar">
               <span>{t("chat.traceDrawerTitle")}</span>
               <span className="route-mini-tag" id="trace-drawer-count-badge">
                 {t("chat.traceStepsCount", { count: stepCount })}
               </span>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <button
-                id="open-full-billing-btn"
-                type="button"
-                className="settings-pill-btn"
-                style={{ fontSize: "12px", padding: "4px 10px" }}
-                onClick={() => {
-                  setState({ traceDrawerOpen: false });
-                  openSettingsModal("usage");
-                }}
+            <button
+              id="open-full-billing-btn"
+              type="button"
+              className="settings-pill-btn"
+              style={{ fontSize: "12px", padding: "4px 10px" }}
+              onClick={() => {
+                closeTraceDrawer();
+                openSettingsModal("usage");
+              }}
+            >
+              <span>{t("chat.globalUsageBtn")}</span>
+              <svg
+                className="icon-svg inline-ui-icon"
+                viewBox="0 0 20 20"
+                fill="none"
+                aria-hidden="true"
               >
-                <span>{t("chat.globalUsageBtn")}</span>
-                <svg
-                  className="icon-svg inline-ui-icon"
-                  viewBox="0 0 20 20"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M7.8 5.2L12.6 10L7.8 14.8"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-              <button
-                id="close-trace-drawer-btn"
-                type="button"
-                className="modal-close-btn"
-                style={{ position: "static" }}
-                aria-label={t("common.close")}
-                onClick={() => setState({ traceDrawerOpen: false })}
-              >
-                <svg className="icon-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path
-                    d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </button>
-            </div>
+                <path
+                  d="M7.8 5.2L12.6 10L7.8 14.8"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
           </div>
 
           <div

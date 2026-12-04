@@ -12,6 +12,7 @@ import { parseModelsCsv } from "../../state/helpers.js";
 import { useStore } from "../../state/store.js";
 import { StatusText } from "../common/Icon.js";
 import { AppSelect } from "../common/AppSelect.js";
+import { DialogHeader, dismissOnBackdrop } from "../common/DialogControls.js";
 
 const ONBOARDING_PROVIDER_KEYS = [
   "gemini",
@@ -22,6 +23,7 @@ const ONBOARDING_PROVIDER_KEYS = [
 
 export function OnboardingOverlay() {
   const required = useStore((s) => Boolean(s.settings?.onboardingRequired));
+  const accountEpoch = useStore((s) => s.accountEpoch);
   const gcpVertexActive = useStore((s) => Boolean(s.settings?.gcpVertexActive));
   const blockedVertexReason = useStore((s) => String(s.settings?.blockedVertexReason || ""));
   const diagnostics = useStore((s) => s.diagnostics);
@@ -49,23 +51,39 @@ export function OnboardingOverlay() {
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [testing, setTesting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [dismissedEpoch, setDismissedEpoch] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<{ text: string; kind: "info" | "ok" | "error" }>({
     text: "",
     kind: "info",
   });
   const oauthPollRef = useRef<number | null>(null);
+  const oauthAttemptRef = useRef(0);
 
   const stopOAuthPolling = () => {
+    oauthAttemptRef.current += 1;
     if (oauthPollRef.current !== null) {
       window.clearInterval(oauthPollRef.current);
       oauthPollRef.current = null;
     }
+    setOauthBusy(false);
     setOauthWaiting(false);
     setOauthAuthorizeUrl("");
   };
 
+  const dismissOnboarding = () => {
+    if (submitting) return;
+    stopOAuthPolling();
+    setApiKey("");
+    setDismissedEpoch(accountEpoch);
+  };
+
+  useEffect(() => {
+    if (!required) setDismissedEpoch(null);
+  }, [required]);
+
   useEffect(() => {
     return () => {
+      oauthAttemptRef.current += 1;
       if (oauthPollRef.current !== null) {
         window.clearInterval(oauthPollRef.current);
         oauthPollRef.current = null;
@@ -112,6 +130,7 @@ export function OnboardingOverlay() {
 
   const handleOAuthLogin = async () => {
     stopOAuthPolling();
+    const attempt = oauthAttemptRef.current;
     setOauthBusy(true);
     setFeedback({ text: "", kind: "info" });
     try {
@@ -122,6 +141,7 @@ export function OnboardingOverlay() {
           name: name.trim() || undefined,
         }),
       });
+      if (attempt !== oauthAttemptRef.current) return;
       const authUrl = String(started.authorizeUrl || "");
       setOauthAuthorizeUrl(authUrl);
       if (authUrl) {
@@ -139,6 +159,7 @@ export function OnboardingOverlay() {
           const st = await apiJson(
             `/api/providers/openai-oauth/status?providerId=${encodeURIComponent(onboardingOAuthPid)}&state=${encodeURIComponent(pollState)}`
           );
+          if (attempt !== oauthAttemptRef.current) return;
           if (st?.flow?.status === "connected" || (st?.oauth?.connected && !st?.flow)) {
             stopOAuthPolling();
             setOauthConnected(true);
@@ -164,9 +185,11 @@ export function OnboardingOverlay() {
         }
       }, 1500);
     } catch (err: any) {
-      setFeedback({ text: `❌ ${err.message}`, kind: "error" });
+      if (attempt === oauthAttemptRef.current) {
+        setFeedback({ text: `❌ ${err.message}`, kind: "error" });
+      }
     } finally {
-      setOauthBusy(false);
+      if (attempt === oauthAttemptRef.current) setOauthBusy(false);
     }
   };
 
@@ -253,7 +276,8 @@ export function OnboardingOverlay() {
       role="dialog"
       aria-modal="true"
       aria-label={t("onboarding.dialogAria")}
-      hidden={!required}
+      hidden={!required || dismissedEpoch === accountEpoch}
+      onClick={dismissOnBackdrop(dismissOnboarding)}
     >
       <div className="onboarding-card">
         <div className="onboarding-header">
@@ -266,7 +290,9 @@ export function OnboardingOverlay() {
               width: "100%",
             }}
           >
-            <div className="onboarding-badge">TwinkleBot</div>
+            <DialogHeader closeId="onboarding-close-btn" disabled={submitting} onDismiss={dismissOnboarding}>
+              <div className="onboarding-badge">TwinkleBot</div>
+            </DialogHeader>
             <AppSelect
               id="onboarding-language-select"
               className="settings-select"

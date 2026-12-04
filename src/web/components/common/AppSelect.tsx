@@ -16,6 +16,7 @@ import {
 import { createPortal } from "react-dom";
 import { isMobileAppTarget, isNativeMobileContainer } from "../../mobile-bridge.js";
 import { useI18n } from "../../services/i18n.js";
+import { DialogCloseButton, dismissOnBackdrop } from "./DialogControls.js";
 
 export interface AppSelectOption {
   value: string;
@@ -483,11 +484,7 @@ export function AppSelect({
           <div
             id="app-select-overlay"
             className={`app-select-backdrop${useSheet ? " is-sheet" : " is-popover"}`}
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                closePicker();
-              }
-            }}
+            onClick={dismissOnBackdrop(closePicker)}
           >
             {useSheet ? (
               <div
@@ -499,15 +496,12 @@ export function AppSelect({
               >
                 <div className="app-select-sheet-grab" aria-hidden="true" />
                 <div className="app-select-sheet-header">
+                  <DialogCloseButton
+                    className="modal-close-btn is-inline"
+                    label={t("common.closePicker")}
+                    onDismiss={closePicker}
+                  />
                   <div className="app-select-sheet-title">{resolvedTitle}</div>
-                  <button
-                    type="button"
-                    className="app-select-sheet-close"
-                    aria-label={t("common.closePicker")}
-                    onClick={closePicker}
-                  >
-                    ✕
-                  </button>
                 </div>
                 <div
                   ref={listRef}

@@ -87,6 +87,15 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       assert.equal(admins[0].pinned, true, "Admin bot must be pinned");
       const rawFiles = fs.readdirSync(path.join(ws.dataDir, "sessions")).filter((f) => f.endsWith(".json") && !f.endsWith(".history.json"));
       assert.ok(rawFiles.length >= 1, "Admin session JSON must be persisted to disk");
+
+      await chrome!.click("#onboarding-close-btn");
+      await chrome!.waitFor(`document.querySelector('#onboarding-overlay')?.hidden`);
+      await chrome!.reload();
+      await chrome!.waitFor(`document.querySelector('#onboarding-overlay')?.hidden === false`);
+      await chrome!.evalJs(`document.querySelector('#onboarding-overlay').click()`);
+      await chrome!.waitFor(`document.querySelector('#onboarding-overlay')?.hidden`);
+      await chrome!.reload();
+      await chrome!.waitFor(`document.querySelector('#onboarding-overlay')?.hidden === false`);
     },
     { getChrome: () => chrome }
   );

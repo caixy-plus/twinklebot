@@ -49,6 +49,7 @@ import {
 } from "../../state/store.js";
 import { MascotSvg, SessionAvatar } from "../common/AvatarView.js";
 import { AppSelect } from "../common/AppSelect.js";
+import { DialogCloseButton } from "../common/DialogControls.js";
 import { PersonaEditor } from "../common/PersonaEditor.js";
 import {
   BotMemoriesList,
@@ -499,6 +500,11 @@ export function RightInspector({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="avatar-editor-header">
+              <DialogCloseButton
+                id="close-avatar-editor-btn"
+                className="modal-close-btn is-inline"
+                onDismiss={closeAllPopovers}
+              />
               <div className="avatar-source-tabs" role="tablist" aria-label={t("inspector.avatarSourceAria")}>
                 {(
                   [

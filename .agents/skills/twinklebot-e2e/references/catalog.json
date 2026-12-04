@@ -808,6 +808,7 @@
       "compiledFile": "e2e/p1-mobile-ux-and-gestures.e2e.js",
       "sourceGlobs": [
         "src/web/components/common/AppSelect.tsx",
+        "src/web/components/common/DialogControls.tsx",
         "src/web/components/common/PersonaEditor.tsx",
         "src/web/components/mobile/MobileSheets.tsx",
         "src/web/mobile-bridge.ts",
@@ -897,6 +898,7 @@
         "src/web/components/modals/SettingsModal.tsx",
         "src/web/components/common/SharedPanels.tsx",
         "src/web/components/common/ConfirmDialog.tsx",
+        "src/web/components/common/DialogControls.tsx",
         "src/web/components/common/Toast.tsx",
         "src/web/ssr-entry.tsx",
         "src/web/styles/05-modals/settings-modal.css",

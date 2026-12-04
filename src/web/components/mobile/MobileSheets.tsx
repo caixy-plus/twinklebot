@@ -57,6 +57,7 @@ import {
 } from "../../state/store.js";
 import { AvatarNode, MascotSvg } from "../common/AvatarView.js";
 import { AppSelect } from "../common/AppSelect.js";
+import { DialogCloseButton, DialogHeader, dismissOnBackdrop } from "../common/DialogControls.js";
 import { PersonaEditor } from "../common/PersonaEditor.js";
 import { StatusText, UiIcon } from "../common/Icon.js";
 import {
@@ -123,6 +124,7 @@ export function MobileSheets() {
     setState((prev) => ({
       mobileSheets: { ...prev.mobileSheets, botEditorOpen: false },
     }));
+  const closePairing = () => setState({ mobilePairModalOpen: false });
 
   const inspectorAnim = useAnimatedSheet(mobileSheets.inspectorOpen, closeInspector, { axis: "y" });
   const settingsAnim = useAnimatedSheet(mobileSheets.settingsOpen, closeSettings, {
@@ -139,6 +141,9 @@ export function MobileSheets() {
 
   const [manualIp, setManualIp] = useState("");
   const [lanRetrying, setLanRetrying] = useState(false);
+  const closeLanOffline = () => {
+    if (!lanRetrying) dismissLanOfflineModal();
+  };
   const [pairCode, setPairCode] = useState("");
   const [qrScanning, setQrScanning] = useState(false);
   const [mobileAvatarTab, setMobileAvatarTab] = useState<"bot" | "generate" | "upload">("bot");
@@ -471,9 +476,7 @@ export function MobileSheets() {
         aria-modal="true"
         aria-label={t("mobile.inspectorAria")}
         hidden={inspectorAnim.hidden}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) closeInspector();
-        }}
+        onClick={dismissOnBackdrop(closeInspector)}
       >
         <div ref={inspectorAnim.panelRef} className="mobile-sheet-panel">
           <div
@@ -481,7 +484,8 @@ export function MobileSheets() {
             aria-hidden="true"
             {...inspectorAnim.handleProps}
           />
-          <div className="mobile-sheet-header">
+          <div className="mobile-sheet-header is-dialog-header">
+            <DialogCloseButton id="mobile-inspector-close-btn" onDismiss={closeInspector} />
             <h2 className="mobile-sheet-title" id="mobile-inspector-title">
               {activeSession?.title || t("mobile.inspectorAria")}
             </h2>
@@ -826,6 +830,7 @@ export function MobileSheets() {
         aria-modal="true"
         aria-label={t("mobile.settingsAria")}
         hidden={settingsAnim.hidden}
+        onClick={dismissOnBackdrop(closeSettings)}
       >
         <div
           ref={(node) => {
@@ -835,17 +840,8 @@ export function MobileSheets() {
           className="mobile-sheet-panel"
           {...settingsAnim.handleProps}
         >
-          <div className="mobile-sheet-header">
-            <button
-              id="mobile-settings-close-btn"
-              type="button"
-              className="mobile-circle-btn"
-              title={t("common.back")}
-              aria-label={t("common.back")}
-              onClick={closeSettings}
-            >
-              <UiIcon name="chevron-left" />
-            </button>
+          <div className="mobile-sheet-header is-dialog-header">
+            <DialogCloseButton id="mobile-settings-close-btn" onDismiss={closeSettings} />
             <h2 className="mobile-sheet-title">{t("mobile.settingsTitle")}</h2>
           </div>
 
@@ -1138,13 +1134,12 @@ export function MobileSheets() {
         aria-modal="true"
         aria-label={t("mobile.nodeSheetAria")}
         hidden={nodeAnim.hidden}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) closeNode();
-        }}
+        onClick={dismissOnBackdrop(closeNode)}
       >
         <div ref={nodeAnim.panelRef} className="mobile-sheet-panel">
           <div className="mobile-sheet-handle" aria-hidden="true" {...nodeAnim.handleProps} />
-          <div className="mobile-sheet-header is-centered">
+          <div className="mobile-sheet-header is-dialog-header">
+            <DialogCloseButton id="mobile-node-close-btn" onDismiss={closeNode} />
             <h2 className="mobile-sheet-title">{t("mobile.nodeSwitchTitle")}</h2>
           </div>
 
@@ -1414,14 +1409,21 @@ export function MobileSheets() {
       </div>
 
       {/* ==================== MOBILE PAIR CODE MODAL ==================== */}
-      <div id="mobile-pair-modal" className="modal-backdrop" hidden={!mobilePairModalOpen || gateOpen}>
+      <div
+        id="mobile-pair-modal"
+        className="modal-backdrop"
+        hidden={!mobilePairModalOpen || gateOpen}
+        onClick={dismissOnBackdrop(closePairing)}
+      >
         <div
           className="compact-dialog"
           role="dialog"
           aria-modal="true"
           aria-label={t("mobile.pairModalAria")}
         >
-          <h3 className="compact-dialog-title">{t("mobile.pairModalTitle")}</h3>
+          <DialogHeader closeId="mobile-pair-close-btn" onDismiss={closePairing}>
+            <h3 className="compact-dialog-title">{t("mobile.pairModalTitle")}</h3>
+          </DialogHeader>
           <p className="settings-row-sub" id="mobile-pair-target-name">
             {pendingPairingDevice
               ? t("gate.pairPromptWithHost", {
@@ -1467,7 +1469,7 @@ export function MobileSheets() {
               id="mobile-pair-cancel-btn"
               type="button"
               className="settings-pill-btn"
-              onClick={() => setState({ mobilePairModalOpen: false })}
+              onClick={closePairing}
             >
               {t("common.cancel")}
             </button>
@@ -1488,11 +1490,7 @@ export function MobileSheets() {
         id="mobile-lan-offline-modal"
         className="modal-backdrop"
         hidden={!lanOfflineModalShown}
-        onClick={(e) => {
-          if (e.target === e.currentTarget && !lanRetrying) {
-            dismissLanOfflineModal();
-          }
-        }}
+        onClick={dismissOnBackdrop(closeLanOffline)}
       >
         <div
           className="compact-dialog"
@@ -1500,19 +1498,13 @@ export function MobileSheets() {
           aria-modal="true"
           aria-label={t("mobile.lanOfflineAria")}
         >
-          <div className="compact-dialog-header">
+          <DialogHeader
+            closeId="mobile-lan-offline-close-btn"
+            onDismiss={closeLanOffline}
+            disabled={lanRetrying}
+          >
             <h3 className="compact-dialog-title">{t("mobile.lanOfflineTitle")}</h3>
-            <button
-              id="mobile-lan-offline-close-btn"
-              type="button"
-              className="modal-close-btn"
-              aria-label={t("common.close")}
-              disabled={lanRetrying}
-              onClick={() => dismissLanOfflineModal()}
-            >
-              ×
-            </button>
-          </div>
+          </DialogHeader>
           <p className="settings-row-sub">
             {t("mobile.lanOfflineDesc")}
           </p>
@@ -1565,23 +1557,15 @@ export function MobileSheets() {
         aria-modal="true"
         aria-label={t("mobile.botEditorAria")}
         hidden={botEditorAnim.hidden}
+        onClick={dismissOnBackdrop(closeBotEditor)}
       >
         <div
           ref={botEditorAnim.panelRef}
           className="mobile-sheet-panel"
           {...botEditorAnim.handleProps}
         >
-          <div className="mobile-sheet-header">
-            <button
-              id="mobile-bot-editor-close-btn"
-              type="button"
-              className="mobile-circle-btn"
-              title={t("common.back")}
-              aria-label={t("common.back")}
-              onClick={closeBotEditor}
-            >
-              <UiIcon name="chevron-left" />
-            </button>
+          <div className="mobile-sheet-header is-dialog-header">
+            <DialogCloseButton id="mobile-bot-editor-close-btn" onDismiss={closeBotEditor} />
             <h2 className="mobile-sheet-title" id="mobile-bot-editor-title">
               {isEditBot ? t("mobile.botEditTitle") : t("mobile.botCreateTitle")}
             </h2>
