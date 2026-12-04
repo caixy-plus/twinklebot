@@ -5,25 +5,25 @@
   "otaChannelTag": "ota-channel",
   "shells": {
     "desktop": {
-      "version": "1.1.1",
+      "version": "1.1.2",
       "minVersionForOta": "1.0.7",
       "minVersionForCoreOta": "1.0.7"
     },
     "android": {
-      "version": "1.1.1",
-      "buildCode": 12,
-      "minVersionForOta": "1.1.1",
-      "minBuildCodeForOta": 12
+      "version": "1.1.2",
+      "buildCode": 13,
+      "minVersionForOta": "1.1.2",
+      "minBuildCodeForOta": 13
     },
     "ios": {
-      "version": "1.1.1",
-      "buildCode": 12,
-      "minVersionForOta": "1.1.1",
-      "minBuildCodeForOta": 12
+      "version": "1.1.2",
+      "buildCode": 13,
+      "minVersionForOta": "1.1.2",
+      "minBuildCodeForOta": 13
     }
   },
   "backend": {
-    "version": "1.1.1",
+    "version": "1.1.2",
     "minCompatibleVersion": "1.0.0",
     "apiCapabilities": [
       "core-v1",
