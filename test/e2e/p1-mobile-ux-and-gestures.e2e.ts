@@ -210,6 +210,13 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
     async ({ setEvidence }) => {
       ws.store.ensureAdminBot();
       const mobBot = ws.store.createSession({ title: "MobLayoutBot" });
+      const shortNameBot = ws.store.createSession({ title: "维斯" });
+      const longNameBot = ws.store.createSession({ title: "移动端占位符宽度回归测试长名称 Bot" });
+      const group = ws.store.createSession({
+        title: "移动端输入栏群聊测试",
+        type: "group",
+        memberBotIds: [shortNameBot.id, longNameBot.id],
+      });
       // Seed long table, long code block, and max_steps card to stress mobile horizontal overflow!
       ws.store.appendEvent(mobBot.id, { type: "user", text: "测试移动端宽内容与点击操作栏" });
       ws.store.appendEvent(mobBot.id, {
@@ -472,6 +479,44 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
 
       await tab.click("#exit-fullscreen-btn");
       await tab.waitFor(`document.querySelector('#bot-screen-overlay')?.hidden`, 4000);
+
+      // Keep the hint and empty composer height consistent when switching Bots.
+      await tab.setViewport({ width: 360, height: 667, deviceScaleFactor: 2, mobile: true, touch: true });
+      const heightExpr = `document.querySelector('#message-form').getBoundingClientRect().height`;
+      const selectChat = async (id: string, title: string) => {
+        await tab.selectOption("#session-select", id);
+        await tab.waitFor(
+          `document.querySelector('#header-bot-name')?.textContent.trim() === ${JSON.stringify(title)}`,
+          4000
+        );
+      };
+      const placeholder = () => tab.evalJs<string>(`document.querySelector('#message-input').placeholder`);
+      await selectChat(shortNameBot.id, shortNameBot.title);
+      assert.equal(await placeholder(), "发吧");
+      await tab.fill("#message-input", "一行");
+      await tab.fill("#message-input", "");
+      const emptyHeight = await tab.evalJs<number>(heightExpr);
+      await selectChat(longNameBot.id, longNameBot.title);
+      assert.equal(await placeholder(), "发吧");
+      await tab.fill("#message-input", "第一行\n第二行\n第三行");
+      await tab.waitFor(`${heightExpr} > ${emptyHeight}`, 4000);
+      await tab.fill("#message-input", "");
+      await tab.waitFor(`${heightExpr} === ${emptyHeight}`, 4000);
+      await selectChat(shortNameBot.id, shortNameBot.title);
+      assert.equal(await tab.evalJs<number>(heightExpr), emptyHeight, "switching chats must not retain an empty draft's height");
+
+      await tab.setViewport({ width: 320, height: 667, deviceScaleFactor: 2, mobile: true, touch: true });
+      await selectChat(group.id, group.title);
+      assert.equal(await placeholder(), "发消息 · @Bot");
+      assert.equal(await tab.evalJs<number>(heightExpr), emptyHeight);
+      assert.ok(await tab.evalJs<boolean>(`(() => {
+        const input = document.querySelector('#message-input');
+        const style = getComputedStyle(input);
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.font = style.fontSize + ' ' + style.fontFamily;
+        const availableWidth = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return ctx.measureText(input.placeholder).width <= availableWidth;
+      })()`), "the group mention hint must fit at 320px");
     },
     { getChrome: () => chrome }
   );
@@ -1437,9 +1482,9 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         4000,
         "mobile installed prompt store skill"
       );
-      await tab.click(
-        `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-danger-text`
-      );
+      const removeDailyBriefing = `#prompt-store-skills-section .skill-row[data-skill-id="daily-briefing"] .skill-pill-btn.is-danger-text`;
+      await tab.waitFor(`Boolean(document.querySelector(${JSON.stringify(removeDailyBriefing)}))`, 4000);
+      await tab.click(removeDailyBriefing);
       await tab.waitFor(
         `Boolean(document.querySelector('#prompt-store-skills-section .skill-remove-confirm button.is-danger'))`,
         4000

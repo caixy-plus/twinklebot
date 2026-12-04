@@ -80,8 +80,12 @@ test("language preference normalization, system locale detection, and interpolat
   assert.equal(resolveEffectiveLocale("system", "en-GB"), "en");
   assert.equal(resolveEffectiveLocale("system", "zh-CN"), "zh-CN");
 
-  assert.equal(t("chat.composerPlaceholder", "en", { name: "Twinkle" }), "Message Twinkle…");
-  assert.equal(t("chat.composerPlaceholder", "zh-CN", { name: "Twinkle" }), "给 Twinkle 发消息…");
+  assert.equal(t("chat.composerPlaceholder", "en"), "Message");
+  assert.equal(t("chat.composerPlaceholder", "zh-CN"), "发吧");
+  assert.equal(t("chat.composerGroupPlaceholder", "en"), "Message · @Bot");
+  assert.equal(t("chat.composerGroupPlaceholder", "zh-CN"), "发消息 · @Bot");
+  assert.equal(t("chat.replyPrefixQuote", "en", { quote: "Twinkle" }), "Reply: Twinkle");
+  assert.equal(t("chat.replyPrefixQuote", "zh-CN", { quote: "Twinkle" }), "回复：Twinkle");
   assert.equal(translateStatusLabel("running", "en"), "Running");
   assert.equal(translateStatusLabel("running", "zh-CN"), "执行中");
   assert.equal(formatLanguageOptionLabel("system", "en"), "Follow System");

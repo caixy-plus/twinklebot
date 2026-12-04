@@ -37,16 +37,15 @@ import { ComposerVaultPopover } from "./ComposerVaultPopover.js";
 
 function syncComposerInputHeight(input: HTMLTextAreaElement | null) {
   if (!input) return;
-  input.style.height = "auto";
+  input.style.height = "";
+  input.style.overflowY = "";
+  if (!input.value) return;
+
   const maxH = 136;
-  const scrollH = Number(input.scrollHeight) || 0;
-  if (scrollH > 0) {
-    input.style.height = `${Math.min(scrollH, maxH)}px`;
-    input.style.overflowY = scrollH > maxH ? "auto" : "hidden";
-  } else {
-    input.style.height = "";
-    input.style.overflowY = "";
-  }
+  const scrollH = input.scrollHeight;
+  if (!scrollH) return;
+  input.style.height = `${Math.min(scrollH, maxH)}px`;
+  input.style.overflowY = scrollH > maxH ? "auto" : "hidden";
 }
 
 export function handleComposerEscapeKey(e?: {
@@ -118,14 +117,10 @@ export function Composer({
   const workingLabel = busy ? getLiveWorkingLabel(sessionStatus, liveThinkingSummary, locale) : "";
   const mobileMode = isMobileViewport();
 
-  const displayName =
-    activeSession?.title && activeSession.title !== "New Session"
-      ? activeSession.title
-      : "Twinkle";
   const placeholder =
     activeSession?.type === "group"
       ? t("chat.composerGroupPlaceholder")
-      : t("chat.composerPlaceholder", { name: displayName });
+      : t("chat.composerPlaceholder");
 
   const hasReply = Boolean(replyTarget || replyQuote);
   const hasQuotes = pendingQuotes.length > 0;

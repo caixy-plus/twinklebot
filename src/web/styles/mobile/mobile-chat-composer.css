@@ -366,8 +366,16 @@ select:not(.sr-only) {
 }
 
 .composer-input {
+  min-inline-size: 0;
   line-height: 1.38;
   padding: 3px 2px;
+}
+
+/* Keep the empty hint on one row without sizing to its text. */
+.composer-input:placeholder-shown {
+  field-sizing: fixed;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 /* Constrain reply anchor pill on narrow 375px screens so left text never clips past viewport */
