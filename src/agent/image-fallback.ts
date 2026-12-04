@@ -5,6 +5,7 @@ import {
   type SupportedImageOutputFormat,
 } from "../lib/image-convert.js";
 import { inferImageMimeType } from "./model.js";
+import { OpenAiImageReferenceError } from "./providers/openai-compat-driver.js";
 import { isProviderUsable, normalizeProvidersConfig } from "./providers/registry.js";
 import { resolveTierModels } from "./router.js";
 import { renderPromptSection } from "./prompt-registry.js";
@@ -497,8 +498,12 @@ export async function executeImageGenerationWithFallback(
         outputFormat: nativeFormat,
       };
     } catch (err: any) {
-      if (signal?.aborted || err?.name === "AbortError") {
+      if (signal?.aborted || err?.name === "AbortError" || err instanceof OpenAiImageReferenceError) {
         throw err;
+      }
+      if (err?.providerErrorCode === "moderation_blocked" ||
+          err?.providerErrorCode === "content_policy_violation") {
+        throw new Error("图片请求未通过 OpenAI 内容审核，请调整提示词或参考图。", { cause: err });
       }
       degraded = true;
       degradedReason = classifyImageDegradeReason(err);

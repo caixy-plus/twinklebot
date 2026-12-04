@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { OPENAI_IMAGE_MODEL_PRESETS } from "../../shared/openai-image-models.js";
 import type {
   BillingCurrency,
   ProviderEntry,
@@ -48,7 +49,7 @@ export const DEFAULT_PROVIDER_PRESETS: Record<string, ProviderPreset> = Object.f
     baseUrl: "https://api.openai.com/v1",
     billingCurrency: "USD",
     models: ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"],
-    imageModels: [],
+    imageModels: [...OPENAI_IMAGE_MODEL_PRESETS],
   }),
   deepseek: Object.freeze({
     type: "deepseek",
@@ -125,7 +126,7 @@ export function normalizeProviderEntry(raw: Record<string, any> = {}): ProviderE
     apiKey: String(src.apiKey || "").trim(),
     baseUrl: String(src.baseUrl ?? preset.baseUrl).trim().replace(/\/+$/, ""),
     models,
-    imageModels,
+    imageModels: type === "openai" && src.authMode === "chatgpt-oauth" ? [] : imageModels,
     billingCurrency: normalizeBillingCurrency(src.billingCurrency, type),
     ...(type === "openai"
       ? { authMode: src.authMode === "chatgpt-oauth" ? ("chatgpt-oauth" as const) : ("api-key" as const) }
@@ -766,7 +767,13 @@ export async function fetchProviderModels(
         : provider.type === "deepseek"
           ? filterAndSortDeepSeekModels(rawList)
           : filterGenericCompatModels(rawList);
-    if (models.length === 0) {
+    const imageModels = provider.type === "openai"
+      ? [...new Set<string>(rawList
+          .map((item: any) => String(typeof item === "string" ? item : item?.id || item?.slug || "").trim())
+          .filter((id: string) => /^gpt-image-(?:[2-9]|[1-9]\d+)(?:[.-]|$)/i.test(id) &&
+            !/-\d{4}-\d{2}-\d{2}$/.test(id)))].sort()
+      : [];
+    if (models.length === 0 && imageModels.length === 0) {
       return {
         ok: false,
         models: [],
@@ -778,6 +785,7 @@ export async function fetchProviderModels(
     return {
       ok: true,
       models,
+      ...(imageModels.length > 0 ? { imageModels } : {}),
       source: "remote",
       upstreamStatus: res.status,
     };
@@ -840,13 +848,6 @@ export function reconcileRoutingTiers(
   const nextTiers: NonNullable<RoutingSettings["tiers"]> = {};
   let autoAssigned = false;
 
-  if (candidates.length === 0) {
-    return {
-      routing: { ...baseRouting, tiers: {} } as RoutingSettings,
-      autoAssigned: false,
-    };
-  }
-
   for (const tierKey of ["fast", "medium", "advanced"] as const) {
     const cur = prevTiers[tierKey];
     const stillValid =
@@ -871,6 +872,7 @@ export function reconcileRoutingTiers(
     const imgProviderOk = usable.some(
       (p) =>
         p.id === prevTiers.image.providerId &&
+        !isOpenAiUsingChatGptOAuth(p) &&
         ((p.imageModels || []).includes(prevTiers.image.model) ||
           (p.models || []).includes(prevTiers.image.model))
     );

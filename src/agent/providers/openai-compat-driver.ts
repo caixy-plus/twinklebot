@@ -1,3 +1,4 @@
+import { OPENAI_IMAGE_MODEL_PRESETS } from "../../shared/openai-image-models.js";
 import { isCacheKeyRejection, resolveContextPolicy, sessionCacheKey } from "./context-policy.js";
 import type {
   ImageGenerationResult,
@@ -11,6 +12,24 @@ import {
 } from "../router.js";
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
 import { inferImageMimeType, parseToolArguments } from "./gemini-driver.js";
+
+export class OpenAiImageReferenceError extends Error {}
+
+function identifyOpenAiReferenceImage(bytes: Buffer): { extension: string; mimeType: string } {
+  if (bytes.length >= 50_000_000) {
+    throw new OpenAiImageReferenceError("OpenAI 参考图必须小于 50 MB。");
+  }
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { extension: "png", mimeType: "image/png" };
+  }
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) {
+    return { extension: "jpg", mimeType: "image/jpeg" };
+  }
+  if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {
+    return { extension: "webp", mimeType: "image/webp" };
+  }
+  throw new OpenAiImageReferenceError("OpenAI 参考图必须是 PNG、JPEG 或 WebP 图片。");
+}
 
 function mapThinkingToReasoningEffort(thinkingLevel = ""): string {
   const lvl = String(thinkingLevel || "").trim().toLowerCase();
@@ -567,6 +586,7 @@ export function createOpenAiCompatDriver({
       `HTTP ${res.status}`;
     const err: any = new Error(msg);
     err.status = res.status;
+    if (typeof parsed?.error?.code === "string") err.providerErrorCode = parsed.error.code;
     err.httpRequestRejected = true;
     err.rejectedCacheKey = isCacheKeyRejection(res.status, String(msg), parsed?.error?.param);
     const retryAfterMs = parseRetryAfterHeaderMs(res);
@@ -723,9 +743,9 @@ export function createOpenAiCompatDriver({
     };
   }
 
-  async function postJson(
+  async function post(
     endpointPath: string,
-    body: Record<string, any>,
+    body: Record<string, any> | FormData,
     signal?: AbortSignal,
     callTimeoutMs?: number
   ) {
@@ -733,7 +753,8 @@ export function createOpenAiCompatDriver({
       typeof callTimeoutMs === "number" && callTimeoutMs > 0
         ? callTimeoutMs
         : timeoutMs;
-    const streamEnabled = body?.stream === true;
+    const jsonBody = body instanceof FormData ? undefined : body;
+    const streamEnabled = jsonBody?.stream === true;
     const reqCtrl = new AbortController();
     const onExtAbort = () => reqCtrl.abort(signal?.reason);
     if (signal) {
@@ -767,10 +788,10 @@ export function createOpenAiCompatDriver({
       const res = await fetchImpl(`${cleanBase}${endpointPath}`, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+          ...(jsonBody ? { "Content-Type": "application/json" } : {}),
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
-        body: JSON.stringify(body),
+        body: body instanceof FormData ? body : JSON.stringify(body),
         signal: reqCtrl.signal,
       });
 
@@ -781,7 +802,7 @@ export function createOpenAiCompatDriver({
       const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
       if (streamEnabled && contentType.includes("text/event-stream")) {
         resetIdleTimer();
-        return await readSseChatCompletion(res, String(body?.model || ""), resetIdleTimer);
+        return await readSseChatCompletion(res, String(jsonBody?.model || ""), resetIdleTimer);
       }
 
       const rawText = await res.text();
@@ -792,7 +813,7 @@ export function createOpenAiCompatDriver({
         });
         return await readSseChatCompletion(
           fakeStreamRes,
-          String(body?.model || ""),
+          String(jsonBody?.model || ""),
           resetIdleTimer
         );
       }
@@ -890,13 +911,13 @@ export function createOpenAiCompatDriver({
         };
 
         try {
-          const json = await postJson("/chat/completions", payload, signal, perCallTimeoutMs);
+          const json = await post("/chat/completions", payload, signal, perCallTimeoutMs);
           return openAiResponseToTurn(json, targetModel, replayRoute);
         } catch (err: any) {
           if (signal?.aborted || !err?.httpRequestRejected) throw err;
           if (payload.prompt_cache_key && err.rejectedCacheKey) {
             delete payload.prompt_cache_key;
-            const json = await postJson("/chat/completions", payload, signal, perCallTimeoutMs);
+            const json = await post("/chat/completions", payload, signal, perCallTimeoutMs);
             return openAiResponseToTurn(json, targetModel, replayRoute);
           }
           if (err?.status === 400 && payload.stream_options) {
@@ -909,7 +930,7 @@ export function createOpenAiCompatDriver({
               }
               payload = noStreamOptsPayload;
               try {
-                const json = await postJson(
+                const json = await post(
                   "/chat/completions",
                   payload,
                   signal,
@@ -931,7 +952,7 @@ export function createOpenAiCompatDriver({
               messages: withAssistantReasoningDefaults(payload.messages),
             };
             try {
-              const json = await postJson(
+              const json = await post(
                 "/chat/completions",
                 payload,
                 signal,
@@ -949,7 +970,7 @@ export function createOpenAiCompatDriver({
           ) {
             const retryPayload = { ...payload };
             delete retryPayload.reasoning_effort;
-            const json = await postJson(
+            const json = await post(
               "/chat/completions",
               retryPayload,
               signal,
@@ -1011,7 +1032,8 @@ export function createOpenAiCompatDriver({
 
     async generateImage({
       prompt,
-      model = "gpt-image-1",
+      model = providerType === "openai" ? OPENAI_IMAGE_MODEL_PRESETS[0] : "gpt-image-1",
+      referenceImages = [],
       aspectRatio = "1:1",
       signal,
       timeoutMs: callTimeoutMs,
@@ -1019,6 +1041,7 @@ export function createOpenAiCompatDriver({
       prompt?: string;
       model?: string;
       aspectRatio?: string;
+      referenceImages?: Array<{ data: string; mimeType?: string }>;
       signal?: AbortSignal;
       timeoutMs?: number;
     } = {}): Promise<ImageGenerationResult> {
@@ -1026,17 +1049,24 @@ export function createOpenAiCompatDriver({
       if (!cleanPrompt) {
         throw new Error("generateImage requires a non-empty prompt");
       }
-      const json = await postJson(
-        "/images/generations",
-        {
-          model,
-          prompt: cleanPrompt,
-          n: 1,
-          size: mapAspectRatioToSize(aspectRatio),
-        },
-        signal,
-        callTimeoutMs || 60_000
-      );
+      const request = { model, prompt: cleanPrompt, n: 1, size: mapAspectRatioToSize(aspectRatio) };
+      const isOpenAiImage = providerType === "openai" && /^gpt-image-/i.test(model);
+      const timeout = callTimeoutMs || (isOpenAiImage ? 180_000 : 60_000);
+      let json;
+      if (isOpenAiImage && referenceImages.length > 0) {
+        const form = new FormData();
+        for (const [key, value] of Object.entries(request)) form.set(key, String(value));
+        for (const reference of referenceImages) {
+          const bytes = Buffer.from(reference.data, "base64");
+          const { extension, mimeType } = identifyOpenAiReferenceImage(bytes);
+          form.append("image[]", new Blob([Uint8Array.from(bytes)], {
+            type: mimeType,
+          }), `reference.${extension}`);
+        }
+        json = await post("/images/edits", form, signal, timeout);
+      } else {
+        json = await post("/images/generations", request, signal, timeout);
+      }
       const item = Array.isArray(json?.data) ? json.data[0] : null;
       let base64Data = item?.b64_json || "";
       let mimeType = "image/png";
@@ -1055,6 +1085,7 @@ export function createOpenAiCompatDriver({
       return {
         images: [{ data: base64Data, mimeType }],
         usedModel: model,
+        // The billing ledger cannot yet price separate OpenAI image and text token classes.
         usage: null,
       };
     },

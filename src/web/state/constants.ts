@@ -1,3 +1,5 @@
+import { OPENAI_IMAGE_MODEL_PRESETS } from "../../shared/openai-image-models.js";
+
 export type ResolvedLocale = "zh-CN" | "en";
 
 export const ACCOUNTS_STORAGE_KEY = "twinklebot.accounts.v2";
@@ -70,7 +72,7 @@ export const PROVIDER_PRESETS_UI: Record<
     baseUrl: "https://api.openai.com/v1",
     billingCurrency: "USD",
     models: "gpt-6-luna, gpt-6.1-terra, gpt-6.2-sol, gpt-6.2-astra",
-    imageModels: "",
+    imageModels: OPENAI_IMAGE_MODEL_PRESETS.join(", "),
   },
   deepseek: {
     name: "DeepSeek",

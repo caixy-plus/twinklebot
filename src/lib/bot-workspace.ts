@@ -275,6 +275,40 @@ export function isPathInsideBotAccessibleRoots(
   });
 }
 
+/** Resolves an existing file for upload, checking both its selected path and its target. */
+export function resolveBotUploadPath(
+  filePath: string,
+  { config, sessionId }: { config: Record<string, any>; sessionId?: unknown }
+): string | null {
+  if (!isPathInsideBotAccessibleRoots(filePath, { config, sessionId })) return null;
+
+  const realPath = fs.realpathSync.native(expandUserPath(filePath));
+  const resolveRoot = (root: string) => {
+    try {
+      return fs.realpathSync.native(root);
+    } catch {
+      return root;
+    }
+  };
+  const base = resolveBaseWorkspaceRoot({ config });
+  const workspace = isAlreadyBotWorkspaceRoot(base, sanitizeBotWorkspaceId(sessionId))
+    ? path.dirname(path.dirname(base))
+    : base;
+  const canonicalWorkspace = resolveRoot(workspace);
+  const canonicalRoot = (root: string) => {
+    // Derived Bot paths are scoped beneath the configured workspace, even when replaced by a link.
+    if (root.startsWith(path.join(workspace, BOTS_WORKSPACE_SUBDIR) + path.sep)) {
+      return path.join(canonicalWorkspace, path.relative(workspace, root));
+    }
+    return resolveRoot(root);
+  };
+  const canonicalConfig = {
+    writeRoots: extractRawWriteRoots(config).map(canonicalRoot),
+    baseWorkspaceRoot: canonicalRoot(base),
+  };
+  return isPathInsideBotAccessibleRoots(realPath, { config: canonicalConfig, sessionId }) ? realPath : null;
+}
+
 /**
  * Scans a Bot workspace directory for recent user/Bot artifacts (uploads, generated images,
  * deliverables, saved notes, and workspace files), sorted newest-first.

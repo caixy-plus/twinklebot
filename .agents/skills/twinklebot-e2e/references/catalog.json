@@ -638,6 +638,7 @@
         "src/agent/context.ts",
         "src/agent/image-fallback.ts",
         "src/agent/providers/*.ts",
+        "src/shared/openai-image-models.ts",
         "src/shared/context-compression.ts",
         "src/shared/accounts-store.ts",
         "src/lib/provider-billing.ts",
@@ -673,7 +674,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "AI 生图(API + Live Agent generate_image 自动嵌入 & SVG 降级) + /api/images/convert 全格式(png/jpg/webp/pdf/dataBase64/越权403/422)",
+          "title": "AI 生图（OpenAI API Key 路由出图、Bot 内嵌预览和 SVG 降级）与图片转换（多格式、越权 403、无效格式 422）",
           "module": "Image Generation & SVG Fallback"
         },
         {

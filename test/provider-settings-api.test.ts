@@ -1,4 +1,5 @@
 import test from "node:test";
+import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,11 +9,77 @@ import { createRunner } from "../src/agent/runner.js";
 import { createServer } from "../src/server/index.js";
 import { createModel } from "../src/agent/model.js";
 import {
+  fetchProviderModels,
+  normalizeProviderEntry,
+  reconcileRoutingTiers,
   isProviderUsable,
   parseApiKeyEnvRef,
   resolveProviderApiKey,
   sanitizeProvidersForClient,
 } from "../src/agent/providers/registry.js";
+
+const apiKey = randomBytes(12).toString("hex");
+
+test("OpenAI model discovery separates active GPT Image models from chat", async () => {
+  const models = [
+    "gpt-6.2-sol", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare",
+    "gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini", "chatgpt-image-latest",
+  ];
+  const result = await fetchProviderModels({ type: "openai", apiKey }, {
+    fetchImpl: async () => Response.json({ data: models.map(id => ({ id })) }),
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.models, ["gpt-6.2-sol"]);
+  assert.deepEqual(result.imageModels, ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]);
+});
+
+test("OpenAI API Key presets include current image models and OAuth clears stale image settings", () => {
+  assert.deepEqual(normalizeProviderEntry({ type: "openai" }).imageModels,
+    ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]);
+  assert.deepEqual(normalizeProviderEntry({
+    type: "openai", authMode: "chatgpt-oauth", imageModels: ["gpt-image-2.6-flare"],
+  }).imageModels, []);
+  assert.deepEqual(normalizeProviderEntry({ type: "openai", imageModels: [] }).imageModels, []);
+});
+
+test("a provider with only GPT Image models retains its selected image tier", () => {
+  const image = { providerId: "images", model: "gpt-image-2.6-flare" };
+  const provider = normalizeProviderEntry({
+    id: image.providerId, type: "openai", apiKey, models: [], imageModels: [image.model],
+  });
+  const result = reconcileRoutingTiers([provider], { tiers: { image } });
+  assert.deepEqual(result.routing.tiers, { image });
+  assert.equal(result.autoAssigned, false);
+});
+
+test("OpenAI image routing edits the supplied reference with GPT Image", async () => {
+  const imageModel = "gpt-image-2.6-flare";
+  const provider = normalizeProviderEntry({ id: "image-provider", type: "openai", apiKey });
+  const source = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const model = createModel({
+    getProviders: () => [provider],
+    getRouting: () => ({ tiers: { image: { providerId: provider.id, model: imageModel } } }),
+    fetchImpl: async (url, init) => {
+      assert.equal(url, "https://api.openai.com/v1/images/edits");
+      assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${apiKey}`);
+      const form = await new Request(url, init).formData();
+      assert.equal(form.get("model"), imageModel);
+      assert.equal(form.get("prompt"), "Make the background blue");
+      const reference = form.get("image[]");
+      assert.ok(reference instanceof Blob);
+      assert.equal(reference.type, "image/png");
+      assert.deepEqual(Buffer.from(await reference.arrayBuffer()), source);
+      return Response.json({ data: [{ b64_json: "AQIDBA==" }], usage: { input_tokens: 20, output_tokens: 40 } });
+    },
+  });
+  const result = await model.generateImage!({
+    prompt: "Make the background blue",
+    referenceImages: [{ data: source.toString("base64"), mimeType: "image/png" }],
+  });
+  assert.deepEqual(result.images, [{ data: "AQIDBA==", mimeType: "image/png" }]);
+  assert.equal(result.usage, null, "do not charge image tokens at another provider’s rates");
+  assert.equal(result.usedProviderId, provider.id);
+});
 
 function bootTestServer(
   t: any,

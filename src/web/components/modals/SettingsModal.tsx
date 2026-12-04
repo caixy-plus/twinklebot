@@ -2524,7 +2524,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
               apiKey: isOpenAiOAuthMode ? "" : provApiKey.trim(),
               baseUrl: provBaseUrl.trim(),
               models: parseModelsCsv(provModels),
-              imageModels: parseModelsCsv(provImageModels),
+              imageModels: isOpenAiOAuthMode ? [] : parseModelsCsv(provImageModels),
             }),
           });
           stopOAuthPolling();
@@ -2705,6 +2705,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
                       ? t("settings.provOAuthConnectedBadge", { email: oauthConnectedInfo.email })
                       : t("settings.provOAuthConnectedBadgeAnon")
                     : t("settings.provOAuthHint")}
+                </div>
+                <div id="openai-oauth-image-info" className="oauth-auth-card-desc">
+                  {t("settings.provOAuthImageHint")}
                 </div>
                 <div className="oauth-auth-card-actions">
                   <button
@@ -2890,7 +2893,9 @@ const SettingsModalBody = memo(function SettingsModalBody({
                           save: Boolean(editingProvObj),
                         }),
                       });
-                      if (!res.ok || !Array.isArray(res.models) || res.models.length === 0) {
+                      const models = Array.isArray(res.models) ? res.models : [];
+                      const imageModels = Array.isArray(res.imageModels) ? res.imageModels : [];
+                      if (!res.ok || models.length + imageModels.length === 0) {
                         const errMsg = res.error || t("actions.requestError");
                         setProvFeedback({
                           text: t("settings.provModelsRefreshFailedToast", { error: errMsg }),
@@ -2899,14 +2904,12 @@ const SettingsModalBody = memo(function SettingsModalBody({
                         showToast(t("settings.provModelsRefreshFailedToast", { error: errMsg }));
                         return;
                       }
-                      setProvModels(res.models.join(", "));
-                      if (Array.isArray(res.imageModels) && res.imageModels.length > 0) {
-                        setProvImageModels(res.imageModels.join(", "));
-                      }
+                      if (models.length) setProvModels(models.join(", "));
+                      if (imageModels.length) setProvImageModels(imageModels.join(", "));
                       if (editingProvObj) {
                         await refreshSettingsFromServer({ force: true });
                       }
-                      const msg = t("settings.provModelsRefreshedToast", { count: res.models.length });
+                      const msg = t("settings.provModelsRefreshedToast", { count: models.length + imageModels.length });
                       setProvFeedback({ text: `✓ ${msg}`, kind: "ok" });
                       showToast(msg);
                     } catch (err: any) {

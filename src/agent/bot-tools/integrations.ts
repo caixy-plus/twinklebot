@@ -17,8 +17,8 @@ import {
   isSensitiveFilePath,
 } from "../../lib/file-attachments.js";
 import {
-  isPathInsideBotAccessibleRoots,
   resolveBotWorkspaceRoot,
+  resolveBotUploadPath,
 } from "../../lib/bot-workspace.js";
 import { searchWeb, fetchWebPage } from "../../lib/web-search.js";
 import {
@@ -298,20 +298,22 @@ export async function handleIntegrationBotTool(
     const referenceImages: any[] = [];
     if (args.reference_image_path && String(args.reference_image_path).trim()) {
       const refPath = String(args.reference_image_path).trim();
-      if (!isPathInsideBotAccessibleRoots(refPath, { config, sessionId: workspaceSessionId })) {
-        return {
-          error: `reference_image_path denied: path must reside inside workspace writeRoots`,
-        };
+      try {
+        const resolvedRef = resolveBotUploadPath(refPath, { config, sessionId: workspaceSessionId });
+        if (!resolvedRef) {
+          return { error: "reference_image_path denied: path must reside inside workspace writeRoots" };
+        }
+        if (!fs.statSync(resolvedRef).isFile()) {
+          return { error: `reference_image_path not found: ${refPath}` };
+        }
+        const refB64 = fs.readFileSync(resolvedRef).toString("base64");
+        referenceImages.push({ data: refB64, mimeType: inferImageMimeType(refB64) });
+      } catch (err: any) {
+        if (err?.code === "ENOENT" || err?.code === "ENOTDIR") {
+          return { error: `reference_image_path not found: ${refPath}` };
+        }
+        return { error: "reference_image_path could not be read" };
       }
-      const resolvedRef = path.resolve(refPath);
-      if (!fs.existsSync(resolvedRef) || !fs.statSync(resolvedRef).isFile()) {
-        return { error: `reference_image_path not found: ${refPath}` };
-      }
-      const refB64 = fs.readFileSync(resolvedRef).toString("base64");
-      referenceImages.push({
-        data: refB64,
-        mimeType: inferImageMimeType(refB64),
-      });
     }
 
     try {

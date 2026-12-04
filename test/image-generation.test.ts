@@ -1,4 +1,5 @@
 import test from "node:test";
+import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -32,6 +33,109 @@ const SAMPLE_PNG_B64 =
 const SAMPLE_JPG_B64 = Buffer.from([
   0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46,
 ]).toString("base64");
+
+const apiKey = randomBytes(12).toString("hex");
+
+test("OpenAI image policy rejection is surfaced without a text-model SVG fallback", async () => {
+  const endpoints: string[] = [];
+  const driver = createOpenAiCompatDriver({
+    providerType: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    apiKey,
+    fetchImpl: async (url) => {
+      endpoints.push(new URL(String(url)).pathname);
+      return Response.json({
+        error: { code: "moderation_blocked", message: "Image rejected by moderation" },
+      }, { status: 400 });
+    },
+  });
+  await assert.rejects(executeImageGenerationWithFallback({
+    model: driver, prompt: "a test image", config: { imageModel: "gpt-image-2.6-flare" },
+    activeLlmModel: "gpt-6.2-sol",
+  }), { message: /内容审核/ });
+  assert.deepEqual(endpoints, ["/v1/images/generations"]);
+});
+
+test("OpenAI rejects non-image reference bytes before contacting either model", async () => {
+  const calls: string[] = [];
+  const driver = createOpenAiCompatDriver({
+    providerType: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    apiKey,
+    fetchImpl: async (url) => {
+      calls.push(new URL(String(url)).pathname);
+      return Response.json({ data: [{ b64_json: SAMPLE_PNG_B64 }] });
+    },
+  });
+  await assert.rejects(executeImageGenerationWithFallback({
+    model: driver, prompt: "Edit the reference", config: { imageModel: "gpt-image-2.6-flare" },
+    referenceImages: [{ data: Buffer.from("%PDF-1.7").toString("base64"), mimeType: "image/png" }],
+    activeLlmModel: "gpt-6.2-sol",
+  }), { message: /PNG.*JPEG.*WebP/ });
+  assert.deepEqual(calls, []);
+});
+
+test("reference image uploads enforce the actual workspace path", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "twinkle-image-scope-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const workspace = path.join(dir, "workspace");
+  const store = createStore(path.join(dir, "data"));
+  const bot = store.createSession({ title: "Reference Bot" });
+  const ownDir = path.join(workspace, "bots", bot.id);
+  const otherDir = path.join(workspace, "bots", "other-bot");
+  fs.mkdirSync(ownDir, { recursive: true });
+  fs.mkdirSync(otherDir, { recursive: true });
+
+  let sent = 0;
+  const context = {
+    store, senderSessionId: bot.id,
+    config: { imageModel: "test-image", writeRoots: [workspace] },
+    model: { async generateImage() {
+      sent++;
+      return { images: [{ data: SAMPLE_PNG_B64, mimeType: "image/png" }], usedModel: "test-image" };
+    } },
+  };
+  for (const [index, targetDir] of [dir, otherDir, ownDir].entries()) {
+    const target = path.join(targetDir, "source.png");
+    fs.writeFileSync(target, Buffer.from(SAMPLE_PNG_B64, "base64"));
+    const reference = path.join(ownDir, `ref-${index}.png`);
+    fs.symlinkSync(target, reference, "file");
+    const result = await runBotCollabTool(
+      "generate_image", { prompt: "Draw a circle", reference_image_path: reference }, context,
+    );
+    if (targetDir === ownDir) {
+      assert.equal(result.ok, true);
+    } else {
+      assert.match(result.error, /reference_image_path denied/);
+      assert.equal(sent, 0);
+    }
+  }
+  assert.equal(sent, 1);
+});
+
+test("a derived Bot workspace cannot authorize a reference outside its base", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "twinkle-image-root-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createStore(path.join(dir, "data"));
+  const bot = store.createSession({ title: "Reference Bot" });
+  const workspace = path.join(dir, "workspace");
+  const derived = path.join(workspace, "bots", bot.id);
+  fs.mkdirSync(path.dirname(derived), { recursive: true });
+  fs.symlinkSync(dir, derived, "junction");
+  const target = "source.png";
+  fs.writeFileSync(path.join(dir, target), Buffer.from(SAMPLE_PNG_B64, "base64"));
+
+  const result = await runBotCollabTool(
+    "generate_image", { prompt: "Draw a circle", reference_image_path: path.join(derived, target) }, {
+      store, senderSessionId: bot.id,
+      config: { imageModel: "test-image", baseWorkspaceRoot: workspace, writeRoots: [derived] },
+      model: { async generateImage() {
+        assert.fail("references outside the base must be rejected before invoking the provider");
+      } },
+    },
+  );
+  assert.match(result.error, /reference_image_path denied/);
+});
 
 test("createModel.generateImage uses Interactions API only, parses output_image & steps, and falls back on 429", async () => {
   resetUnavailableModels();

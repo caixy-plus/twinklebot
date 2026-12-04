@@ -1,4 +1,5 @@
 import test from "node:test";
+import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -94,8 +95,10 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       // Briefly verify OpenAI preset exposes ChatGPT OAuth toggle & sign-in panel cleanly
       await chrome!.click('[data-provider-preset="openai"]');
       await chrome!.waitFor(`Boolean(document.querySelector('[data-openai-auth-mode="chatgpt-oauth"]'))`, 4000);
+      await chrome!.waitFor(`document.querySelector('#provider-image-models-input')?.value?.includes('gpt-image-2.6-flare')`, 4000);
       await chrome!.click('[data-openai-auth-mode="chatgpt-oauth"]');
       await chrome!.waitFor(`Boolean(document.querySelector('#openai-oauth-login-btn')) && !document.querySelector('#provider-api-key-input')`, 4000);
+      await chrome!.waitFor(`document.querySelector('#openai-oauth-image-info')?.textContent?.includes('API Key') && !document.querySelector('#provider-image-models-input')`, 4000);
       await chrome!.click('[data-provider-preset="openai-compatible"]');
       await chrome!.selectOption("#provider-type-select", "openai-compatible").catch(() => {});
       await chrome!.fill("#provider-name-input", "UI Backup Provider");
@@ -338,7 +341,7 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "AI 生图(API + Live Agent generate_image 自动嵌入 & SVG 降级) + /api/images/convert 全格式(png/jpg/webp/pdf/dataBase64/越权403/422)",
+      title: "AI 生图（OpenAI API Key 路由出图、Bot 内嵌预览和 SVG 降级）与图片转换（多格式、越权 403、无效格式 422）",
       module: "Image Generation & SVG Fallback",
     },
     async () => {
@@ -424,6 +427,46 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
         body: JSON.stringify({ path: gen2.path, format: "png", sessionId: otherBot.id }),
       });
       assert.equal(crossConv.status, 403, "Converting another Bot's private workspace image must return 403");
+
+      const settings = ws.store.readSettings();
+      const openAiImage = { providerId: "oa-image-e2e", model: "gpt-image-2.6-flare" };
+      const apiKey = randomBytes(12).toString("hex");
+      const providerRes = await fetch(`${ws.baseUrl}/api/providers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: openAiImage.providerId, type: "openai", apiKey,
+          baseUrl: ws.mockLlm.openaiBaseUrl, models: ["gpt-6.2-sol"], imageModels: [openAiImage.model],
+        }),
+      });
+      assert.equal(providerRes.status, 200);
+      try {
+        const routingRes = await fetch(`${ws.baseUrl}/api/settings`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            routing: { ...settings.routing, tiers: { ...settings.routing?.tiers, image: openAiImage } },
+          }),
+        });
+        assert.equal(routingRes.status, 200);
+        const imageRes = await fetch(`${ws.baseUrl}/api/images/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: "A blue circle", sessionId: imgBot.id }),
+        });
+        assert.equal(imageRes.status, 201);
+        const image = await imageRes.json();
+        assert.equal(image.model, openAiImage.model);
+        assert.equal(image.degraded, false);
+        assert.deepEqual(fs.readFileSync(image.path), SAMPLE_PNG_BUFFER);
+        const request = ws.mockLlm.capturedRequests.find(
+          r => r.url === "/v1/images/generations" && r.body?.model === openAiImage.model
+        );
+        assert.equal(request?.headers.authorization, `Bearer ${apiKey}`);
+        assert.equal(request?.body.prompt, "A blue circle");
+      } finally {
+        ws.store.writeSettings({ providers: settings.providers, routing: settings.routing });
+      }
     },
     { getChrome: () => chrome }
   );
