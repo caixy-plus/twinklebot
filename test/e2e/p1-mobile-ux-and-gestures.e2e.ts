@@ -492,12 +492,12 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       };
       const placeholder = () => tab.evalJs<string>(`document.querySelector('#message-input').placeholder`);
       await selectChat(shortNameBot.id, shortNameBot.title);
-      assert.equal(await placeholder(), "发吧");
+      assert.equal(await placeholder(), "发消息…");
       await tab.fill("#message-input", "一行");
       await tab.fill("#message-input", "");
       const emptyHeight = await tab.evalJs<number>(heightExpr);
       await selectChat(longNameBot.id, longNameBot.title);
-      assert.equal(await placeholder(), "发吧");
+      assert.equal(await placeholder(), "发消息…");
       await tab.fill("#message-input", "第一行\n第二行\n第三行");
       await tab.waitFor(`${heightExpr} > ${emptyHeight}`, 4000);
       await tab.fill("#message-input", "");

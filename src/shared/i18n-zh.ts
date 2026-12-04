@@ -273,7 +273,7 @@ export const ZH_CN_MESSAGES = {
   "chat.codeFallbackLabel": "代码",
   "chat.codeSnippetAria": "{label} 代码片段",
   "chat.composerGroupPlaceholder": "发消息 · @Bot",
-  "chat.composerPlaceholder": "发吧",
+  "chat.composerPlaceholder": "发消息…",
   "chat.composerPromptAria": "提示词",
   "chat.composerSrLabel": "给当前 Bot 发送消息",
   "chat.copiedSelectionToast": "已复制选中内容",

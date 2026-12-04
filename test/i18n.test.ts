@@ -81,7 +81,7 @@ test("language preference normalization, system locale detection, and interpolat
   assert.equal(resolveEffectiveLocale("system", "zh-CN"), "zh-CN");
 
   assert.equal(t("chat.composerPlaceholder", "en"), "Message");
-  assert.equal(t("chat.composerPlaceholder", "zh-CN"), "发吧");
+  assert.equal(t("chat.composerPlaceholder", "zh-CN"), "发消息…");
   assert.equal(t("chat.composerGroupPlaceholder", "en"), "Message · @Bot");
   assert.equal(t("chat.composerGroupPlaceholder", "zh-CN"), "发消息 · @Bot");
   assert.equal(t("chat.replyPrefixQuote", "en", { quote: "Twinkle" }), "Reply: Twinkle");
