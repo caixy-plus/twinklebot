@@ -294,6 +294,7 @@ export function useGlobalShortcuts() {
       }
 
       // Keyboard shortcuts `1`–`6` or `A`–`F` for active Question Card (`ask_user_choice`) when focus is not in an input
+      if (getState().openPopover === "vault") return;
       if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         const activeEl = document.activeElement as HTMLElement | null;
         const tag = activeEl?.tagName;

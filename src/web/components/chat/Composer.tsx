@@ -339,7 +339,7 @@ export function Composer({
           }}
           onClose={() => {
             setState({ openPopover: null });
-            textareaRef.current?.focus();
+            requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
           }}
         />
       )}
@@ -506,6 +506,7 @@ export function Composer({
               className={`composer-plus-btn composer-vault-btn${openPopover === "vault" ? " is-active" : ""}`}
               title={t("composer.vaultButtonTitle", { shortcut: vaultShortcutLabel })}
               aria-label={t("composer.vaultButtonAria")}
+              aria-haspopup="dialog"
               aria-expanded={openPopover === "vault"}
               onClick={(e) => {
                 e.stopPropagation();

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import type { VaultItemKind } from "/shared/entities.js";
 import type { I18nKey } from "/shared/i18n-zh.js";
 import {
@@ -10,7 +11,7 @@ import {
 } from "../../services/actions.js";
 import { useI18n } from "../../services/i18n.js";
 import { isImeConfirmEnter } from "../../state/helpers.js";
-import { useStore } from "../../state/store.js";
+import { getState, useStore } from "../../state/store.js";
 import { UiIcon } from "../common/Icon.js";
 
 const COMPOSER_VAULT_KINDS: Array<{
@@ -74,6 +75,7 @@ export function ComposerVaultPopover({
   const vaultItems = useStore((s) => s.vaultItems);
   const activeSessionId = useStore((s) => s.activeSessionId);
 
+  const [moreOpen, setMoreOpen] = useState(false);
   const [tab, setTab] = useState<"new" | "existing">("new");
   const [kind, setKind] = useState<
     "api_key" | "token" | "login" | "ssh_key" | "env_secret"
@@ -84,42 +86,73 @@ export function ComposerVaultPopover({
   const [envVarName, setEnvVarName] = useState("");
   const [saveToStaging, setSaveToStaging] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState("");
+  const [error, setError] = useState<{ field?: "secret" | "environment"; message: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [legacyModal, setLegacyModal] = useState(false);
 
+  const hasSecret = Boolean(secretValue.trim());
+  const secretError = error?.field === "secret" ? error.message : undefined;
+  const envError = error?.field === "environment" ? error.message : undefined;
+
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const submissionRef = useRef(0);
   const secretInputRef = useRef<HTMLInputElement | null>(null);
   const secretTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const compEndRef = useRef<number | null>(null);
 
   useEffect(() => {
+    setLegacyModal(typeof dialogRef.current?.showModal !== "function");
+  }, []);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
     if (!open) {
       setTab("new");
       setSearchQuery("");
       setSecretValue("");
+      setMoreOpen(false);
+      setKind("api_key");
       setShowSecret(false);
-      setErrorMsg("");
+      setTitle("");
+      setEnvVarName("");
+      setSaveToStaging(true);
+      setSubmitting(false);
+      setError(null);
+      compEndRef.current = null;
       return;
     }
+    const hasNativeModal = !legacyModal && typeof dialog.showModal === "function";
+    if (hasNativeModal) dialog.showModal();
+    const keepFocusInside = (event: FocusEvent) => {
+      if (event.target instanceof Node && !dialog.contains(event.target)) {
+        dialog.querySelector<HTMLButtonElement>("#composer-vault-close-btn")?.focus();
+      }
+    };
+    if (legacyModal) document.addEventListener("focusin", keepFocusInside);
+    return () => {
+      submissionRef.current++;
+      if (hasNativeModal) dialog.close();
+      if (legacyModal) document.removeEventListener("focusin", keepFocusInside);
+    };
+  }, [open, legacyModal]);
+
+  useEffect(() => {
+    if (!open) return;
     if (tab === "existing") {
       void refreshVault();
-      return;
+      searchInputRef.current?.focus();
+    } else {
+      (kind === "ssh_key" ? secretTextareaRef.current : secretInputRef.current)?.focus();
     }
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => {
-        if (kind === "ssh_key") {
-          secretTextareaRef.current?.focus();
-        } else {
-          secretInputRef.current?.focus();
-        }
-      });
-    }
-  }, [open, tab, kind]);
+  }, [open, tab, kind, legacyModal]);
 
   const handleSubmitNew = async () => {
     if (submitting) return;
     const rawSecret = secretValue.trim();
     if (!rawSecret) {
-      setErrorMsg(t("composer.vaultSecretRequired"));
+      setError({ field: "secret", message: t("composer.vaultSecretRequired") });
       if (kind === "ssh_key") {
         secretTextareaRef.current?.focus();
       } else {
@@ -129,12 +162,19 @@ export function ComposerVaultPopover({
     }
     const normalizedEnv = envVarName.trim().toUpperCase();
     if (normalizedEnv && !ENV_VAR_PATTERN.test(normalizedEnv)) {
-      setErrorMsg(t("composer.vaultEnvVarInvalid"));
+      setError({ field: "environment", message: t("composer.vaultEnvVarInvalid") });
+      setMoreOpen(true);
       return;
     }
 
+    const submission = ++submissionRef.current;
+    const isCurrentSubmission = () => {
+      const state = getState();
+      return submissionRef.current === submission &&
+        state.openPopover === "vault" && state.activeSessionId === activeSessionId;
+    };
     setSubmitting(true);
-    setErrorMsg("");
+    setError(null);
     try {
       const stagingCount = vaultItems.filter((it: any) => it?.status === "staging").length;
       const autoTitle = t("composer.vaultAutoTempTitle", {
@@ -150,21 +190,31 @@ export function ComposerVaultPopover({
       const res = saveToStaging
         ? await stageVaultItem(payload)
         : await createActiveVaultItemFromComposer(payload);
+      if (!isCurrentSubmission()) return;
       // Clear plaintext immediately from local component state
       setSecretValue("");
       setShowSecret(false);
       setTitle("");
       setEnvVarName("");
-      setErrorMsg("");
       if (res?.token) {
         onInsertToken(res.token);
       }
     } catch (err: any) {
+      if (!isCurrentSubmission()) return;
       const msg = err?.message || t("chat.retryFallback");
-      setErrorMsg(msg);
+      setError({ message: msg });
       showToast(t("composer.vaultStageFailedToast", { error: msg }));
     } finally {
-      setSubmitting(false);
+      if (submissionRef.current === submission) setSubmitting(false);
+    }
+  };
+
+  const handleSecretChange = (value: string) => {
+    setSecretValue(value);
+    if (!value.trim()) {
+      setError({ field: "secret", message: t("composer.vaultSecretRequired") });
+    } else if (error?.field !== "environment") {
+      setError(null);
     }
   };
 
@@ -197,23 +247,117 @@ export function ComposerVaultPopover({
     );
   });
 
-  return (
-    <div
+  const dialog = (
+    <dialog
+      ref={dialogRef}
       id="composer-vault-popover"
-      className="floating-menu composer-vault-popover"
+      className="composer-vault-popover"
       role="dialog"
-      aria-label={t("composer.vaultButtonAria")}
+      aria-modal="true"
+      aria-labelledby="composer-vault-title"
+      open={legacyModal && open ? true : undefined}
       hidden={!open}
       onClick={(e) => e.stopPropagation()}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
           onClose();
         }
+        if (legacyModal && e.key === "Tab") {
+          const focusable = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(
+            "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)"
+          )).filter((element) => element.getClientRects().length > 0);
+          const current = focusable.indexOf(document.activeElement as HTMLElement);
+          const next = e.shiftKey
+            ? (current <= 0 ? focusable.length - 1 : current - 1)
+            : (current + 1) % focusable.length;
+          if (focusable[next]) {
+            e.preventDefault();
+            focusable[next].focus();
+          }
+        }
       }}
     >
-      <div className="vault-popover-header">
+      <div className="compact-dialog-header">
+        <h2 id="composer-vault-title" className="compact-dialog-title">
+          {t("composer.vaultDialogTitle")}
+        </h2>
+        <button
+          type="button"
+          id="composer-vault-close-btn"
+          className="modal-close-btn"
+          aria-label={t("common.close")}
+          onClick={onClose}
+        >
+          <UiIcon name="x" size={14} />
+        </button>
+      </div>
+      <div className="vault-popover-body" hidden={tab !== "new"}>
+        <label className="vault-popover-field">
+          <span className="sr-only">{t("composer.vaultSecretPh")}</span>
+          {kind === "ssh_key" ? (
+            <textarea
+              ref={secretTextareaRef}
+              id="composer-vault-secret-input"
+              className="vault-popover-textarea"
+              rows={4}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={t("composer.vaultSshSecretPh")}
+              aria-invalid={secretError ? true : undefined}
+              aria-describedby={secretError ? "composer-vault-secret-error" : undefined}
+              value={secretValue}
+              onChange={(e) => handleSecretChange(e.target.value)}
+              onKeyDown={handleInputKeyDown}
+            />
+          ) : (
+            <div className="vault-popover-secret-row">
+              <input
+                ref={secretInputRef}
+                id="composer-vault-secret-input"
+                className="vault-popover-input"
+                type={showSecret ? "text" : "password"}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t("composer.vaultSecretPh")}
+                aria-invalid={secretError ? true : undefined}
+                aria-describedby={secretError ? "composer-vault-secret-error" : undefined}
+                value={secretValue}
+                onChange={(e) => handleSecretChange(e.target.value)}
+                onCompositionEnd={(e) => {
+                  compEndRef.current = e.timeStamp;
+                }}
+                onKeyDown={handleInputKeyDown}
+              />
+              <button
+                type="button"
+                id="composer-vault-toggle-secret-btn"
+                hidden={!moreOpen}
+                className="vault-popover-eye-btn"
+                aria-label={
+                  showSecret
+                    ? t("composer.vaultHideSecretAria")
+                    : t("composer.vaultShowSecretAria")
+                }
+                onClick={() => setShowSecret((prev) => !prev)}
+              >
+                {showSecret ? t("common.hide") : t("common.show")}
+              </button>
+            </div>
+          )}
+        </label>
+        {secretError && (
+          <div id="composer-vault-secret-error" className="vault-popover-error" role="alert">
+            {secretError}
+          </div>
+        )}
+      </div>
+      <div id="composer-vault-advanced-options" className="vault-popover-body" hidden={!moreOpen}>
         <div className="vault-popover-tabs" role="tablist">
           <button
             type="button"
@@ -231,25 +375,12 @@ export function ComposerVaultPopover({
             id="composer-vault-tab-existing"
             aria-selected={tab === "existing"}
             className={`vault-popover-tab${tab === "existing" ? " is-active" : ""}`}
-            onClick={() => {
-              setTab("existing");
-              void refreshVault();
-            }}
+            onClick={() => setTab("existing")}
           >
             {t("composer.vaultTabExisting")}
           </button>
         </div>
-        <button
-          type="button"
-          className="vault-popover-close-btn"
-          aria-label={t("common.close")}
-          onClick={onClose}
-        >
-          <UiIcon name="x" size={14} />
-        </button>
-      </div>
-
-      <div className="vault-popover-body" hidden={tab !== "new"}>
+        <div className="vault-popover-body" hidden={tab !== "new"}>
           <div className="vault-popover-field">
             <span className="vault-popover-label">{t("composer.vaultKindLabel")}</span>
             <div className="vault-popover-kind-pills">
@@ -260,71 +391,13 @@ export function ComposerVaultPopover({
                   data-vault-kind={k.id}
                   aria-pressed={kind === k.id}
                   className={`vault-popover-kind-pill${kind === k.id ? " is-active" : ""}`}
-                  onClick={() => {
-                    setKind(k.id);
-                    setErrorMsg("");
-                  }}
+                  onClick={() => setKind(k.id)}
                 >
                   {t(k.labelKey)}
                 </button>
               ))}
             </div>
           </div>
-
-          <label className="vault-popover-field">
-            <span className="vault-popover-label">{t("composer.vaultSecretLabel")}</span>
-            {kind === "ssh_key" ? (
-              <textarea
-                ref={secretTextareaRef}
-                id="composer-vault-secret-input"
-                className="vault-popover-textarea"
-                rows={4}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={t("composer.vaultSshSecretPh")}
-                value={secretValue}
-                onChange={(e) => {
-                  setSecretValue(e.target.value);
-                  if (errorMsg) setErrorMsg("");
-                }}
-                onKeyDown={handleInputKeyDown}
-              />
-            ) : (
-              <div className="vault-popover-secret-row">
-                <input
-                  ref={secretInputRef}
-                  id="composer-vault-secret-input"
-                  className="vault-popover-input"
-                  type={showSecret ? "text" : "password"}
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder={t("composer.vaultSecretPh")}
-                  value={secretValue}
-                  onChange={(e) => {
-                    setSecretValue(e.target.value);
-                    if (errorMsg) setErrorMsg("");
-                  }}
-                  onCompositionEnd={(e) => {
-                    compEndRef.current = e.timeStamp;
-                  }}
-                  onKeyDown={handleInputKeyDown}
-                />
-                <button
-                  type="button"
-                  id="composer-vault-toggle-secret-btn"
-                  className="vault-popover-eye-btn"
-                  aria-label={
-                    showSecret
-                      ? t("composer.vaultHideSecretAria")
-                      : t("composer.vaultShowSecretAria")
-                  }
-                  onClick={() => setShowSecret((prev) => !prev)}
-                >
-                  {showSecret ? t("common.hide") : t("common.show")}
-                </button>
-              </div>
-            )}
-          </label>
 
           <div className="vault-popover-two-col">
             <label className="vault-popover-field">
@@ -344,8 +417,10 @@ export function ComposerVaultPopover({
               />
             </label>
 
-            <label className="vault-popover-field">
-              <span className="vault-popover-label">{t("composer.vaultEnvVarLabel")}</span>
+            <div className="vault-popover-field">
+              <label htmlFor="composer-vault-env-input" className="vault-popover-label">
+                {t("composer.vaultEnvVarLabel")}
+              </label>
               <input
                 id="composer-vault-env-input"
                 className="vault-popover-input is-mono"
@@ -353,17 +428,24 @@ export function ComposerVaultPopover({
                 autoComplete="off"
                 spellCheck={false}
                 placeholder={t("composer.vaultEnvVarPh")}
+                aria-invalid={envError ? true : undefined}
+                aria-describedby={envError ? "composer-vault-env-error" : undefined}
                 value={envVarName}
                 onChange={(e) => {
                   setEnvVarName(e.target.value.toUpperCase());
-                  if (errorMsg) setErrorMsg("");
+                  if (error?.field !== "secret") setError(null);
                 }}
                 onCompositionEnd={(e) => {
                   compEndRef.current = e.timeStamp;
                 }}
                 onKeyDown={handleInputKeyDown}
               />
-            </label>
+              {envError && (
+                <div id="composer-vault-env-error" className="vault-popover-error" role="alert">
+                  {envError}
+                </div>
+              )}
+            </div>
           </div>
 
           <label className="vault-popover-checkbox-row">
@@ -375,31 +457,10 @@ export function ComposerVaultPopover({
             />
             <span>{t("composer.vaultStageCheckbox")}</span>
           </label>
-
-          {errorMsg && (
-            <div className="vault-popover-error" role="alert">
-              {errorMsg}
-            </div>
-          )}
-
-          <div className="vault-popover-footer">
-            <span className="vault-popover-hint">{t("composer.vaultSecurityHint")}</span>
-            <button
-              type="button"
-              id="composer-vault-submit-btn"
-              className="vault-popover-submit-btn"
-              disabled={submitting}
-              onClick={() => void handleSubmitNew()}
-            >
-              {submitting
-                ? t("composer.vaultSubmittingBtn")
-                : t("composer.vaultSubmitStageBtn")}
-            </button>
-          </div>
-      </div>
-
-      <div className="vault-popover-body" hidden={tab !== "existing"}>
+        </div>
+        <div className="vault-popover-body" hidden={tab !== "existing"}>
           <input
+            ref={searchInputRef}
             id="composer-vault-search-input"
             type="search"
             className="vault-popover-input"
@@ -488,7 +549,58 @@ export function ComposerVaultPopover({
               {t("composer.vaultOpenSettingsBtn")}
             </button>
           </div>
+        </div>
       </div>
-    </div>
+      {tab === "new" && error && !error.field && (
+        <div className="vault-popover-error" role="alert">
+          {error.message}
+        </div>
+      )}
+      <div className="vault-popover-actions">
+        <button
+          type="button"
+          id="composer-vault-more-btn"
+          className="vault-popover-more-btn"
+          aria-controls="composer-vault-advanced-options"
+          aria-expanded={moreOpen}
+          onClick={() => {
+            if (moreOpen) {
+              setTab("new");
+              setShowSecret(false);
+            }
+            setMoreOpen(!moreOpen);
+          }}
+        >
+          {t(moreOpen ? "composer.vaultLess" : "composer.vaultMore")}
+        </button>
+        <button
+          type="button"
+          id="composer-vault-cancel-btn"
+          className="vault-popover-insert-btn"
+          onClick={onClose}
+        >
+          {t("common.cancel")}
+        </button>
+        {tab === "new" && (
+          <button
+            type="button"
+            id="composer-vault-submit-btn"
+            className="vault-popover-submit-btn"
+            disabled={submitting || !hasSecret}
+            onClick={() => void handleSubmitNew()}
+          >
+            {t(submitting ? "composer.vaultSubmittingBtn" : "composer.vaultSubmitStageBtn")}
+          </button>
+        )}
+      </div>
+    </dialog>
   );
+  return legacyModal && open
+    ? createPortal(
+        <div className="modal-backdrop composer-vault-legacy-backdrop" onClick={(e) => e.stopPropagation()}>
+          {dialog}
+        </div>,
+        document.body
+      )
+    : dialog;
 }

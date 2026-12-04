@@ -1290,6 +1290,8 @@ test("P1 Suite 3: Fullstack Real Sandbox, Electron v45 Shell, Web OTA Watchdog &
         });
         await waitInElectron(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
 
+        await evalInElectron(`document.querySelector('#composer-vault-more-btn')?.click()`);
+        await waitInElectron(`document.querySelector('#composer-vault-more-btn')?.getAttribute('aria-expanded') === 'true'`, 4000);
         const elecSecret = "sk-elec-desktop-secret-999";
         await evalInElectron(`(() => {
           const setVal = (sel, val) => {

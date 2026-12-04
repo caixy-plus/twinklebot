@@ -1184,6 +1184,7 @@ test("P3 Suite: Layer 1 Real Installed Desktop Core Flows (Boot, Model Chat, Upl
         await cdp.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
         const deskSecret = "sk-real-desk-vault-777";
         await cdp.fill("#composer-vault-secret-input", deskSecret);
+        await cdp.click("#composer-vault-more-btn");
         await cdp.fill("#composer-vault-title-input", "Real Desktop Key");
         await cdp.fill("#composer-vault-env-input", "REAL_DESK_KEY");
         await cdp.click("#composer-vault-submit-btn");

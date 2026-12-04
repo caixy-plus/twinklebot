@@ -1009,9 +1009,33 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
       })()`);
       await tab.waitFor(`document.querySelector('#header-bot-name')?.textContent?.includes('TrackBVaultBot')`, 5000);
 
-      // 1. Trigger via #composer-vault-btn, dismiss via Escape (returns focus to #message-input), reopen via ⌘⇧K
+      // 1. Verify the default modal and that Cancel discards the draft secret.
+      // WebSocket readiness does not imply that the vault capability has loaded.
+      await tab.waitFor(`Boolean(document.querySelector('#composer-vault-btn'))`, 6000);
       await tab.click("#composer-vault-btn");
-      await tab.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+      await tab.waitFor(`document.querySelector('#composer-vault-popover')?.matches(':modal')`, 4000);
+      assert.equal(await tab.evalJs(`document.querySelector('#composer-vault-title-input').getClientRects().length`), 0);
+      assert.equal(await tab.evalJs(`document.querySelector('#composer-vault-toggle-secret-btn').getClientRects().length`), 0);
+      await tab.evalJs(`(() => {
+        const card = document.createElement('div');
+        card.id = 'vault-keyboard-test-card';
+        card.className = 'choice-card';
+        const option = document.createElement('button');
+        option.className = 'choice-option-btn';
+        option.addEventListener('click', () => { card.dataset.answered = '1'; });
+        card.append(option);
+        document.body.append(card);
+        document.querySelector('#composer-vault-close-btn').focus();
+      })()`);
+      await tab.pressKey("1");
+      assert.equal(await tab.evalJs(`document.querySelector('#vault-keyboard-test-card').dataset.answered ?? '0'`), "0");
+      await tab.evalJs(`document.querySelector('#vault-keyboard-test-card').remove()`);
+      await tab.fill("#composer-vault-secret-input", "cancelled-draft");
+      await tab.click("#composer-vault-cancel-btn");
+      await tab.waitFor(`document.querySelector('#composer-vault-popover')?.hidden && document.activeElement?.id === 'message-input'`, 4000);
+      await tab.click("#composer-vault-btn");
+      await tab.waitFor(`document.querySelector('#composer-vault-popover')?.matches(':modal') && !document.querySelector('#composer-vault-secret-input').value`, 4000);
+      // Escape also closes the modal and returns focus to the composer.
       await tab.pressKey("Escape");
       await tab.waitFor(
         `document.querySelector('#composer-vault-popover')?.hidden && document.activeElement?.id === 'message-input'`,
@@ -1021,6 +1045,7 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
       await tab.pressKey("k", { meta: true, shift: true });
       await tab.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
 
+      await tab.click("#composer-vault-more-btn");
       // 2. Stage api_key via popover -> inserts {{vault:sec_...}} without plaintext
       await tab.click('#composer-vault-popover button[data-vault-kind="api_key"]');
       const stageSecret = "sk-e2e-trackb-secret-999";
@@ -1051,6 +1076,7 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
       // Verify existing tab lists staged item & close
       await tab.click("#composer-vault-btn");
       await tab.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+      await tab.click("#composer-vault-more-btn");
       await tab.click("#composer-vault-tab-existing");
       await tab.fill("#composer-vault-search-input", "TrackB");
       await tab.waitFor(`Boolean(document.querySelector('[data-insert-vault-id="${vaultId}"]'))`, 4000);

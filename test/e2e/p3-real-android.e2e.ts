@@ -1387,6 +1387,7 @@ test("P3 Suite: Layer 3 Android Emulator Real-APK Core Flows (Boot, Local & Clou
       await webviewCdp.waitFor(`!document.querySelector('#composer-vault-popover')?.hidden`, 5000);
       const andSecret = "sk-real-and-vault-666";
       await webviewCdp.fill("#composer-vault-secret-input", andSecret);
+      await webviewCdp.click("#composer-vault-more-btn");
       await webviewCdp.fill("#composer-vault-title-input", "Android Real Key");
       await webviewCdp.fill("#composer-vault-env-input", "REAL_AND_KEY");
       await webviewCdp.click("#composer-vault-submit-btn");

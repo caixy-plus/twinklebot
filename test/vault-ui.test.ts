@@ -18,6 +18,23 @@ const LEGACY_DIAGNOSTICS = {
   apiCapabilities: ["core-v1", "vault-patch-v1", "vault-secret-v1"],
 };
 
+test("secure composer dialog defaults to a masked secret field and collapsed options", () => {
+  const html = renderAppHtml({
+    diagnostics: VAULT_CAP_DIAGNOSTICS,
+    openPopover: "vault",
+  });
+  assert.match(html, /<dialog[^>]*id="composer-vault-popover"[^>]*aria-modal="true"/);
+  assert.match(html, /<dialog[^>]*id="composer-vault-popover"[^>]*aria-labelledby="composer-vault-title"/);
+  assert.match(html, /<h2[^>]*id="composer-vault-title"[^>]*>安全输入<\/h2>/);
+  assert.match(html, /<button[^>]*id="composer-vault-close-btn"[^>]*aria-label="关闭"/);
+  assert.match(html, /id="composer-vault-secret-input"[^>]*type="password"[^>]*placeholder="请输入密码\/密钥"/);
+  assert.match(html, /id="composer-vault-more-btn"[^>]*aria-expanded="false"/);
+  assert.match(html, /id="composer-vault-advanced-options"[^>]*hidden=""/);
+  assert.match(html, /id="composer-vault-cancel-btn"[^>]*>取消<\/button>/);
+  assert.match(html, /id="composer-vault-submit-btn"[^>]*>插入<\/button>/);
+  assert.match(html, /id="composer-vault-submit-btn"[^>]*disabled=""/);
+});
+
 test("ComposerVaultPopover & Composer gate strictly on vault-inline-v1 and preserve manual-only entry", () => {
   const unsupportedHtml = renderAppHtml({
     diagnostics: LEGACY_DIAGNOSTICS,

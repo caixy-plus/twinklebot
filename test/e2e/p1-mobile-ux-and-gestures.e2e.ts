@@ -1319,6 +1319,31 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       await tab.click("#pinned-primary-bot");
       await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 6000);
 
+      // Exercise the fallback on WebViews without native dialog support.
+      const legacyTab = await chrome!.openNewTab("about:blank");
+      try {
+        await legacyTab.setViewport({ width: 375, height: 667, deviceScaleFactor: 2, mobile: true, touch: true });
+        await legacyTab.addInitScript(`
+          ${buildMobileCapInitScript(ws.baseUrl, ws.port)}
+          HTMLDialogElement.prototype.showModal = undefined;
+        `);
+        await legacyTab.navigate(mobSrv.origin);
+        await legacyTab.waitFor(`document.documentElement.dataset.realtimeConnected === '1'`, 10_000);
+        if (await legacyTab.evalJs(`document.querySelector('#app-shell')?.dataset.mobileView === 'list'`)) {
+          await legacyTab.click("#pinned-primary-bot");
+        }
+        await legacyTab.click("#composer-vault-btn");
+        await legacyTab.waitFor(`Boolean(document.querySelector('.composer-vault-legacy-backdrop [role="dialog"][open]')) && document.activeElement.id === 'composer-vault-secret-input'`, 4000);
+        await legacyTab.pressKey("Tab", { shift: true });
+        assert.equal(await legacyTab.evalJs(`document.activeElement.id`), "composer-vault-close-btn");
+        await legacyTab.evalJs(`document.querySelector('#message-input').focus()`);
+        assert.equal(await legacyTab.evalJs(`document.activeElement.id`), "composer-vault-close-btn");
+        await legacyTab.click("#composer-vault-close-btn");
+        await legacyTab.waitFor(`document.querySelector('#composer-vault-popover')?.hidden`, 4000);
+      } finally {
+        await legacyTab.close();
+      }
+
       // 1. Mobile #composer-vault-btn -> open #composer-vault-popover with zero horizontal overflow -> stage token
       await tab.waitFor(`Boolean(document.querySelector('#composer-vault-btn'))`, 6000);
       await tab.click("#composer-vault-btn");
@@ -1332,6 +1357,9 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         `Mobile vault popover must not cause horizontal overflow (${popoverOverflow.scrollW} > ${popoverOverflow.winW})`
       );
 
+      assert.equal(await tab.evalJs(`document.querySelector('#composer-vault-popover')?.matches(':modal')`), true);
+      assert.equal(await tab.evalJs(`document.querySelector('#composer-vault-env-input').getClientRects().length`), 0);
+      await tab.click("#composer-vault-more-btn");
       const mobSecret = "tok-mobile-e2e-888";
       await tab.click('#composer-vault-popover button[data-vault-kind="token"]');
       await tab.fill("#composer-vault-secret-input", mobSecret);
