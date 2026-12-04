@@ -35,3 +35,36 @@ test("device discovery accepts the installed Mobile MCP JSON result shape", () =
   ]);
   assert.equal(readMobileMcpDevices({ ok: false, text: result.text }).size, 0);
 });
+
+test("the first phone activity displays the active task phrase when it is already available", async () => {
+  const shown: string[] = [];
+  const activity = createMobileAutomationActivity({
+    fallback: "Operating phone",
+    async send(_device, _platform, payload) {
+      if (payload.phase === "running") shown.push(payload.body);
+    },
+  });
+  activity.start("phone", "android", "核对画面");
+  await activity.finish();
+  assert.deepEqual(shown, ["核对画面"]);
+});
+
+test("returning to the current phone phrase discards a queued intermediate phrase", async () => {
+  let release!: () => void;
+  const initialSend = new Promise<void>((resolve) => { release = resolve; });
+  const shown: string[] = [];
+  const activity = createMobileAutomationActivity({
+    fallback: "核对画面",
+    async send(_device, _platform, payload) {
+      if (payload.phase !== "running") return;
+      shown.push(payload.body);
+      await initialSend;
+    },
+  });
+  activity.start("phone", "android");
+  activity.update("检查结果");
+  activity.update("核对画面");
+  release();
+  await activity.finish();
+  assert.deepEqual(shown, ["核对画面"]);
+});

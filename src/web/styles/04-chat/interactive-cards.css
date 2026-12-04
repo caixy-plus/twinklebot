@@ -595,6 +595,44 @@
   text-overflow: ellipsis;
 }
 
+.live-task-list {
+  align-self: flex-start;
+  max-width: 100%;
+  margin: 0 0 8px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.live-task-list > summary {
+  cursor: pointer;
+}
+
+.live-task-list > ol {
+  max-height: min(150px, 25dvh);
+  overflow-y: auto;
+  padding: 0;
+  margin: 6px 0 0;
+  list-style: none;
+}
+
+.live-task-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.live-task-list li[aria-current="step"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
 .live-pulse-dot {
   width: 8px;
   height: 8px;

@@ -9,12 +9,10 @@ public final class MobileAutomationActivityPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "MobileAutomationActivity"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "getCapabilities", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setEnabled", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "end", returnType: CAPPluginReturnPromise),
     ]
 
-    private let enabledKey = "mobileAutomationActivityEnabled"
     @MainActor private var lastOperation: Task<Void, Never>?
 
     public override func load() {
@@ -43,22 +41,9 @@ public final class MobileAutomationActivityPlugin: CAPPlugin, CAPBridgedPlugin {
             let available = self.supportsLiveActivities
             call.resolve([
                 "surface": available ? "ios-live-activity" : "unavailable",
-                "enabled": available && UserDefaults.standard.bool(forKey: self.enabledKey),
+                "enabled": available,
+                "automatic": true,
             ])
-        }
-    }
-
-    @objc func setEnabled(_ call: CAPPluginCall) {
-        let requested = call.getBool("enabled") == true
-        enqueue {
-            let enabled = requested && self.supportsLiveActivities
-            UserDefaults.standard.set(enabled, forKey: self.enabledKey)
-            if !enabled, #available(iOS 16.2, *) {
-                for activity in Activity<AutomationActivityAttributes>.activities {
-                    await activity.end(nil, dismissalPolicy: .immediate)
-                }
-            }
-            call.resolve(["enabled": enabled])
         }
     }
 
@@ -72,7 +57,6 @@ public final class MobileAutomationActivityPlugin: CAPPlugin, CAPBridgedPlugin {
         enqueue {
             guard #available(iOS 16.2, *),
                   self.supportsLiveActivities,
-                  UserDefaults.standard.bool(forKey: self.enabledKey),
                   !title.isEmpty else {
                 call.resolve(["displayed": false])
                 return

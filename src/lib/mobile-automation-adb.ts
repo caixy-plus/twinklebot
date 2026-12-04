@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { accessSync, constants } from "node:fs";
 import { createConnection, isIPv4 } from "node:net";
 import os from "node:os";
@@ -132,6 +133,23 @@ export function isAdbTlsEndpoint({ host, port }: Endpoint): Promise<boolean> {
 const DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:[\]%-]{0,254}$/;
 const MDNS_DEVICE_ID = /\._adb-tls-connect\._tcp\.?$/;
 
+async function resolveBonjourAdbAlias(id: string): Promise<Endpoint | undefined> {
+  if (process.platform !== "darwin" || !MDNS_DEVICE_ID.test(id)) return;
+  const instance = id.replace(MDNS_DEVICE_ID, "");
+  const output = await new Promise<string>((resolve) => {
+    execFile("dns-sd", ["-L", instance, "_adb-tls-connect._tcp", "local."], {
+      env: buildScrubbedEnv(), timeout: 1200, maxBuffer: 16 * 1024, encoding: "utf8",
+    }, (_error, stdout) => resolve(stdout));
+  });
+  const targets = new Set(Array.from(output.matchAll(/can be reached at ([A-Za-z0-9_.-]+\.local\.?):(\d+)\b/gi),
+    ([, host, port]) => `${host.toLowerCase().replace(/\.$/, "")}:${port}`));
+  if (targets.size !== 1) return;
+  const [hostname, port] = [...targets][0].split(":");
+  const addresses = new Set((await lookup(`${hostname}.`, { all: true, family: 4 }).catch(() => []))
+    .map(({ address }) => address));
+  if (addresses.size === 1) return parseEndpoint(`${[...addresses][0]}:${port}`);
+}
+
 function parseDevices(output: string): MobileAutomationDevice[] {
   return output.split(/\r?\n/).flatMap((line) => {
     const parts = line.trim().split(/\s+/);
@@ -166,10 +184,12 @@ export function createMobileAutomationAdb(options: {
   run?: RunMobileAdb;
   isLocalAddress?: (host: string) => boolean;
   verifyTls?: (endpoint: Endpoint) => Promise<boolean>;
+  resolveMdnsAlias?: (id: string) => Promise<Endpoint | undefined>;
 } = {}) {
   const run = options.run || runAdb;
   const local = options.isLocalAddress || isLocalAddress;
   const verifyTls = options.verifyTls || isAdbTlsEndpoint;
+  const resolveMdnsAlias = options.resolveMdnsAlias || resolveBonjourAdbAlias;
   const onDevice = (id: string, ...args: string[]) => run(["-s", id, ...args]);
   const shell = (id: string, ...args: string[]) => onDevice(id, "shell", ...args);
   const listRawDevices = async () => parseDevices(await run(["devices", "-l"]));
@@ -177,7 +197,8 @@ export function createMobileAutomationAdb(options: {
     .match(/\binet\s+(\d+(?:\.\d+){3})\//)?.[1];
   let pairing = false;
 
-  const discover = async (hostOrId: string): Promise<Endpoint | undefined> => {
+  const fallbackEndpoints = new Map<string, Endpoint>();
+  const discover = async (hostOrId: string, allowBonjour = false): Promise<Endpoint | undefined> => {
     const output = await run(["mdns", "services"]).catch(() => "");
     const endpoints = new Map<string, Endpoint>();
     for (const row of output.split(/\r?\n/)) {
@@ -189,7 +210,11 @@ export function createMobileAutomationAdb(options: {
         endpoints.set(formatEndpoint(endpoint), endpoint);
       }
     }
-    return endpoints.size === 1 ? endpoints.values().next().value : undefined;
+    if (endpoints.size === 1) return endpoints.values().next().value;
+    if (endpoints.size === 0 && allowBonjour && MDNS_DEVICE_ID.test(hostOrId)) {
+      // ADB may retain its connected transport after the local discovery cache expires.
+      return fallbackEndpoints.get(hostOrId) || await resolveMdnsAlias(hostOrId);
+    }
   };
 
   async function listDevices() {
@@ -337,12 +362,22 @@ export function createMobileAutomationAdb(options: {
     }
     if (!device || device.state !== "device") throw new MobileAutomationAdbError("device-unavailable");
     if (device.transport === "wireless") {
-      const endpoint = parseEndpoint(device.id) || await discover(device.id);
-      if (!endpoint || !local(endpoint.host) || !await verifyTls(endpoint)) throw new MobileAutomationAdbError("wireless-unverified");
+      const endpoint = parseEndpoint(device.id) || await discover(device.id, true);
+      if (!endpoint || !local(endpoint.host) || !await verifyTls(endpoint)) {
+        fallbackEndpoints.delete(device.id);
+        throw new MobileAutomationAdbError("wireless-unverified");
+      }
+      if (MDNS_DEVICE_ID.test(device.id)) fallbackEndpoints.set(device.id, endpoint);
     }
     const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
     if (encoded.length > 4096) throw new MobileAutomationAdbError("adb-failed");
-    await shell(device.id, "am", "broadcast", "-a", "com.twinklebot.mobile.MOBILE_AUTOMATION_ACTIVITY",
+    const user = (await shell(device.id, "am", "get-current-user")).trim();
+    if (!/^\d{1,10}$/.test(user)) throw new MobileAutomationAdbError("adb-failed");
+    const result = await shell(device.id, "content", "call", "--user", user, "--uri", "content://com.twinklebot.mobile.automation",
+      "--method", "activity", "--arg", encoded);
+    if (/^Result: Bundle\[\{[^}]*\baccepted=true\b[^}]*\}\]/m.test(result)) return;
+    // Compatibility for installed shells that predate the synchronous provider.
+    await shell(device.id, "am", "broadcast", "--user", user, "-a", "com.twinklebot.mobile.MOBILE_AUTOMATION_ACTIVITY",
       "-n", "com.twinklebot.mobile/.MobileAutomationActivityReceiver", "--es", "payload", encoded);
   }
 

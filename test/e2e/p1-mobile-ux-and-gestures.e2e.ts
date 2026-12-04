@@ -837,7 +837,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "开启原生通知后仅在后台提醒，点击通知进入对应会话",
+      title: "首次通知授权、自动化实时活动引导、拒绝后不重复申请与后台通知跳转",
       module: "Mobile Native Activity Notifications",
     },
     async () => {
@@ -849,6 +849,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       await tab.addInitScript(buildMobileCapInitScript(ws.baseUrl, ws.port) + `
         const activity = window.__e2eActivityNotifications = {
           alerts: [], permission: 'prompt', click: null, inBackground: false,
+          permissionRequests: 0, liveUpdateNeeded: false, liveUpdateListener: null, settingsOpened: 0,
         };
         Object.defineProperty(document, 'visibilityState', {
           configurable: true,
@@ -861,7 +862,8 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         window.Capacitor.Plugins.LocalNotifications = {
           async checkPermissions() { return { display: activity.permission }; },
           async requestPermissions() {
-            activity.permission = 'granted';
+            activity.permissionRequests++;
+            activity.permission = sessionStorage.getItem('e2e-deny-notifications') ? 'denied' : 'granted';
             return { display: activity.permission };
           },
           async createChannel() {},
@@ -874,10 +876,37 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
             return { remove: async () => { activity.click = null; } };
           },
         };
+        window.Capacitor.Plugins.MobileAutomationActivity = {
+          async getCapabilities() {
+            return { surface: 'android-notification', enabled: true, automatic: true,
+              needsLiveUpdatePermission: activity.liveUpdateNeeded };
+          },
+          async addListener(name, callback) {
+            if (name === 'liveUpdatePermissionNeeded') activity.liveUpdateListener = callback;
+          },
+          async respondToLiveUpdatePermission({ openSettings }) {
+            activity.liveUpdateNeeded = false;
+            if (openSettings) activity.settingsOpened++;
+          },
+        };
       `);
       await tab.navigate(mobSrv.origin);
       await tab.waitFor(`document.documentElement.dataset.realtimeConnected === '1'`, 10_000);
       await tab.waitFor(`typeof window.__e2eActivityNotifications.click === 'function'`, 5000);
+      await tab.waitFor(`window.__e2eActivityNotifications.permissionRequests === 1`, 5000);
+      await tab.waitFor(`typeof window.__e2eActivityNotifications.liveUpdateListener === 'function'`, 5000);
+      assert.equal(await tab.evalJs(`window.__e2eActivityNotifications.settingsOpened`), 0);
+      await tab.evalJs(`(() => {
+        const activity = window.__e2eActivityNotifications;
+        activity.liveUpdateNeeded = true;
+        activity.liveUpdateListener();
+        activity.liveUpdateListener();
+      })()`);
+      await tab.waitFor(`Array.from(document.querySelectorAll('button')).some(button =>
+        button.textContent.trim() === '打开系统设置' && button.getClientRects().length)`, 5000);
+      await tab.evalJs(`Array.from(document.querySelectorAll('button')).find(button =>
+        button.textContent.trim() === '打开系统设置' && button.getClientRects().length).click()`);
+      await tab.waitFor(`window.__e2eActivityNotifications.settingsOpened === 1`, 5000);
 
       await tab.click("#pinned-primary-bot");
       await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 5000);
@@ -889,12 +918,13 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       await tab.waitFor(`!document.querySelector('#mobile-settings-sheet')?.hidden`, 5000);
       await tab.click("#mobile-settings-more-row");
       await tab.waitFor(`Boolean(document.querySelector('#native-activity-notifications-toggle')?.getClientRects().length)`, 5000);
-      await tab.click("#native-activity-notifications-toggle");
       await tab.waitFor(`window.__e2eActivityNotifications.permission === 'granted'`, 5000);
       await tab.waitFor(`(() => {
         const toggle = document.querySelector('#native-activity-notifications-toggle');
         return toggle?.checked === true || toggle?.getAttribute('aria-checked') === 'true';
       })()`, 5000);
+      assert.equal(await tab.evalJs(`Array.from(document.querySelectorAll('input[type="checkbox"]')).some(input =>
+        input.parentElement?.getAttribute('aria-label') === '手机自动化进度' && input.getClientRects().length)`), false);
 
       const foreground = ws.store.appendEvent(bot.id, { type: "answer", text: "foreground sample" });
       ws.runner.broadcastGlobal({ sessionId: bot.id, ...foreground });
@@ -919,6 +949,33 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       await tab.waitFor(`document.querySelector('#header-bot-name')?.textContent?.trim() === 'NotificationBot'`, 5000);
       await tab.waitFor(`document.querySelector("#settings-modal-backdrop")?.hidden`, 5000);
       assert.equal(await tab.evalJs<number>(`window.__e2eActivityNotifications.alerts.length`), 1);
+
+      ws.runner.broadcastGlobal({ sessionId: bot.id, ...ws.store.appendEvent(bot.id, { type: "status", status: "running" }) });
+      ws.runner.broadcastGlobal({ sessionId: bot.id, ...ws.store.appendEvent(bot.id, { type: "task_progress", steps: [
+        { id: "inspect", title: "查看手机当前页面和应用状态", activeForm: "查看手机", status: "in_progress" },
+        { id: "verify", title: "验证目标页面并检查结果", activeForm: "核对结果", status: "pending" },
+      ] }) });
+      await tab.waitFor(`document.querySelector('.live-working-text')?.textContent === '查看手机'`, 5000);
+      await tab.click("#live-task-list > summary");
+      await tab.waitFor(`(() => {
+        const list = document.querySelector('#live-task-list[open]');
+        const stop = document.querySelector('#live-working-stop-btn');
+        return Boolean(list && stop && list.getBoundingClientRect().right <= innerWidth &&
+          stop.getBoundingClientRect().right <= innerWidth && list.scrollWidth <= list.clientWidth);
+      })()`, 5000);
+      ws.runner.broadcastGlobal({ sessionId: bot.id, ...ws.store.appendEvent(bot.id, { type: "status", status: "done" }) });
+      await tab.waitFor(`!document.querySelector('#live-task-list')`, 5000);
+
+      await tab.evalJs(`(() => {
+        localStorage.removeItem('twinklebot.uiPrefs.v1');
+        sessionStorage.setItem('e2e-deny-notifications', '1');
+      })()`);
+      await tab.navigate(mobSrv.origin);
+      await tab.waitFor(`window.__e2eActivityNotifications.permission === 'denied' &&
+        JSON.parse(localStorage.getItem('twinklebot.uiPrefs.v1') ?? '{}').nativeActivityNotificationsEnabled === false`, 5000);
+      await tab.navigate(mobSrv.origin);
+      await tab.waitFor(`typeof window.__e2eActivityNotifications.click === 'function'`, 5000);
+      assert.equal(await tab.evalJs<number>(`window.__e2eActivityNotifications.permissionRequests`), 0);
     },
     { getChrome: () => chrome }
   );

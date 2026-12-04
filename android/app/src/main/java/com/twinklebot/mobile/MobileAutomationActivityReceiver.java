@@ -16,23 +16,26 @@ public final class MobileAutomationActivityReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (!ACTION.equals(intent.getAction()) || intent.getComponent() == null) return;
-        String payload = intent.getStringExtra("payload");
-        if (payload == null || payload.length() > MAX_PAYLOAD_BYTES || !payload.matches("[A-Za-z0-9_-]+")) return;
+        if (apply(context, intent.getStringExtra("payload")) && isOrderedBroadcast()) {
+            setResultCode(Activity.RESULT_OK);
+        }
+    }
+
+    static boolean apply(Context context, String payload) {
+        if (payload == null || payload.length() > MAX_PAYLOAD_BYTES || !payload.matches("[A-Za-z0-9_-]+")) return false;
         try {
             String raw = new String(Base64.decode(payload, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING), StandardCharsets.UTF_8);
             JSONObject status = new JSONObject(raw);
-            if (!(status.opt("statusId") instanceof String id) || !MobileAutomationNotifications.validId(id)) return;
+            if (!(status.opt("statusId") instanceof String id) || !MobileAutomationNotifications.validId(id)) return false;
             if ("end".equals(status.opt("phase"))) {
                 MobileAutomationNotifications.end(context, id);
-            } else if ("running".equals(status.opt("phase"))
-                    && status.opt("title") instanceof String && status.opt("body") instanceof String) {
-                if (!MobileAutomationNotifications.update(context, id, status.getString("title"), status.getString("body"))) return;
-            } else {
-                return;
+                return true;
             }
-            if (isOrderedBroadcast()) setResultCode(Activity.RESULT_OK);
+            return "running".equals(status.opt("phase")) && status.opt("title") instanceof String title
+                    && status.opt("body") instanceof String body && MobileAutomationNotifications.update(context, id, title, body);
         } catch (IllegalArgumentException | JSONException ignored) {
             // Invalid input cannot create an activity.
+            return false;
         }
     }
 

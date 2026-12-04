@@ -12,7 +12,8 @@ import {
   syncLanguageToDomAndStorage,
   tr,
 } from "./i18n.js";
-import { initializeNativeNotificationNavigation } from "./native-notifications.js";
+import { initializeMobileNotificationPermission, initializeNativeNotificationNavigation } from "./native-notifications.js";
+import { initializeMobileAutomationPermissionGuide } from "./mobile-automation-activity.js";
 import {
   getResolvedColorMeta,
   normalizeHexColor,
@@ -665,6 +666,8 @@ export function resetActiveSessionViewState(
     activeSessionId: sessionId,
     sessionLoading: loading,
     liveThinkingSummary: "",
+    liveTaskList: null,
+    taskProgressSeq: 0,
     queuedCount: 0,
     renderedSeqs: new Set<number>(),
     streamItems: [],
@@ -909,18 +912,22 @@ export async function selectSession(sessionId: string) {
 
   const session = data.session || {};
   const events: any[] = Array.isArray(data.events) ? data.events : [];
+  const liveProgress = getState();
+  const newestHistorySeq = events.reduce((max, event) => Math.max(max, Number(event?.seq) || 0), 0);
+  const preserveNewerProgress = liveProgress.taskProgressSeq > newestHistorySeq &&
+    (liveProgress.liveTaskList !== null || events.some((event) => event?.type === "task_progress"));
   const nextQueuedCount = Math.max(0, Number(data.queueLength) || 0);
 
-  const curActiveMap = { ...getState().activeMap };
-  if ("activeState" in data) {
+  const curActiveMap = { ...liveProgress.activeMap };
+  if (!preserveNewerProgress && "activeState" in data) {
     if (data.activeState) {
       curActiveMap[sessionId] = data.activeState;
     } else {
       delete curActiveMap[sessionId];
     }
   }
-  const effectiveSessionStatus =
-    "activeState" in data
+  const effectiveSessionStatus = preserveNewerProgress ? liveProgress.sessionStatus
+    : "activeState" in data
       ? data.activeState ||
         (isSessionCurrentlyBusy(session.status) ? "stopped" : session.status) ||
         "idle"
@@ -982,6 +989,7 @@ export async function selectSession(sessionId: string) {
         ? {}
         : {
             liveThinkingSummary: "",
+            liveTaskList: null,
             streamItems: finalizeOrphanedInteractiveItems(
               prev.streamItems,
               tr("actions.previousTurnInterrupted"),
@@ -1016,6 +1024,7 @@ export async function selectSession(sessionId: string) {
         working = {
           ...working,
           liveThinkingSummary: "",
+          liveTaskList: null,
           streamItems: finalizeOrphanedInteractiveItems(
             working.streamItems,
             tr("actions.previousTurnInterrupted"),
@@ -1055,6 +1064,10 @@ export async function selectSession(sessionId: string) {
   try {
     let working: any = {
       ...getState(),
+      ...(preserveNewerProgress ? {
+        liveTaskList: liveProgress.liveTaskList,
+        taskProgressSeq: liveProgress.taskProgressSeq,
+      } : {}),
       usage: { input: 0, output: 0 },
       sessionUsageByModel: {},
       sessionUsageByProviderModel: {},
@@ -1080,6 +1093,7 @@ export async function selectSession(sessionId: string) {
       working = {
         ...working,
         liveThinkingSummary: "",
+        liveTaskList: null,
         streamItems: finalizeOrphanedInteractiveItems(
           working.streamItems,
           tr("actions.previousTurnInterrupted"),
@@ -1131,17 +1145,20 @@ export function applySessionClearedUI(sessionId: string, updatedSession: any = n
     }
   }
   if (getState().activeSessionId === sessionId) {
+    runtimeRefs.selectSessionSeq++;
     renderEmptyState();
     setState({
       sessionLoading: false,
       sessionStatus: "idle",
       renderedSeqs: new Set<number>(),
+      taskProgressSeq: 0,
       traceItems: [],
       stepCount: 0,
       usage: { input: 0, output: 0 },
       sessionUsageByModel: {},
       sessionUsageByProviderModel: {},
       liveThinkingSummary: "",
+      liveTaskList: null,
       queuedCount: 0,
     });
     syncDerivedAccent();
@@ -1225,17 +1242,20 @@ export function applySessionRewoundUI(
     upsertLocalSession(updatedSession);
   }
   if (getState().activeSessionId === sessionId) {
+    runtimeRefs.selectSessionSeq++;
     renderEmptyState();
     let working: any = {
       ...getState(),
       sessionStatus: "idle",
       renderedSeqs: new Set<number>(),
+      taskProgressSeq: 0,
       traceItems: [],
       stepCount: 0,
       usage: { input: 0, output: 0 },
       sessionUsageByModel: {},
       sessionUsageByProviderModel: {},
       liveThinkingSummary: "",
+      liveTaskList: null,
       queuedCount: 0,
       lastClusterTs: 0,
     };
@@ -1700,6 +1720,7 @@ export async function sendUserMessage(rawText?: string) {
         return {
           sessionStatus: "stopped",
           liveThinkingSummary: "",
+          liveTaskList: null,
           queuedCount: 0,
           activeMap: nextMap,
         };
@@ -1729,6 +1750,7 @@ export async function sendUserMessage(rawText?: string) {
             ? {
                 sessionStatus: curSession.status || "done",
                 liveThinkingSummary: "",
+                liveTaskList: null,
               }
             : {}),
         };
@@ -1832,6 +1854,7 @@ export async function stopCurrentSessionTask() {
     return {
       sessionStatus: "stopped",
       liveThinkingSummary: "",
+      liveTaskList: null,
       queuedCount: 0,
       activeMap: nextMap,
     };
@@ -3798,6 +3821,7 @@ export async function bootstrapApp() {
   // Confirm to native 5s OTA watchdog immediately after React mounts and bootstrap begins,
   // so slow or offline Cloud-Relay backend handshakes never trigger false auto-rollbacks.
   confirmBootedWebBundleReady().catch(() => {});
+  void initializeMobileNotificationPermission();
 
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
     void syncMobileStatusBarStyle();
@@ -3929,6 +3953,13 @@ export async function bootstrapApp() {
       await switchAccount(accountId, { silent: true });
     },
   );
+  initializeMobileAutomationPermissionGuide(() => showConfirmDialog({
+    title: tr("mobileAutomation.liveUpdateTitle"),
+    message: tr("mobileAutomation.liveUpdateHint"),
+    confirmText: tr("mobileAutomation.liveUpdateSettings"),
+    cancelText: tr("mobileAutomation.liveUpdateLater"),
+    tone: "primary",
+  }));
 
   // Run throttled silent update check after initial account hydration
   setTimeout(() => {
@@ -3951,6 +3982,7 @@ export async function bootstrapApp() {
   window.addEventListener("focus", () => maybePollComputerStatus(5_000));
 
   const onForegroundResume = () => {
+    void initializeMobileNotificationPermission();
     const hiddenMs = runtimeRefs.lastHiddenAt ? Date.now() - runtimeRefs.lastHiddenAt : 0;
     runtimeRefs.lastHiddenAt = 0;
     const { resumeBgThresholdMs } = getNetworkThresholds();

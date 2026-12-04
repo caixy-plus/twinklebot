@@ -159,6 +159,60 @@ test("summarizeThinkingProgress uses gemini-4-hydrogen (low thinking) and saniti
   }
 });
 
+test("public mobile progress distinguishes opening an app, scrolling and inspecting the screen", () => {
+  const summarize = (tool: string) => fallbackThinkingSummary([{ name: `mcp__mobile_mcp__${tool}` }], 2);
+  assert.equal(summarize("mobile_launch_app"), "正在打开应用");
+  assert.equal(summarize("mobile_swipe_on_screen"), "正在滑动页面");
+  assert.equal(summarize("mobile_take_screenshot"), "正在查看手机");
+});
+
+test("a Bot publishes the active task phrase without requesting separate thinking summaries", async () => {
+  const { store, cleanup } = createTempEnv();
+  const session = store.createSession({ title: "Maintenance" });
+  const events: any[] = [];
+  let summaryCalls = 0;
+  let turns = 0;
+  const initial = [
+    { id: "read", title: "查看应用日志", activeForm: "核对日志", status: "in_progress" },
+    { id: "verify", title: "验证服务状态", activeForm: "验证服务", status: "pending" },
+  ];
+  const invalid = [initial[0], { ...initial[1], status: "in_progress" }];
+  const next = [{ ...initial[0], status: "completed" }, invalid[1]];
+  const privateLabel = [{ ...initial[0], activeForm: "run_shell /tmp/private" }, initial[1]];
+  const snapshots = [initial, invalid, privateLabel, next];
+  try {
+    const result = await runTask({
+      sessionId: session.id,
+      userText: "检查应用日志并验证服务状态",
+      deps: {
+        store,
+        enableBotTools: true,
+        config: { settleMs: 0, autoRoute: false, autoMemoryExtract: false, autoExperienceReflect: false },
+        emit: (event: any) => events.push(event),
+        executor: { async call() { return { exit_code: 0, stdout: "ok", stderr: "" }; } },
+        model: {
+          async nextTurn() {
+            const steps = snapshots[turns++];
+            if (!steps) return { text: "检查完成。", calls: [], outputSteps: [{ type: "model_output", text: "检查完成。" }] };
+            const call = { id: `task-${turns}`, name: "update_task_list", args: { steps } };
+            const calls = turns === 1
+              ? [{ id: "check-logs", name: "run_shell", args: { command: "ls" } }, call] : [call];
+            return { text: "", calls, outputSteps: calls.map((tool) => ({ type: "function_call", ...tool })) };
+          },
+          async summarizeTurn() { summaryCalls++; return { text: "正在分析当前需求" }; },
+        },
+      },
+    });
+    assert.equal(result.status, "done");
+    assert.deepEqual(events.filter(({ type }) => type === "task_progress").map(({ steps }) => steps), [initial, next]);
+    assert.ok(events.findIndex(({ type }) => type === "task_progress") <
+      events.findIndex(({ type, name }) => type === "action" && name === "run_shell"));
+    assert.equal(summaryCalls, 0);
+  } finally {
+    cleanup();
+  }
+});
+
 test("thinking summaries preserve complete phrases up to 15 characters and shorten longer output cleanly", () => {
   assert.equal(sanitizeThinkingSummary("正在比对本地模型的缓存命中结果"), "正在比对本地模型的缓存命中结果");
   assert.equal(sanitizeThinkingSummary("正在比对本地模型的缓存命中结果并核查账单"), "正在比对本地模型的缓存命中结…");

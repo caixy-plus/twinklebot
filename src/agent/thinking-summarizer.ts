@@ -24,6 +24,11 @@ export function fallbackThinkingSummary(calls: any[] = [], stepNo = 1): string {
   if (firstName === "open_url" || firstName.startsWith("browser_")) {
     return "正在浏览网页信息";
   }
+  if (firstName.startsWith("mcp__mobile_mcp__")) {
+    if (firstName.endsWith("__mobile_launch_app")) return "正在打开应用";
+    if (firstName.endsWith("__mobile_swipe_on_screen")) return "正在滑动页面";
+    return "正在查看手机";
+  }
   if (
     firstName === "screenshot" ||
     firstName === "click" ||

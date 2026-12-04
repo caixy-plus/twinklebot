@@ -430,7 +430,7 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       priority: "P0",
       featureTier: "F1",
       difficulty: "D2",
-      title: "运行中单行思考摘要及工具名与路径拦截",
+      title: "单行进度脱敏、任务清单展开、步骤切换与权限等待优先",
       module: "Thinking Summarizer",
     },
     async () => {
@@ -465,12 +465,46 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       );
       assert.ok(!workingTxt.includes("run_shell"), "Raw tool name must never leak to working bubble");
       assert.ok(!workingTxt.includes("/Users/"), "Raw path must never leak to working bubble");
+      assert.equal(await chrome!.evalJs(`Boolean(document.querySelector('#live-task-list'))`), false);
+
+      const active = ws.store.listSessions().find(({ id }) => ws.runner.isSessionBusy(id));
+      assert.ok(active);
+      const publish = (event: Record<string, unknown>) => {
+        ws.runner.broadcastGlobal({ sessionId: active.id, ...ws.store.appendEvent(active.id, event) });
+      };
+      const plan = [
+        { id: "inspect", title: "检查当前页面", activeForm: "查看页面", status: "pending" },
+        { id: "verify", title: "核对期望结果", activeForm: "核对结果", status: "pending" },
+      ];
+      publish({ type: "task_progress", steps: plan });
+      await chrome!.waitFor(`document.querySelector('.live-working-text')?.textContent === '正在规划'`, 5000);
+      publish({ type: "task_progress", steps: [{ ...plan[0], status: "in_progress" }, plan[1]] });
+      await chrome!.waitFor(`document.querySelector('.live-working-text')?.textContent === '查看页面'`, 5000);
+      await chrome!.click("#live-task-list > summary");
+      await chrome!.waitFor(`Boolean(document.querySelector('#live-task-list[open] li[aria-current="step"]')?.textContent?.includes('检查当前页面'))`, 5000);
+      publish({ type: "thinking_summary", text: "正在核对一条旧进度" });
+      publish({ type: "status", status: "awaiting_approval" });
+      await chrome!.waitFor(`document.querySelector('.live-working-text')?.textContent === '等待确认当前操作'`, 5000);
+      publish({ type: "status", status: "running" });
+      await chrome!.waitFor(`document.querySelector('.live-working-text')?.textContent === '查看页面'`, 5000);
+      publish({ type: "task_progress", steps: [{ ...plan[0], status: "completed" }, { ...plan[1], status: "in_progress" }] });
+      await chrome!.waitFor(`document.querySelector('.live-working-text')?.textContent === '核对结果' &&
+        Boolean(document.querySelector('#live-task-list[open] li[aria-current="step"]')?.textContent?.includes('核对期望结果'))`, 5000);
 
       releaseTurn();
       await chrome!.waitFor(
         `Array.from(document.querySelectorAll('.bot-bubble')).some(el => el.textContent?.includes('摘要拦截验证结束'))`,
         10_000
       );
+      await chrome!.waitFor(`!document.querySelector('#live-task-list')`, 5000);
+      const cleared = await fetch(`${ws.baseUrl}/api/sessions/${active.id}/clear`, { method: "POST" });
+      assert.equal(cleared.status, 200);
+      await chrome!.waitFor(`!document.querySelector('#event-stream')?.textContent?.includes('摘要拦截验证结束')`, 5000);
+      publish({ type: "status", status: "running" });
+      publish({ type: "task_progress", steps: [{ ...plan[0], status: "in_progress" }, plan[1]] });
+      await chrome!.waitFor(`document.querySelector('.live-working-text')?.textContent === '查看页面'`, 5000);
+      publish({ type: "status", status: "done" });
+      await chrome!.waitFor(`!document.querySelector('#live-task-list')`, 5000);
       mockLlm.setHandler(undefined);
     },
     { getChrome: () => chrome }

@@ -39,7 +39,7 @@
 | **P0** | `P0-ONB-02` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Onboarding / Providers | 引导页 4 类供应商预设切换、去重联动 3 档、测速(败/胜)与提交脱敏落盘 |
 | **P0** | `P0-GEM-01` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Gemini Driver | 原生 Gemini Interactions API 驱动链路：thought_tokens 计费与 invalid thought signature 自动剥离重试 |
 | **P0** | `P0-CHAT-01` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Chat / Composer | 单聊收发(Enter 发送 / Shift+Enter 换行)、自动改名、流式单气泡与状态徽章流转 |
-| **P0** | `P0-CHAT-02` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Thinking Summarizer | 运行中单行思考摘要及工具名与路径拦截 |
+| **P0** | `P0-CHAT-02` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Thinking Summarizer | 单行进度脱敏、任务清单展开、步骤切换与权限等待优先 |
 | **P0** | `P0-CHAT-03` | `F1×D2` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Agent Loop / Live Steering | 运行中 Live Steering 非打断插话：并行多 tool_call 中途插话自动补齐配对并续答 |
 | **P0** | `P0-CHAT-04` | `F1×D1` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Stop Detector / Control | 显式停止按钮 + 自然语言停止词('停下'/'stop')中止 vs 正常指令('stop nginx')区分 |
 | **P0** | `P0-RELOAD-01` | `F1×D1` | `test/e2e/p0-onboarding-and-chat.e2e.ts` | Session Persistence / Reload Recovery | F5 整页刷新后挂起审批态(awaiting_approval)无损恢复与错误提示跨端持久化同步关闭 |
@@ -104,7 +104,7 @@
 | **P1** | `P1-MOB-04` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Layout, Tap Actions & Composer | 移动端零横向溢出护栏(375/390px 长命令卡片/表格/代码)、点击消息气泡弹出操作栏、Composer Enter 换行与更多菜单 |
 | **P1** | `P1-MOB-05` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Deep Sheets & Drag Gestures | 移动端设置和抽屉：账号图标对齐、设置子页返回、记忆表单保存和取消、检查器和人设编辑、Bot 头像修改与上传草稿取消 |
 | **P1** | `P1-MOB-06` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile OTA Updater UI | 移动端 OTA 热更新全 UI 链路(WebUpdater 检查/更新徽章 #mobile-update-btn/下载应用进度) |
-| **P1** | `P1-MOB-07` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Native Activity Notifications | 开启原生通知后仅在后台提醒，点击通知进入对应会话 |
+| **P1** | `P1-MOB-07` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Native Activity Notifications | 首次通知授权、自动化实时活动引导、拒绝后不重复申请与后台通知跳转 |
 | **P1** | `P1-MOB-08` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Cloud-Relay File Upload | 移动端(390×844 dist-web)云端中继慢上传防误锁门禁、上传中占位芯片、前后台切换与失败恢复后完整发送附件 |
 | **P1** | `P1-MOB-09` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Cloud-Relay Bot Computer noVNC | 移动端(390×844 dist-web)云端中继账号(:3231 __twinkleRelayIngress)跨源打开 Bot 电脑桌面(noVNC 子资源免 Cookie 401 + WebSocket 鉴权建连) |
 | **P1** | `P1-MOB-10` | `F2×D2` | `test/e2e/p1-mobile-ux-and-gestures.e2e.ts` | Mobile Track A/B Composer Vault & Prompt Store | 移动端 dist-web (375×667) Track A/B：#composer-vault-btn 零溢出暂存、零明文发送、.vault-capsule-pill 跳设置暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载 |

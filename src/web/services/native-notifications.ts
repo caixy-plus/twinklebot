@@ -14,6 +14,15 @@ import {
 
 const recentEvents = new Set<string>();
 const MAX_RECENT_EVENTS = 256;
+let initialMobilePermission: Promise<void> | undefined;
+
+export function initializeMobileNotificationPermission(): Promise<void> {
+  if (!isMobileNotificationAvailable() || document.visibilityState !== "visible" ||
+      readUiPrefs().nativeActivityNotificationsEnabled !== undefined) return Promise.resolve();
+  return initialMobilePermission ??= setNativeActivityNotificationsEnabled(true).then((granted) => {
+    if (!granted) writeUiPrefs({ nativeActivityNotificationsEnabled: false });
+  });
+}
 
 export function isNativeActivityNotificationAvailable(): boolean {
   return typeof window !== "undefined" && (

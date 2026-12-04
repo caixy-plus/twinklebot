@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { VaultItemKind } from "/shared/entities.js";
 import { resolveEffectiveLocale, type ResolvedLocale } from "/shared/i18n.js";
+import { normalizeTaskProgressSteps, type TaskProgressStep } from "../../shared/task-progress.js";
 import { isMobileAppTarget } from "../mobile-bridge.js";
 import {
   DEFAULT_KIMI_CU_MCP_CONFIG,
@@ -371,6 +372,8 @@ export interface AppState {
   sessionLoading: boolean;
   sessionStatus: string;
   liveThinkingSummary: string;
+  liveTaskList: TaskProgressStep[] | null;
+  taskProgressSeq: number;
   queuedCount: number;
   stepCount: number;
   usage: { input: number; output: number };
@@ -697,6 +700,8 @@ export function createInitialState(): AppState {
     sessionLoading: false,
     sessionStatus: "idle",
     liveThinkingSummary: "",
+    liveTaskList: null,
+    taskProgressSeq: 0,
     queuedCount: 0,
     stepCount: 0,
     usage: { input: 0, output: 0 },
@@ -1115,6 +1120,9 @@ export function reduceSessionEvent(
   let traceItems = prev.traceItems;
   let sessionStatus = prev.sessionStatus;
   let liveThinkingSummary = prev.liveThinkingSummary;
+  let liveTaskList = prev.liveTaskList;
+  let taskProgressSeq = prev.taskProgressSeq;
+  const eventSeq = Number(evt.seq) || 0;
   let queuedCount = prev.queuedCount;
   let stepCount = prev.stepCount;
   let lastClusterTs = prev.lastClusterTs;
@@ -1153,6 +1161,10 @@ export function reduceSessionEvent(
     case "user":
     case "user_message": {
       liveThinkingSummary = "";
+      if (!eventSeq || eventSeq >= taskProgressSeq) {
+        liveTaskList = null;
+        taskProgressSeq = Math.max(taskProgressSeq, eventSeq);
+      }
       maybePushTimeDivider(evt.at);
       streamItems = [
         ...streamItems,
@@ -1223,6 +1235,19 @@ export function reduceSessionEvent(
       if (evt.text && isSessionCurrentlyBusy(sessionStatus)) {
         liveThinkingSummary = sanitizeLiveThinkingSummary(evt.text, liveThinkingSummary, locale);
       }
+      break;
+    }
+
+    case "task_progress": {
+      if (eventSeq && eventSeq < taskProgressSeq) break;
+      if (Array.isArray(evt.steps) && evt.steps.length === 0) {
+        liveTaskList = null;
+      } else {
+        const steps = normalizeTaskProgressSteps(evt.steps);
+        if (!steps) break;
+        liveTaskList = steps;
+      }
+      taskProgressSeq = Math.max(taskProgressSeq, eventSeq);
       break;
     }
 
@@ -1668,7 +1693,13 @@ export function reduceSessionEvent(
     case "status": {
       if (evt.status) {
         const ended = ["done", "completed", "stopped", "error", "idle", "max_steps", "interrupted"].includes(evt.status);
-        if (ended) liveThinkingSummary = "";
+        if (ended) {
+          liveThinkingSummary = "";
+          if (!eventSeq || eventSeq >= taskProgressSeq) {
+            liveTaskList = null;
+            taskProgressSeq = Math.max(taskProgressSeq, eventSeq);
+          }
+        }
         if (replay) break;
         sessionStatus = evt.status;
         if (ended) {
@@ -1779,6 +1810,8 @@ export function reduceSessionEvent(
       traceItems,
       sessionStatus,
       liveThinkingSummary,
+      liveTaskList,
+      taskProgressSeq,
       queuedCount,
       stepCount,
       lastClusterTs,

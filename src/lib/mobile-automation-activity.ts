@@ -61,7 +61,11 @@ export function createMobileAutomationActivity({
   }
 
   function queue(target: Target, body: string) {
-    if (body === target.body || body === target.pending) return;
+    if (body === target.pending) return;
+    if (body === target.body) {
+      target.pending = null;
+      return;
+    }
     target.pending = body;
     if (target.task) return;
     target.task = (async () => {
@@ -76,11 +80,11 @@ export function createMobileAutomationActivity({
   }
 
   return {
-    start(device: string, platform: MobileAutomationPlatform) {
+    start(device: string, platform: MobileAutomationPlatform, initialBody = fallback) {
       if (finished || targets.has(device) || targets.size >= 4) return;
       const target = { device, platform, statusId: randomUUID(), body: "", pending: null, task: null };
       targets.set(device, target);
-      queue(target, fallback);
+      queue(target, initialBody);
     },
     update(summary: unknown) {
       if (finished || typeof summary !== "string") return;

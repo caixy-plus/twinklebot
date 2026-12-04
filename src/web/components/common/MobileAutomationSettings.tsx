@@ -157,6 +157,7 @@ export function MobileAutomationConnection() {
 export function MobileAutomationActivitySettings() {
   const { t } = useI18n();
   const native = getMobileAutomationActivityBridge();
+  const [showLegacySwitch, setShowLegacySwitch] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -164,11 +165,14 @@ export function MobileAutomationActivitySettings() {
   useEffect(() => {
     let current = true;
     void native?.getCapabilities().then((state) => {
-      if (current) setEnabled(state.enabled);
+      if (current) {
+        setEnabled(state.enabled);
+        setShowLegacySwitch(!state.automatic);
+      }
     }).catch(() => {});
     return () => { current = false; };
   }, [native]);
-  if (!native) return null;
+  if (!native || !showLegacySwitch) return null;
 
   return (
     <SettingsRow title={t("mobileAutomation.activityTitle")} description={feedback || t("mobileAutomation.activityHint")}>

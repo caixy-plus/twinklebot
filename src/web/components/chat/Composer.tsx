@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 import { isMobileViewport, syncMobileChatBottomMetrics } from "../../mobile-ui.js";
+import { taskProgressLabel } from "../../../shared/task-progress.js";
 import {
   closeAllPopovers,
   insertTextAtComposerCursor,
@@ -34,6 +35,13 @@ import {
 import { SessionAvatar } from "../common/AvatarView.js";
 import { UiIcon } from "../common/Icon.js";
 import { ComposerVaultPopover } from "./ComposerVaultPopover.js";
+
+const TASK_STATUS_LABELS = {
+  pending: "chat.taskStatus.pending",
+  in_progress: "chat.taskStatus.in_progress",
+  completed: "chat.taskStatus.completed",
+  blocked: "chat.taskStatus.blocked",
+} as const;
 
 function syncComposerInputHeight(input: HTMLTextAreaElement | null) {
   if (!input) return;
@@ -84,6 +92,7 @@ export function Composer({
   const spellcheckEnabled = useStore((s) => s.spellcheckEnabled);
   const sessionStatus = useStore((s) => s.sessionStatus);
   const liveThinkingSummary = useStore((s) => s.liveThinkingSummary);
+  const taskList = useStore((s) => s.liveTaskList);
   const queuedCount = useStore((s) => s.queuedCount);
   const sessions = useStore((s) => s.sessions);
   const activeSession = useStore((s) => getActiveSessionFromState(s));
@@ -114,7 +123,9 @@ export function Composer({
   };
 
   const busy = isSessionCurrentlyBusy(sessionStatus);
-  const workingLabel = busy ? getLiveWorkingLabel(sessionStatus, liveThinkingSummary, locale) : "";
+  const workingLabel = busy && taskList
+    ? taskProgressLabel(taskList, locale, sessionStatus)
+    : busy ? getLiveWorkingLabel(sessionStatus, liveThinkingSummary, locale) : "";
   const mobileMode = isMobileViewport();
 
   const placeholder =
@@ -275,6 +286,20 @@ export function Composer({
             {t("common.stop")}
           </button>
         </div>
+      )}
+
+      {busy && taskList && (
+        <details id="live-task-list" className="live-task-list" key={activeSessionId}>
+          <summary>{t("chat.taskList", { completed: taskList.filter(({ status }) => status === "completed").length, total: taskList.length })}</summary>
+          <ol>
+            {taskList.map((item) => (
+              <li key={item.id} aria-current={item.status === "in_progress" ? "step" : undefined}>
+                <span>{item.title}</span>
+                <span>{t(TASK_STATUS_LABELS[item.status])}</span>
+              </li>
+            ))}
+          </ol>
+        </details>
       )}
 
       {showQueueBanner && (

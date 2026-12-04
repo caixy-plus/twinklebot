@@ -1,13 +1,17 @@
-import { getState } from "../state/store.js";
+import { getState, subscribe } from "../state/store.js";
 
 type Capability = {
   enabled: boolean;
   surface: "ios-live-activity" | "android-live-update" | "android-notification" | "unavailable";
+  automatic?: boolean;
+  needsLiveUpdatePermission?: boolean;
 };
 
 type NativeBridge = {
   getCapabilities(): Promise<Capability>;
   setEnabled(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
+  addListener?(name: "liveUpdatePermissionNeeded", callback: () => void): Promise<unknown>;
+  respondToLiveUpdatePermission?(options: { openSettings: boolean }): Promise<void>;
   update(options: { statusId: string; title: string; body: string; phase: "running" }): Promise<{ displayed: boolean }>;
   end(options: { statusId: string }): Promise<{ displayed: boolean }>;
 };
@@ -15,6 +19,37 @@ type NativeBridge = {
 export function getMobileAutomationActivityBridge(): NativeBridge | undefined {
   if (typeof window === "undefined" || !window.Capacitor?.isNativePlatform?.()) return;
   return window.Capacitor.Plugins?.MobileAutomationActivity;
+}
+
+export function initializeMobileAutomationPermissionGuide(ask: () => Promise<boolean>): void {
+  const native = getMobileAutomationActivityBridge();
+  if (window.Capacitor?.getPlatform?.() !== "android" || !native?.respondToLiveUpdatePermission) return;
+
+  let prompting = false;
+  const check = async () => {
+    if (prompting || document.visibilityState !== "visible" || getState().confirmDialog.open) return;
+    prompting = true;
+    try {
+      const state = await native.getCapabilities();
+      if (!state.needsLiveUpdatePermission || document.visibilityState !== "visible" || getState().confirmDialog.open) return;
+      const openSettings = await ask();
+      await native.respondToLiveUpdatePermission?.({ openSettings });
+    } catch {
+      // Progress and automation still work when the system settings screen is unavailable.
+    } finally {
+      prompting = false;
+    }
+  };
+  document.addEventListener("visibilitychange", () => void check());
+  let confirmWasOpen = getState().confirmDialog.open;
+  subscribe(() => {
+    const confirmIsOpen = getState().confirmDialog.open;
+    const justClosed = confirmWasOpen && !confirmIsOpen;
+    confirmWasOpen = confirmIsOpen;
+    if (justClosed) void check();
+  });
+  const registration = native.addListener?.("liveUpdatePermissionNeeded", () => void check());
+  void Promise.resolve(registration).catch(() => {}).then(check);
 }
 
 const active = new Set<string>();

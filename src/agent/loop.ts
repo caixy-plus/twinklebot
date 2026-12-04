@@ -26,6 +26,9 @@ import {
 import { isMcpToolName } from "../lib/mcp-client.js";
 import { createMobileAutomationAdb } from "../lib/mobile-automation-adb.js";
 import { createMobileAutomationActivity, readMobileMcpDevices } from "../lib/mobile-automation-activity.js";
+import { normalizeTaskProgressSteps, taskProgressLabel, type TaskProgressStep } from "../shared/task-progress.js";
+import { TASK_LIST_TOOL } from "./task-progress-tool.js";
+import type { ToolCall } from "../shared/config.js";
 import {
   CHAT_INLINE_IMAGE_EXTS,
   expandUserPath,
@@ -83,7 +86,7 @@ import {
   resolveUtilityModels,
   type RouteTier,
 } from "./router.js";
-import { isSimpleFollowUp, planRoute } from "./route-planner.js";
+import { isSimpleFollowUp, isTrivialChat, planRoute } from "./route-planner.js";
 import {
   createRouteRuntime,
   beginStep,
@@ -856,13 +859,18 @@ async function runTaskInner({
     : {};
 
   let mobileDevices = readMobileMcpDevices(null);
+  let mobileAdb: ReturnType<typeof createMobileAutomationAdb> | undefined;
+  let taskList: TaskProgressStep[] | null = null;
+  const taskListLabel = (status?: string) => taskList
+    ? taskProgressLabel(taskList, resolveEffectiveLocale(store?.readSettings?.()?.language), status)
+    : undefined;
   const mobileActivity = createMobileAutomationActivity({
     fallback: resolveEffectiveLocale(store?.readSettings?.()?.language) === "zh-CN"
       ? "正在操作手机"
       : "Operating phone",
     async send(device, platform, payload) {
       if (platform === "android") {
-        await createMobileAutomationAdb().sendActivity(device, payload);
+        await (mobileAdb ??= createMobileAutomationAdb()).sendActivity(device, payload);
       } else {
         broadcastGlobal?.({ type: "mobile_automation_activity", sessionId, ...payload });
       }
@@ -876,6 +884,9 @@ async function runTaskInner({
 
   function setStatus(status: string): void {
     emitTagged({ type: "status", status });
+    if (taskList && ["running", "waiting_screen", "awaiting_approval", "awaiting_choice", "paused"].includes(status)) {
+      mobileActivity.update(taskListLabel(status));
+    }
     try {
       if (store?.getSession && store.getSession(sessionId)) {
         store.updateSession(sessionId, { status });
@@ -1067,10 +1078,14 @@ async function runTaskInner({
   let lastSummaryKey = "";
   let pendingSummary: { key: string; calls: any[]; stepNo: number; candidate: string; markedMilestone: boolean } | undefined;
 
-  function resetProgress() {
+  function cancelThinkingSummary() {
     pendingSummary = undefined;
     activeSummaryCtrl?.abort();
     activeSummaryCtrl = null;
+  }
+
+  function resetProgress() {
+    cancelThinkingSummary();
     lastSummaryKey = "";
     thinkingSummaryCache.clear();
     visibleProgress.clear();
@@ -1129,7 +1144,7 @@ async function runTaskInner({
           });
         }
         if (signal.aborted || runEnded || ctrl.stopped || ctrl.hasSteeredMessages()) return;
-        if (ctrl.isPaused?.() || lastSummaryKey !== step.key || res.source !== "model") continue;
+        if (taskList || ctrl.isPaused?.() || lastSummaryKey !== step.key || res.source !== "model") continue;
 
         emitTagged({ type: "thinking_summary", text: scrubTurnSecretsInText(res.text), model: res.usedModel, source: res.source });
         if (!res.chat || visibleProgress.has(res.chat)) continue;
@@ -1726,6 +1741,10 @@ async function runTaskInner({
       fullToolsUnlocked = true;
       frozenSystemInstruction = null;
       resetProgress();
+      if (taskList) {
+        taskList = null;
+        emitTagged({ type: "task_progress", steps: [] });
+      }
       persistSessionHistory(history);
       setStatus("running");
       emitTagged({
@@ -2344,12 +2363,16 @@ async function runTaskInner({
       const filteredBotTools = filterToolDeclarationsForSkills(allTools, installedSkills, {
         isAdminBot: Boolean(sessionObj?.isAdmin),
       });
+      const allowTaskList: boolean = !speakerBot && !groupMeta && !isScheduledRun && !isBotHandoff &&
+        Boolean(smart?.plan?.needs_planning || smart?.plan?.isFollowUp || taskList ||
+          !isTrivialChat(latestUserText, { hasAttachments: hasUserAttachments }));
       const rawStepTools = enableBotTools
         ? [
             ...filteredBotTools,
             ...(hostExecutionMode !== "off" ? HOST_TOOL_DECLARATIONS : []),
             ...activeMcpTools,
             ...(smart ? [ROUTE_ESCALATE_TOOL_DECLARATION] : []),
+            ...(allowTaskList ? [TASK_LIST_TOOL] : []),
           ]
         : allTools;
       const lockFullToolsForHotCache =
@@ -2966,7 +2989,14 @@ async function runTaskInner({
         }
       }
 
-      scheduleThinkingSummary(turn.calls, stepNo, typeof turn.text === "string" ? turn.text : "");
+      const canPublishTaskList: boolean = enableBotTools && allowTaskList && !shouldTrimTrivialChatTools;
+      const calls: ToolCall[] = turn.calls;
+      const taskCalls: ToolCall[] = canPublishTaskList ? calls.filter((call) => call.name === TASK_LIST_TOOL.name) : [];
+      const workCalls: ToolCall[] = taskCalls.length ? calls.filter((call) => call.name !== TASK_LIST_TOOL.name) : calls;
+      const orderedCalls: ToolCall[] = taskCalls.length ? [...taskCalls, ...workCalls] : workCalls;
+      if (!taskList && !taskCalls.length) {
+        scheduleThinkingSummary(turn.calls, stepNo, typeof turn.text === "string" ? turn.text : "");
+      }
 
       // Keep all function_result steps for this turn's parallel tool calls contiguous
       // before appending any "Current screen:" user_input steps so Chat Completions
@@ -2984,8 +3014,11 @@ async function runTaskInner({
         "key",
       ]);
       let abortRemainingGuiBatch = false;
-      for (let callIdx = 0; callIdx < turn.calls.length; callIdx++) {
-        const call = turn.calls[callIdx];
+      for (let callIdx = 0; callIdx < orderedCalls.length; callIdx++) {
+        if (taskCalls.length && callIdx === taskCalls.length && !taskList) {
+          scheduleThinkingSummary(workCalls, stepNo, typeof turn.text === "string" ? turn.text : "");
+        }
+        const call = orderedCalls[callIdx];
         if (ctrl.stopped) {
           setStatus("stopped");
           return { status: "stopped", text: "" };
@@ -3031,12 +3064,14 @@ async function runTaskInner({
         }
 
         const actionDisplayArgs = scrubDeepWithTurnAndVaultSecrets(call.args);
-        emitTagged({
-          type: "action",
-          callId: call.id,
-          name: call.name,
-          args: redactToolArgsForDisplay(call.name, actionDisplayArgs),
-        });
+        if (call.name !== TASK_LIST_TOOL.name) {
+          emitTagged({
+            type: "action",
+            callId: call.id,
+            name: call.name,
+            args: redactToolArgsForDisplay(call.name, actionDisplayArgs),
+          });
+        }
 
         if (isTruncatedTurn || call.parseError) {
           const guardError = isTruncatedTurn
@@ -3077,6 +3112,22 @@ async function runTaskInner({
             }
             continue;
           }
+        }
+
+        if (call.name === TASK_LIST_TOOL.name) {
+          const draft: TaskProgressStep[] | null = canPublishTaskList ? normalizeTaskProgressSteps(actionDisplayArgs?.steps) : null;
+          const steps: TaskProgressStep[] | null = draft?.every(({ title, activeForm }) =>
+            title === scrubTurnSecretsInText(title) && activeForm === scrubTurnSecretsInText(activeForm)) ? draft : null;
+          const result = steps ? { ok: true }
+            : { ok: false, error: "Use 2–8 unique tasks, with at most one active step and public progress text only." };
+          history.push(...toolResultSteps(call, result, null));
+          if (steps && JSON.stringify(taskList) !== JSON.stringify(steps)) {
+            taskList = steps;
+            cancelThinkingSummary();
+            emitTagged({ type: "task_progress", steps });
+            mobileActivity.update(taskListLabel());
+          }
+          continue;
         }
 
         // Smart Router v2: model self-escalation request (handled host-side, no executor round-trip)
@@ -3287,8 +3338,8 @@ async function runTaskInner({
               for (let i = 0; i < steerTexts.length; i++) {
                 steerTexts[i] = replaceSecretDeepInMemory(steerTexts[i], effectivePairs);
               }
-              for (let tcIdx = 0; tcIdx < turn.calls.length; tcIdx++) {
-                const tc = turn.calls[tcIdx];
+              for (let tcIdx = 0; tcIdx < orderedCalls.length; tcIdx++) {
+                const tc = orderedCalls[tcIdx];
                 if (!tc || typeof tc.args !== "object" || tc.args === null) continue;
                 const isPendingVaultCapture =
                   tcIdx > callIdx &&
@@ -3511,7 +3562,7 @@ async function runTaskInner({
               const discoversMobile = call.name === "mcp__mobile_mcp__mobile_list_available_devices";
               const device = call.args?.device;
               if (isMobile && typeof device === "string" && device) {
-                mobileActivity.start(device, mobileDevices.get(device) || "android");
+                mobileActivity.start(device, mobileDevices.get(device) || "android", taskListLabel());
               }
               const mcpOut = await mcpManager.callTool(call.name, call.args, {
                 signal: ctrl.signal,

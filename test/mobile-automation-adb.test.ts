@@ -47,6 +47,7 @@ function fakeAdb({ wrongSerial = false, tls = true, automatic = false, aliasSeri
     if (flags.join(" ") === "ip -4 addr show wlan0") return "    inet 192.168.14.30/24 scope global wlan0";
     if (flags.join(" ") === "settings get global adb_wifi_enabled") return "1";
     if (flags[0] === "am" && flags[1] === "start") return "Status: ok";
+    if (flags[0] === "am" && flags[1] === "get-current-user") return "0\n";
     if (flags[0] === "input" && flags[1] === "tap") {
       screen++;
       return "";
@@ -62,6 +63,7 @@ function fakeAdb({ wrongSerial = false, tls = true, automatic = false, aliasSeri
       return `<hierarchy>${body}</hierarchy>`;
     }
     if (flags[0] === "am" && flags[1] === "broadcast") return "Broadcast completed: result=0";
+    if (flags[0] === "content" && flags[1] === "call") return "";
     throw new Error(`Unexpected ADB command ${args.slice(0, 3).join(" ")}`);
   };
   const adb = createMobileAutomationAdb({
@@ -128,11 +130,51 @@ test("activity uses an explicit component on the authorized device with a shell-
   await adb.sendActivity(usbId, payload);
   const { args } = calls.find(({ args }) => args.includes("broadcast"))!;
   assert.deepEqual(args.slice(0, -1), [
-    "-s", usbId, "shell", "am", "broadcast", "-a", "com.twinklebot.mobile.MOBILE_AUTOMATION_ACTIVITY",
+    "-s", usbId, "shell", "am", "broadcast", "--user", "0", "-a", "com.twinklebot.mobile.MOBILE_AUTOMATION_ACTIVITY",
     "-n", "com.twinklebot.mobile/.MobileAutomationActivityReceiver", "--es", "payload",
   ]);
   assert.match(args.at(-1)!, /^[A-Za-z0-9_-]+$/);
   assert.deepEqual(JSON.parse(Buffer.from(args.at(-1)!, "base64url").toString()), payload);
+});
+
+test("an active Wi-Fi alias can resolve outside the ADB discovery cache without skipping TLS verification", async () => {
+  const broadcasts: string[][] = [];
+  let tls = true;
+  const adb = createMobileAutomationAdb({
+    run: async (args) => {
+      if (args[0] === "devices") return `${aliasId} device model:Test_Phone\n`;
+      if (args[0] === "mdns") return "List of discovered mdns services\n";
+      if (args.includes("get-current-user")) return "0\n";
+      if (args.includes("content")) return "";
+      if (args.includes("broadcast")) { broadcasts.push(args); return "Broadcast completed: result=-1"; }
+      throw new Error("Unexpected ADB command");
+    },
+    isLocalAddress: (host) => host === "192.168.14.30",
+    resolveMdnsAlias: async (id: string) => id === aliasId ? { host: "192.168.14.30", port: 43001 } : undefined,
+    verifyTls: async ({ host, port }) => tls && host === "192.168.14.30" && port === 43001,
+  });
+  const payload = { statusId: "turn-1", title: "TwinkleBot", body: "running", phase: "running" as const };
+  await adb.sendActivity(aliasId, payload);
+  assert.equal(broadcasts[0]?.[1], aliasId);
+  tls = false;
+  await assert.rejects(adb.sendActivity(aliasId, payload), { code: "wireless-unverified" });
+  assert.equal(broadcasts.length, 1);
+});
+
+test("the current Android user acknowledges an activity without sending it to the owner or broadcasting it", async () => {
+  const commands: string[][] = [];
+  const adb = createMobileAutomationAdb({
+    run: async (args) => {
+      if (args[0] === "devices") return usbList;
+      if (args.includes("get-current-user")) return "10\n";
+      commands.push(args);
+      if (args.includes("content")) return "Result: Bundle[{accepted=true}]\n";
+      if (args.includes("broadcast")) return "Broadcast completed: result=-1";
+      throw new Error("Unexpected ADB command");
+    },
+  });
+  await adb.sendActivity(usbId, { statusId: "turn-1", title: "TwinkleBot", body: "running", phase: "running" });
+  assert.deepEqual(commands.map((args) => args.slice(3, 7)), [["content", "call", "--user", "10"]]);
 });
 
 test("activity resolves an exact, unambiguous AVD name reported by Mobile MCP", async () => {
@@ -145,6 +187,8 @@ test("activity resolves an exact, unambiguous AVD name reported by Mobile MCP", 
       calls.push(args);
       if (args[0] === "devices") return "List of devices attached\nemulator-5570 device\nemulator-5572 device\n";
       if (args[2] === "emu") return `${args[1] === "emulator-5570" ? avdName : secondName}\nOK\n`;
+      if (args.includes("get-current-user")) return "0\n";
+      if (args.includes("content")) return "";
       if (args.includes("broadcast")) return "Broadcast completed: result=0";
       throw new Error("Unexpected ADB call");
     },

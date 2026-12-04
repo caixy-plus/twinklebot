@@ -24,4 +24,11 @@ public class MobileAutomationNotificationsTest {
         assertEquals("👍", MobileAutomationNotifications.cleanText("👍好", 1));
         assertEquals("", MobileAutomationNotifications.cleanText(null, 60));
     }
+
+    @Test
+    public void compactProgressUsesTheCurrentSummaryAndFitsTheStatusChip() {
+        assertEquals("正在打开抖音", MobileAutomationNotifications.compactProgress("正在打开抖音并读取页面"));
+        assertEquals("继续浏览视频", MobileAutomationNotifications.compactProgress("继续浏览视频"));
+        assertEquals("检查当前画面", MobileAutomationNotifications.compactProgress("检查当前画面并确认状态"));
+    }
 }

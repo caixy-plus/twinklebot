@@ -52,6 +52,12 @@
             android:exported="true"
             android:permission="android.permission.DUMP" />
 
+        <provider
+            android:name=".MobileAutomationActivityProvider"
+            android:authorities="${applicationId}.automation"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
         <receiver
             android:name=".MobileAutomationActivityReceiver$DismissedReceiver"
             android:exported="false" />

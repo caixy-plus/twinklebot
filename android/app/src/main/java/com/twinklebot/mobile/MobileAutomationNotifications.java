@@ -9,7 +9,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
-import android.service.notification.StatusBarNotification;
 import androidx.core.app.NotificationCompat;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -21,11 +20,12 @@ final class MobileAutomationNotifications {
     private static final long TIMEOUT_MS = 120_000;
     private static final long DISMISSAL_TTL_MS = 8 * 60 * 60 * 1000L;
     private static final String DISMISSED_PREFIX = "dismissed:";
+    static final String LIVE_UPDATE_PERMISSION = "liveUpdatePermission";
     private static final Pattern STATUS_ID = Pattern.compile("[A-Za-z0-9._:-]{1,160}");
 
     private MobileAutomationNotifications() {}
 
-    private static SharedPreferences preferences(Context context) {
+    static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences("mobile_automation_activity", Context.MODE_PRIVATE);
     }
 
@@ -39,26 +39,6 @@ final class MobileAutomationNotifications {
         if (Build.VERSION.SDK_INT < 26) return true;
         NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
         return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
-    }
-
-    static boolean isEnabled(Context context) {
-        return preferences(context).getBoolean("enabled", false) && canShow(context);
-    }
-
-    static boolean setEnabled(Context context, boolean requested) {
-        boolean enabled = requested && canShow(context);
-        preferences(context).edit().putBoolean("enabled", enabled).apply();
-        if (!enabled) {
-            NotificationManager manager = context.getSystemService(NotificationManager.class);
-            if (manager != null) {
-                for (StatusBarNotification item : manager.getActiveNotifications()) {
-                    if (item.getId() == NOTIFICATION_ID && item.getTag() != null && item.getTag().startsWith(TAG_PREFIX)) {
-                        manager.cancel(item.getTag(), NOTIFICATION_ID);
-                    }
-                }
-            }
-        }
-        return enabled;
     }
 
     private static boolean canPromote(NotificationManager manager) {
@@ -75,8 +55,13 @@ final class MobileAutomationNotifications {
         return "android-notification";
     }
 
-    static boolean update(Context context, String id, String rawTitle, String rawBody) {
-        if (!validId(id) || !isEnabled(context) || wasDismissed(context, id)) return false;
+    static boolean needsLiveUpdatePermission(Context context) {
+        return canShow(context) && "android-notification".equals(surface(context))
+                && "pending".equals(preferences(context).getString(LIVE_UPDATE_PERMISSION, ""));
+    }
+
+    static synchronized boolean update(Context context, String id, String rawTitle, String rawBody) {
+        if (!validId(id) || !canShow(context) || wasDismissed(context, id)) return false;
         String title = cleanText(rawTitle, 60);
         String body = cleanText(rawBody, 220);
         if (title.isEmpty() || body.isEmpty()) return false;
@@ -118,12 +103,17 @@ final class MobileAutomationNotifications {
                 .setShowWhen(false)
                 .setTimeoutAfter(TIMEOUT_MS)
                 .setPriority(NotificationCompat.PRIORITY_LOW);
-        if (canPromote(manager)) {
+        boolean promoted = "android-live-update".equals(surface(context));
+        SharedPreferences prefs = preferences(context);
+        if (promoted) {
             notification.setRequestPromotedOngoing(true)
-                    .setShortCriticalText(context.getString(R.string.mobile_automation_activity_short));
+                    .setShortCriticalText(compactProgress(body));
         }
         try {
             manager.notify(TAG_PREFIX + id, NOTIFICATION_ID, notification.build());
+            if (Build.VERSION.SDK_INT >= 36 && !promoted && !prefs.contains(LIVE_UPDATE_PERMISSION)) {
+                prefs.edit().putString(LIVE_UPDATE_PERMISSION, "pending").apply();
+            }
             return true;
         } catch (SecurityException ignored) {
             // System permissions can change between the check and posting.
@@ -131,13 +121,13 @@ final class MobileAutomationNotifications {
         }
     }
 
-    static void end(Context context, String id) {
+    static synchronized void end(Context context, String id) {
         if (!validId(id)) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) manager.cancel(TAG_PREFIX + id, NOTIFICATION_ID);
     }
 
-    static void dismiss(Context context, String id) {
+    static synchronized void dismiss(Context context, String id) {
         SharedPreferences prefs = preferences(context);
         long now = System.currentTimeMillis();
         SharedPreferences.Editor editor = prefs.edit();
@@ -146,11 +136,17 @@ final class MobileAutomationNotifications {
                     && now - (Long) item.getValue() > DISMISSAL_TTL_MS) editor.remove(item.getKey());
         }
         editor.putLong(DISMISSED_PREFIX + id, now).apply();
+        end(context, id);
     }
 
     private static boolean wasDismissed(Context context, String id) {
         long date = preferences(context).getLong(DISMISSED_PREFIX + id, 0);
         return date > 0 && System.currentTimeMillis() - date <= DISMISSAL_TTL_MS;
+    }
+
+    static String compactProgress(String body) {
+        // Android's status chip reliably fits a short label; the expanded card still carries the whole update.
+        return cleanText(body, 6);
     }
 
     static String cleanText(String text, int limit) {

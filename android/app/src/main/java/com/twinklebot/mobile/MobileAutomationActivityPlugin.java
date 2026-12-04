@@ -1,49 +1,67 @@
 package com.twinklebot.mobile;
 
-import android.Manifest;
-import android.os.Build;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.provider.Settings;
 import com.getcapacitor.JSObject;
-import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import com.getcapacitor.annotation.Permission;
-import com.getcapacitor.annotation.PermissionCallback;
 
-@CapacitorPlugin(
-    name = "MobileAutomationActivity",
-    permissions = @Permission(alias = "notifications", strings = Manifest.permission.POST_NOTIFICATIONS)
-)
+@CapacitorPlugin(name = "MobileAutomationActivity")
 public final class MobileAutomationActivityPlugin extends Plugin {
-    private boolean enableRequested;
+    private final SharedPreferences.OnSharedPreferenceChangeListener permissionChanged = (prefs, key) -> {
+        if (MobileAutomationNotifications.LIVE_UPDATE_PERMISSION.equals(key)
+                && MobileAutomationNotifications.needsLiveUpdatePermission(getContext())) {
+            notifyListeners("liveUpdatePermissionNeeded", new JSObject());
+        }
+    };
+
+    @Override
+    public void load() {
+        MobileAutomationNotifications.preferences(getContext()).registerOnSharedPreferenceChangeListener(permissionChanged);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        MobileAutomationNotifications.preferences(getContext()).unregisterOnSharedPreferenceChangeListener(permissionChanged);
+    }
 
     @PluginMethod
     public void getCapabilities(PluginCall call) {
         call.resolve(new JSObject().put("surface", MobileAutomationNotifications.surface(getContext()))
-                .put("enabled", MobileAutomationNotifications.isEnabled(getContext())));
+                .put("enabled", MobileAutomationNotifications.canShow(getContext()))
+                .put("automatic", true)
+                .put("needsLiveUpdatePermission", MobileAutomationNotifications.needsLiveUpdatePermission(getContext())));
     }
 
     @PluginMethod
-    public void setEnabled(PluginCall call) {
+    public void respondToLiveUpdatePermission(PluginCall call) {
         getBridge().executeOnMainThread(() -> {
-            enableRequested = Boolean.TRUE.equals(call.getBoolean("enabled"));
-            if (enableRequested && Build.VERSION.SDK_INT >= 33
-                    && getPermissionState("notifications") != PermissionState.GRANTED) {
-                requestPermissionForAlias("notifications", call, "notificationsPermissionResult");
-                return;
+            if (MobileAutomationNotifications.needsLiveUpdatePermission(getContext())) {
+                MobileAutomationNotifications.preferences(getContext()).edit()
+                        .putString(MobileAutomationNotifications.LIVE_UPDATE_PERMISSION, "answered").apply();
+                if (Boolean.TRUE.equals(call.getBoolean("openSettings"))) {
+                    openNotificationSettings(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS,
+                            Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                }
             }
-            resolveEnabled(call, enableRequested);
+            call.resolve();
         });
     }
 
-    @PermissionCallback
-    private void notificationsPermissionResult(PluginCall call) {
-        resolveEnabled(call, enableRequested && getPermissionState("notifications") == PermissionState.GRANTED);
-    }
-
-    private void resolveEnabled(PluginCall call, boolean enabled) {
-        call.resolve(new JSObject().put("enabled", MobileAutomationNotifications.setEnabled(getContext(), enabled)));
+    private void openNotificationSettings(String... actions) {
+        for (String action : actions) {
+            try {
+                getActivity().startActivity(new Intent(action)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName()));
+                return;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // Some Android variants expose promotion inside the general app notification settings.
+            }
+        }
     }
 
     @PluginMethod

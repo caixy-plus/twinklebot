@@ -39,7 +39,9 @@
         "src/agent/runner.ts",
         "src/agent/stop-detector.ts",
         "src/agent/thinking-summarizer.ts",
+        "src/agent/task-progress-tool.ts",
         "src/shared/thinking-summary.ts",
+        "src/shared/task-progress.ts",
         "src/lib/local-crypto.ts",
         "src/lib/project-root.ts",
         "src/lib/runtime-state.ts",
@@ -104,7 +106,7 @@
           "priority": "P0",
           "featureTier": "F1",
           "difficulty": "D2",
-          "title": "运行中单行思考摘要及工具名与路径拦截",
+          "title": "单行进度脱敏、任务清单展开、步骤切换与权限等待优先",
           "module": "Thinking Summarizer"
         },
         {
@@ -832,6 +834,10 @@
         "src/shared/native-notification-policy.ts",
         "src/web/services/mobile-notifications.ts",
         "src/web/services/native-notifications.ts",
+        "src/web/services/mobile-automation-activity.ts",
+        "src/web/components/common/MobileAutomationSettings.tsx",
+        "android/app/src/main/java/com/twinklebot/mobile/MobileAutomation*.java",
+        "ios/App/App/MobileAutomationActivityPlugin.swift",
         "android/app/src/main/java/com/twinklebot/mobile/MainActivity.java",
         "android/app/src/main/java/com/twinklebot/mobile/SystemBarAppearancePlugin.java",
         "android/app/src/main/AndroidManifest.xml",
@@ -868,7 +874,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "开启原生通知后仅在后台提醒，点击通知进入对应会话",
+          "title": "首次通知授权、自动化实时活动引导、拒绝后不重复申请与后台通知跳转",
           "module": "Mobile Native Activity Notifications"
         },
         {

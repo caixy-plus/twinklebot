@@ -43,7 +43,7 @@ export async function showMobileActivityNotification(
   if (!notifications) return false;
 
   try {
-    // Scheduling can trigger a system permission prompt. Only the settings action requests it.
+    // Never request permission while delivering a notification in the background.
     if ((await notifications.checkPermissions()).display !== "granted") return false;
     if (document.visibilityState !== "hidden") return false;
     const id = Math.floor(Math.random() * 0x7fffffff) + 1;
