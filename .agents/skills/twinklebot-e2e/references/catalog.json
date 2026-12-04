@@ -830,6 +830,7 @@
         "src/web/motion-spring.ts",
         "src/web/styles/mobile.entry.css",
         "src/web/styles/mobile/*.css",
+        "src/web/services/realtime.ts",
         "src/web/services/ota-updater.ts",
         "src/shared/native-notification-policy.ts",
         "src/web/services/mobile-notifications.ts",
@@ -898,7 +899,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "移动端 dist-web (375×667) Track A/B：#composer-vault-btn 零溢出暂存、零明文发送、.vault-capsule-pill 跳设置暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载",
+          "title": "移动端 dist-web (375×667) Track A/B：#composer-vault-btn 断线恢复、零溢出暂存、零明文发送、.vault-capsule-pill 跳设置暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载",
           "module": "Mobile Track A/B Composer Vault & Prompt Store"
         }
       ]

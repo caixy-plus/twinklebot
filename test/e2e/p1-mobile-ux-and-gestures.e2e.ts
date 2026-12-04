@@ -1455,7 +1455,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "移动端 dist-web (375×667) Track A/B：#composer-vault-btn 零溢出暂存、零明文发送、.vault-capsule-pill 跳设置暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载",
+      title: "移动端 dist-web (375×667) Track A/B：#composer-vault-btn 断线恢复、零溢出暂存、零明文发送、.vault-capsule-pill 跳设置暂存区转正与 #mobile-tools-btn 纯提示词商店技能安装卸载",
       module: "Mobile Track A/B Composer Vault & Prompt Store",
     },
     async ({ setEvidence }) => {
@@ -1466,11 +1466,17 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       await tab.addInitScript(`
         ${buildMobileCapInitScript(ws.baseUrl, ws.port)}
         window.__e2eMobMsgReqs = [];
+        window.__e2eDiagnosticsUnavailable = true;
+        window.__e2eFailedDiagnosticsRequests = 0;
         const origFetch = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           try {
             const url = typeof input === 'string' ? input : (input && input.url) || '';
             const method = (init && init.method) || (input && input.method) || 'GET';
+            if (url.endsWith('/api/system/diagnostics') && window.__e2eDiagnosticsUnavailable) {
+              window.__e2eFailedDiagnosticsRequests += 1;
+              return new Response('{}', { status: 500 });
+            }
             if (url.includes('/api/sessions/') && url.includes('/messages') && String(method).toUpperCase() === 'POST') {
               window.__e2eMobMsgReqs.push(typeof init?.body === 'string' ? init.body : '');
             }
@@ -1485,6 +1491,14 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       );
       await tab.click("#pinned-primary-bot");
       await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'chat'`, 6000);
+
+      await tab.waitFor(`window.__e2eFailedDiagnosticsRequests >= 2`, 4000);
+      assert.equal(await tab.evalJs(`Boolean(document.querySelector('#composer-vault-btn'))`), false);
+      await tab.evalJs(`(() => {
+        window.__e2eDiagnosticsUnavailable = false;
+        window.dispatchEvent(new Event('online'));
+      })()`);
+      await tab.waitFor(`Boolean(document.querySelector('#composer-vault-btn'))`, 6000);
 
       // Exercise the fallback on WebViews without native dialog support.
       const legacyTab = await chrome!.openNewTab("about:blank");

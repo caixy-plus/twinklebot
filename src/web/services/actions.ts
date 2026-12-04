@@ -2180,7 +2180,13 @@ export async function refreshSystemDiagnostics(
   diagnosticsCacheEpoch = reqEpoch;
   const promise = (async () => {
     try {
-      const d = await apiJson("/api/system/diagnostics");
+      const d = await apiJson("/api/system/diagnostics").catch(async (error) => {
+        if (showFeedback || reqEpoch !== getState().accountEpoch) throw error;
+        await new Promise<void>((resolve) => setTimeout(resolve, 350));
+        const state = getState();
+        if (reqEpoch !== state.accountEpoch || state.lanNodeOffline || isRemoteAccountOffline(state)) throw error;
+        return apiJson("/api/system/diagnostics");
+      });
       if (reqEpoch !== getState().accountEpoch) return;
       diagnosticsCacheEpoch = reqEpoch;
       lastDiagnosticsFetchedAt = Date.now();

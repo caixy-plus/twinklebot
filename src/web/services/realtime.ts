@@ -24,6 +24,7 @@ import {
   refreshRelayStatus,
   refreshSchedules,
   refreshSettingsFromServer,
+  refreshSystemDiagnostics,
   refreshUsageAndHealth,
   refreshVault,
   renderEventForActiveSession,
@@ -579,6 +580,7 @@ export async function syncSessionsAndActiveOnReconnect(epoch = getState().accoun
   run = (async () => {
     try {
       void refreshSettingsFromServer({ retries: 1, force: true });
+      void refreshSystemDiagnostics();
       const data = await apiJson("/api/sessions");
       if (epoch !== getState().accountEpoch) return;
       if (Array.isArray(data.sessions)) {
