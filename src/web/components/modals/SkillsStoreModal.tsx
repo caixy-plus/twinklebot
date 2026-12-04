@@ -49,7 +49,8 @@ import {
   parseMcpConfigJsonInput,
 } from "../../state/helpers.js";
 import { getState, setState, useStore } from "../../state/store.js";
-import { isRemoteAccountOffline } from "../../services/network-monitor.js";
+import { getActiveAccountMeta, isRemoteAccountOffline } from "../../services/network-monitor.js";
+import { MobileAutomationConnection } from "../common/MobileAutomationSettings.js";
 import { useI18n } from "../../services/i18n.js";
 import { AppSelect } from "../common/AppSelect.js";
 import {
@@ -305,6 +306,7 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
   const networkHealth = useStore((s) => s.networkHealth);
   const lanNodeOffline = useStore((s) => s.lanNodeOffline);
   const accountsState = useStore((s) => s.accountsState);
+  const isLocalAutomationAccount = useStore((s) => getActiveAccountMeta(s, "en").type === "local");
   const hostPlatform = resolveHostPlatformHint(
     settings?.hostPlatform ||
       computerStatus?.hostComputer?.platform ||
@@ -4642,6 +4644,11 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
                 </div>
               </div>
 
+              {mcpServerId === "mobile-mcp" && isLocalAutomationAccount &&
+                hasConnectedNodeCapability("mobile-automation-v1", { diagnostics }) &&
+                typeof window !== "undefined" && Boolean(window.twinklebotDesktop) &&
+                <MobileAutomationConnection />
+              }
               <div className="mail-field mcp-json-block">
                 <label htmlFor="mcp-config-json-input">{t("skills.mcpJsonLabel")}</label>
                 <span className="mail-field-hint">

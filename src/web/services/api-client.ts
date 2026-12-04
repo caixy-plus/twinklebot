@@ -104,15 +104,28 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
     suppressLanOfflineModal,
     suppressSlowWarning,
     skipOfflineEscalation,
+    localOnly,
     ...fetchOptions
   } = options || {};
   const headers: Record<string, string> = { ...(fetchOptions.headers || {}) };
-  if (s.activeAuthToken && !headers.Authorization) {
+  if (!localOnly && s.activeAuthToken && !headers.Authorization) {
     headers.Authorization = `Bearer ${s.activeAuthToken}`;
   }
 
   const accMeta = getActiveAccountMeta(s);
   const accountType = accMeta.type;
+  let requestUrl = apiUrl(url);
+  if (localOnly) {
+    const location = typeof window === "undefined" ? undefined : window.location;
+    if (accountType !== "local" || !location ||
+        !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname) ||
+        !url.startsWith("/api/")) {
+      throw new Error("local-only");
+    }
+    requestUrl = new URL(url, location.origin).href;
+    fetchOptions.mode = "same-origin";
+    fetchOptions.redirect = "error";
+  }
   const isLanNode = accountType === "lan";
   const isRemote = isRemoteAccountType(accountType);
   const thresholds = getNetworkThresholds();
@@ -166,7 +179,7 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
   }
 
   try {
-    const res = await fetch(apiUrl(url), { ...fetchOptions, headers });
+    const res = await fetch(requestUrl, { ...fetchOptions, headers });
     if (reqEpoch !== getState().accountEpoch) {
       const staleErr: any = new Error("stale account fetch ignored after switch");
       staleErr.code = "STALE_ACCOUNT_EPOCH";
@@ -174,7 +187,7 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
     }
     const reqPath = (() => {
       try {
-        return new URL(apiUrl(url), "http://127.0.0.1").pathname;
+        return new URL(requestUrl, "http://127.0.0.1").pathname;
       } catch {
         return String(url || "");
       }

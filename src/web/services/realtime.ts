@@ -3,6 +3,7 @@ import { getState, runtimeRefs, setState } from "../state/store.js";
 import { apiFetch, apiJson, apiUrl, markLanReachable } from "./api-client.js";
 import { tr } from "./i18n.js";
 import { notifyNativeActivity } from "./native-notifications.js";
+import { receiveMobileAutomationActivity, endMobileAutomationActivities } from "./mobile-automation-activity.js";
 import {
   computeReconnectDelayMs,
   getActiveAccountMeta,
@@ -257,6 +258,10 @@ export function handleRealtimePayload(payload: any) {
 
   const sid = payload.sessionId;
   if (!sid) return;
+  if (payload.type === "mobile_automation_activity") {
+    receiveMobileAutomationActivity(payload);
+    return;
+  }
 
   if (payload.botId && typeof payload.botId === "string") {
     const prevSpeaker = getState().groupActiveSpeakerBySession?.[sid];
@@ -419,6 +424,7 @@ function scheduleTransportReconnect(epoch: number, reason: string) {
 }
 
 export function disconnectRealtimeTransport() {
+  endMobileAutomationActivities();
   setRealtimeConnectedMarker(false);
   clearHeartbeatTimers();
   if (runtimeRefs.wsConnectTimeoutTimer) {

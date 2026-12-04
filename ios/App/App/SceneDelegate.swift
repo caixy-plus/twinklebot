@@ -296,6 +296,7 @@ class TwinkleBotBridgeViewController: CAPBridgeViewController, UIScrollViewDeleg
         bridge?.registerPluginInstance(LanDiscoveryPlugin())
         bridge?.registerPluginInstance(QrScannerPlugin())
         bridge?.registerPluginInstance(WebUpdaterPlugin())
+        bridge?.registerPluginInstance(MobileAutomationActivityPlugin())
     }
 }
 

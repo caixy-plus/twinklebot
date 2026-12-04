@@ -4,4 +4,6 @@
     <string name="title_activity_main">TwinkleBot</string>
     <string name="package_name">com.twinklebot.mobile</string>
     <string name="custom_url_scheme">com.twinklebot.mobile</string>
+    <string name="mobile_automation_activity_channel">Mobile automation</string>
+    <string name="mobile_automation_activity_short">Active</string>
 </resources>

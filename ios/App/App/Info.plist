@@ -24,6 +24,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>TwinkleBot 需要访问局域网，以发现并连接同一 Wi-Fi 下运行的 TwinkleBot 桌面端。</string>
 	<key>NSCameraUsageDescription</key>

@@ -47,7 +47,8 @@
       "openai-chatgpt-oauth-v1",
       "routing-thinking-levels-v1",
       "prompt-ota-v1",
-      "vault-inline-v1"
+      "vault-inline-v1",
+      "mobile-automation-v1"
     ]
   }
 }

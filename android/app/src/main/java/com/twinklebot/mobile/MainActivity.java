@@ -16,6 +16,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(QrScannerPlugin.class);
         registerPlugin(SystemBarAppearancePlugin.class);
         registerPlugin(WebUpdaterPlugin.class);
+        registerPlugin(MobileAutomationActivityPlugin.class);
         super.onCreate(savedInstanceState);
         WebUpdaterPlugin.bindBridge(getBridge());
         enableHighestRefreshRate();

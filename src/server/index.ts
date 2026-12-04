@@ -75,6 +75,7 @@ import { handleMailRoutes } from "./routes/mail.js";
 import { handleChannelRoutes } from "./routes/channels.js";
 import { handleSystemRoutes, runDueLiveBalanceRefreshes } from "./routes/system.js";
 import { handleSchedulesVaultRoutes } from "./routes/schedules-vault.js";
+import { handleMobileAutomationRoutes } from "./routes/mobile-automation.js";
 import { handleMediaFilesRoutes } from "./routes/media-files.js";
 import { handleSessionRoutes } from "./routes/sessions.js";
 import { createRelayManager } from "../lib/relay-manager.js";
@@ -107,6 +108,7 @@ const API_ROUTE_HANDLERS: RouteHandler[] = [
   handleChannelRoutes,
   handleSystemRoutes,
   handleSchedulesVaultRoutes,
+  handleMobileAutomationRoutes,
   handleMediaFilesRoutes,
   handleSessionRoutes,
   handleRelayAndAccountsRoutes,

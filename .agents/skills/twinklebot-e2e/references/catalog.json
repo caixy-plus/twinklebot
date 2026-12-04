@@ -548,6 +548,11 @@
         "src/lib/mail-accounts.ts",
         "src/lib/mail-client.ts",
         "src/lib/mcp-client.ts",
+        "src/lib/mobile-automation-adb.ts",
+        "src/lib/mobile-automation-activity.ts",
+        "src/server/routes/mobile-automation.ts",
+        "src/web/components/common/MobileAutomationSettings.tsx",
+        "src/web/services/mobile-automation-activity.ts",
         "src/agent/bot-tools/integrations.ts",
         "src/agent/bot-tools/declarations.ts",
         "src/server/routes/skills.ts",
@@ -616,7 +621,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "KimiCU 与 Mobile MCP (mobile-mcp-v1) 配置、主 Bot 安装引导及多实例对话渠道(飞书/TG + 6位配对码 + 对话式配置)闭环：MCP配置重连/env脱敏/反自控、多Bot渠道CRUD/Webhook隔离、skill_configure_channel、channel-multi-bot-pairing-v1 与配对审批流",
+          "title": "KimiCU 与 Mobile MCP (mobile-mcp-v1) 配置、主 Bot 安装引导及多实例对话渠道(飞书/TG + 6位配对码 + 对话式配置)闭环：MCP配置重连/env脱敏/反自控、多Bot渠道CRUD/Webhook隔离、skill_configure_channel、channel-multi-bot-pairing-v1 与配对审批流、/api/mobile-automation/devices 与 /api/mobile-automation/pair 本机同源校验",
           "module": "MCP Client & Multi-Bot Channels"
         }
       ]

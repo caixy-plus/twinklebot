@@ -14,6 +14,39 @@ const CLOUD_ACCOUNTS = {
   ],
 };
 
+test("mobile pairing rejects a remote account and pins local requests to the desktop origin", async (t) => {
+  const ssr = await import(pathToFileURL(SSR_BUNDLE_PATH).href);
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    value: { location: new URL("http://127.0.0.1:3230/"), twinklebotDesktop: { isElectron: true } },
+    configurable: true,
+  });
+  t.after(() => {
+    if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    ssr.clearNetworkMonitorTimers();
+  });
+  const outbound = t.mock.method(globalThis, "fetch", async () => new Response("{}"));
+  const options = { localOnly: true, method: "POST" };
+  ssr.resetStoreForTest({
+    accountsState: CLOUD_ACCOUNTS,
+    activeBaseUrl: "https://cloud.example.com",
+  });
+  await assert.rejects(ssr.apiFetch("/api/mobile-automation/pair", options), /local-only/);
+  assert.equal(outbound.mock.callCount(), 0);
+
+  ssr.resetStoreForTest({
+    accountsState: { ...CLOUD_ACCOUNTS, activeAccountId: "local" },
+    activeBaseUrl: "https://cloud.example.com",
+    activeAuthToken: "test-" + Date.now(),
+  });
+  await ssr.apiFetch("/api/mobile-automation/pair", options);
+  const call = outbound.mock.calls[0]?.arguments as unknown as [string, RequestInit];
+  assert.equal(call[0], "http://127.0.0.1:3230/api/mobile-automation/pair");
+  assert.equal(call[1].redirect, "error");
+  assert.equal(new Headers(call[1].headers).has("Authorization"), false);
+});
+
 test("computeReconnectDelayMs applies capped exponential backoff with optional jitter", async () => {
   const ssr = await import(pathToFileURL(SSR_BUNDLE_PATH).href);
   assert.equal(ssr.computeReconnectDelayMs(1, { jitterRatio: 0 }), 1000);

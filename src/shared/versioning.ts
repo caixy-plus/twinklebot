@@ -25,6 +25,7 @@ export const CURRENT_API_CAPABILITIES = [
   "routing-thinking-levels-v1",
   "prompt-ota-v1",
   "vault-inline-v1",
+  "mobile-automation-v1",
 ] as const;
 
 export const DEFAULT_GITHUB_OWNER = "caixy-plus";

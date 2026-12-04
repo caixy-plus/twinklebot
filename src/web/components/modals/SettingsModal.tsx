@@ -114,6 +114,8 @@ import {
 } from "../../services/i18n.js";
 import { DialogCloseButton, dismissOnBackdrop } from "../common/DialogControls.js";
 import { SettingsRow } from "../common/SettingsRow.js";
+import { MobileAutomationActivitySettings } from "../common/MobileAutomationSettings.js";
+import { getMobileAutomationActivityBridge } from "../../services/mobile-automation-activity.js";
 import { StatusText, UiIcon } from "../common/Icon.js";
 import {
   InlineEditor,
@@ -3826,11 +3828,11 @@ const SettingsModalBody = memo(function SettingsModalBody({
               )}
             </div>
 
-            {isNativeActivityNotificationAvailable() && (
+            {(isNativeActivityNotificationAvailable() || getMobileAutomationActivityBridge()) && (
               <>
                 <div className="settings-group-label">{t("notifications.settingsGroup")}</div>
                 <div className="settings-card">
-                  <SettingsRow
+                  {isNativeActivityNotificationAvailable() && <SettingsRow
                     title={t("notifications.settingsTitle")}
                     description={t("notifications.settingsDescription")}
                   >
@@ -3854,7 +3856,8 @@ const SettingsModalBody = memo(function SettingsModalBody({
                       />
                       <span className="ios-switch-track" />
                     </label>
-                  </SettingsRow>
+                  </SettingsRow>}
+                  <MobileAutomationActivitySettings />
                 </div>
               </>
             )}

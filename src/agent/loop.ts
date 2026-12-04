@@ -24,6 +24,8 @@ import {
   runHostTool,
 } from "./host-tools.js";
 import { isMcpToolName } from "../lib/mcp-client.js";
+import { createMobileAutomationAdb } from "../lib/mobile-automation-adb.js";
+import { createMobileAutomationActivity, readMobileMcpDevices } from "../lib/mobile-automation-activity.js";
 import {
   CHAT_INLINE_IMAGE_EXTS,
   expandUserPath,
@@ -853,8 +855,23 @@ async function runTaskInner({
       }
     : {};
 
+  let mobileDevices = readMobileMcpDevices(null);
+  const mobileActivity = createMobileAutomationActivity({
+    fallback: resolveEffectiveLocale(store?.readSettings?.()?.language) === "zh-CN"
+      ? "正在操作手机"
+      : "Operating phone",
+    async send(device, platform, payload) {
+      if (platform === "android") {
+        await createMobileAutomationAdb().sendActivity(device, payload);
+      } else {
+        broadcastGlobal?.({ type: "mobile_automation_activity", sessionId, ...payload });
+      }
+    },
+  });
+
   function emitTagged(ev: Record<string, any>): void {
     emit({ ...speakerTag, ...ev });
+    if (ev.type === "thinking_summary") mobileActivity.update(ev.text);
   }
 
   function setStatus(status: string): void {
@@ -3490,9 +3507,16 @@ async function runTaskInner({
               ...turnCapturedSecrets.map((t) => t.value),
             ];
             try {
+              const isMobile = call.name.startsWith("mcp__mobile_mcp__");
+              const discoversMobile = call.name === "mcp__mobile_mcp__mobile_list_available_devices";
+              const device = call.args?.device;
+              if (isMobile && typeof device === "string" && device) {
+                mobileActivity.start(device, mobileDevices.get(device) || "android");
+              }
               const mcpOut = await mcpManager.callTool(call.name, call.args, {
                 signal: ctrl.signal,
               });
+              if (discoversMobile && mcpOut?.result?.ok) mobileDevices = readMobileMcpDevices(mcpOut.result);
               return mcpSecrets.length > 0
                 ? scrubSecretValuesDeep(mcpOut, mcpSecrets)
                 : mcpOut;
@@ -3827,6 +3851,7 @@ async function runTaskInner({
     return { status: "max_steps", text: maxStepsMessage };
   } finally {
     runEnded = true;
+    void mobileActivity.finish();
     if (releaseTaskScreenLease) {
       try {
         releaseTaskScreenLease();

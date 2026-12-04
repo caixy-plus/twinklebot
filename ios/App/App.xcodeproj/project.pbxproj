@@ -17,7 +17,36 @@
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
 		95A100022FE994010072D4E8 /* WebUpdaterPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95A100012FE994000072D4E8 /* WebUpdaterPlugin.swift */; };
+		A70600000000000000000001 /* MobileAutomationActivityPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70600000000000000000006 /* MobileAutomationActivityPlugin.swift */; };
+		A70600000000000000000002 /* AutomationActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70600000000000000000007 /* AutomationActivityAttributes.swift */; };
+		A70600000000000000000003 /* AutomationActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70600000000000000000007 /* AutomationActivityAttributes.swift */; };
+		A70600000000000000000004 /* AutomationActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70600000000000000000008 /* AutomationActivityWidget.swift */; };
+		A70600000000000000000005 /* AutomationActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A7060000000000000000000A /* AutomationActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A7060000000000000000000B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A7060000000000000000000C;
+			remoteInfo = AutomationActivity;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A7060000000000000000000D /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A70600000000000000000005 /* AutomationActivity.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
@@ -31,6 +60,11 @@
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		9582B6822FE993A50072D4E8 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		95A100012FE994000072D4E8 /* WebUpdaterPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUpdaterPlugin.swift; sourceTree = "<group>"; };
+		A70600000000000000000006 /* MobileAutomationActivityPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAutomationActivityPlugin.swift; sourceTree = "<group>"; };
+		A70600000000000000000007 /* AutomationActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationActivityAttributes.swift; sourceTree = "<group>"; };
+		A70600000000000000000008 /* AutomationActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationActivityWidget.swift; sourceTree = "<group>"; };
+		A70600000000000000000009 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A7060000000000000000000A /* AutomationActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AutomationActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
@@ -51,6 +85,7 @@
 			children = (
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
+				A7060000000000000000000E /* AutomationActivity */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -59,6 +94,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3041FED79650016851F /* App.app */,
+				A7060000000000000000000A /* AutomationActivity.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -68,6 +104,8 @@
 			children = (
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				95A100012FE994000072D4E8 /* WebUpdaterPlugin.swift */,
+				A70600000000000000000006 /* MobileAutomationActivityPlugin.swift */,
+				A70600000000000000000007 /* AutomationActivityAttributes.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -80,6 +118,15 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		A7060000000000000000000E /* AutomationActivity */ = {
+			isa = PBXGroup;
+			children = (
+				A70600000000000000000008 /* AutomationActivityWidget.swift */,
+				A70600000000000000000009 /* Info.plist */,
+			);
+			path = AutomationActivity;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -90,10 +137,12 @@
 				504EC3001FED79650016851F /* Sources */,
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
+				A7060000000000000000000D /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A7060000000000000000000F /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -102,6 +151,21 @@
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A7060000000000000000000C /* AutomationActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70600000000000000000010 /* Build configuration list for PBXNativeTarget "AutomationActivity" */;
+			buildPhases = (
+				A70600000000000000000011 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AutomationActivity;
+			productName = AutomationActivity;
+			productReference = A7060000000000000000000A /* AutomationActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -115,6 +179,9 @@
 					504EC3031FED79650016851F = {
 						CreatedOnToolsVersion = 9.2;
 						LastSwiftMigration = 1100;
+						ProvisioningStyle = Automatic;
+					};
+					A7060000000000000000000C = {
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -136,6 +203,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				A7060000000000000000000C /* AutomationActivity */,
 			);
 		};
 /* End PBXProject section */
@@ -164,10 +232,29 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				95A100022FE994010072D4E8 /* WebUpdaterPlugin.swift in Sources */,
+				A70600000000000000000001 /* MobileAutomationActivityPlugin.swift in Sources */,
+				A70600000000000000000002 /* AutomationActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A70600000000000000000011 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A70600000000000000000003 /* AutomationActivityAttributes.swift in Sources */,
+				A70600000000000000000004 /* AutomationActivityWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A7060000000000000000000F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A7060000000000000000000C /* AutomationActivity */;
+			targetProxy = A7060000000000000000000B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		504EC30B1FED79650016851F /* Main.storyboard */ = {
@@ -342,6 +429,54 @@
 			};
 			name = Release;
 		};
+		A70600000000000000000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 11;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AutomationActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = TwinkleBot;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.twinklebot.mobile.AutomationActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A70600000000000000000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 11;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AutomationActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = TwinkleBot;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.twinklebot.mobile.AutomationActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -359,6 +494,15 @@
 			buildConfigurations = (
 				504EC3171FED79650016851F /* Debug */,
 				504EC3181FED79650016851F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70600000000000000000010 /* Build configuration list for PBXNativeTarget "AutomationActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A70600000000000000000012 /* Debug */,
+				A70600000000000000000013 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

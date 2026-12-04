@@ -983,7 +983,7 @@ test("P1 Suite 5: Skills Store, Custom SKILL.md, Multi-Account Mail (IMAP/POP3/S
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "KimiCU / MCP 全面板 UI 与安全闭环(PI-013)：未安装检测态、JSON配置错误校验、保存并重连、重新握手、工具芯片、截图回传、env脱敏与反自控",
+      title: "KimiCU / Mobile MCP 配置与工具调用、env 脱敏与反自控、手机配对本机同源校验及多 Bot 渠道",
       module: "MCP Client & UI (kimi-cu)",
     },
     async () => {
@@ -1092,9 +1092,28 @@ test("P1 Suite 5: Skills Store, Custom SKILL.md, Multi-Account Mail (IMAP/POP3/S
       // A mobile skill can coexist with KimiCU and request setup in the primary chat.
       const diagnostics = await (await fetch(`${ws.baseUrl}/api/system/diagnostics`)).json() as any;
       assert.ok(diagnostics.apiCapabilities.includes("mobile-mcp-v1"));
+      assert.ok(diagnostics.apiCapabilities.includes("mobile-automation-v1"));
       const mobileId = "mobile-mcp";
       const mobileInstall = await fetch(`${ws.baseUrl}/api/skills/${mobileId}/install`, { method: "POST" });
       assert.ok(mobileInstall.ok);
+      assert.equal((await fetch(`${ws.baseUrl}/api/mobile-automation/devices`, {
+        headers: { Origin: "https://example.invalid" },
+      })).status, 403);
+      const pairUrl = `${ws.baseUrl}/api/mobile-automation/pair`;
+      const malformedPairing = {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: 1 }),
+      };
+      assert.equal((await fetch(pairUrl, malformedPairing)).status, 403);
+      assert.equal((await fetch(pairUrl, {
+        ...malformedPairing,
+        headers: { ...malformedPairing.headers, Origin: "https://example.invalid" },
+      })).status, 403);
+      assert.equal((await fetch(pairUrl, {
+        ...malformedPairing,
+        headers: { ...malformedPairing.headers, Origin: ws.baseUrl },
+      })).status, 400);
       const config = await (await fetch(`${ws.baseUrl}/api/settings`)).json() as any;
       await fetch(`${ws.baseUrl}/api/settings`, {
         method: "POST",
