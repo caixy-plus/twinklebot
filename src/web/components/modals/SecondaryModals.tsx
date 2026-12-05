@@ -430,7 +430,6 @@ export function SecondaryModals() {
       >
         <div className="search-palette-modal" role="dialog" aria-modal="true" aria-label={t("common.search")}>
           <div className="search-palette-top">
-            <DialogCloseButton id="close-search-modal-btn" className="modal-close-btn is-inline" onDismiss={dismissSearch} />
             <svg className="search-palette-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <circle cx="9" cy="9" r="5.6" stroke="currentColor" strokeWidth="1.6" />
               <path
@@ -449,6 +448,7 @@ export function SecondaryModals() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
+            <DialogCloseButton id="close-search-modal-btn" className="modal-close-btn is-inline" onDismiss={dismissSearch} />
           </div>
           <div
             id="palette-results-list"
@@ -811,7 +811,6 @@ export function SecondaryModals() {
         hidden={!imageLightbox.open}
         onClick={dismissOnBackdrop(dismissLightbox)}
       >
-        <DialogCloseButton id="close-lightbox-btn" className="screen-exit-btn" label={t("lightbox.closePreviewAria")} onDismiss={dismissLightbox} />
         <div className="lightbox-top-actions">
           <a
             id="download-lightbox-btn"
@@ -821,6 +820,7 @@ export function SecondaryModals() {
           >
             {t("lightbox.downloadOriginal")}
           </a>
+          <DialogCloseButton id="close-lightbox-btn" className="screen-exit-btn" label={t("lightbox.closePreviewAria")} onDismiss={dismissLightbox} />
         </div>
         <img
           id="lightbox-img"
@@ -852,8 +852,8 @@ export function SecondaryModals() {
       >
         <div className="html-preview-dialog-shell">
           <div className="html-preview-dialog-header">
+            <DialogCloseButton id="close-html-preview-dialog-btn" className="modal-close-btn html-preview-close-btn" label={t("lightbox.closePreviewAria")} onDismiss={dismissHtmlPreview} />
             <div className="html-preview-dialog-title-group">
-              <DialogCloseButton id="close-html-preview-dialog-btn" className="modal-close-btn is-inline" label={t("lightbox.closePreviewAria")} onDismiss={dismissHtmlPreview} />
               <h2 id="html-preview-dialog-title" className="html-preview-dialog-title">
                 {htmlPreviewModal.badgeLabel || t("actions.htmlPreviewBadge")}
               </h2>
@@ -1068,10 +1068,10 @@ export function SecondaryModals() {
       >
         <div className="shortcuts-dialog-shell">
           <div className="compact-dialog-header">
-            <DialogCloseButton id="close-shortcuts-dialog-btn" label={t("shortcuts.closeAria")} onDismiss={dismissShortcuts} />
             <h2 id="shortcuts-dialog-title" className="shortcuts-dialog-title">
               {t("shortcuts.title")}
             </h2>
+            <DialogCloseButton id="close-shortcuts-dialog-btn" label={t("shortcuts.closeAria")} onDismiss={dismissShortcuts} />
           </div>
           <div className="shortcuts-dialog-body">
             <div className="shortcuts-section-label">{t("shortcuts.sectionNav")}</div>

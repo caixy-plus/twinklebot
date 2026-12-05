@@ -76,11 +76,6 @@ export function ConfirmDialog() {
     >
       <form method="dialog" className="app-confirm-shell">
         <div className="app-confirm-header">
-          <DialogCloseButton
-            id="app-confirm-close-btn"
-            className="modal-close-btn is-inline"
-            onDismiss={dismiss}
-          />
           <div
             id="app-confirm-icon"
             className={`app-confirm-icon ${isPrimary ? "is-primary" : "is-danger"}`}
@@ -114,6 +109,11 @@ export function ConfirmDialog() {
               {confirmDialog.message}
             </p>
           </div>
+          <DialogCloseButton
+            id="app-confirm-close-btn"
+            className="modal-close-btn is-inline"
+            onDismiss={dismiss}
+          />
         </div>
         <p
           id="app-confirm-detail"

@@ -450,10 +450,6 @@ export function MobileSheets() {
             {...inspectorAnim.handleProps}
           />
           <div className="mobile-sheet-header is-dialog-header">
-            <DialogCloseButton id="mobile-inspector-close-btn" onDismiss={closeInspector} />
-            <h2 className="mobile-sheet-title" id="mobile-inspector-title">
-              {activeSession?.title || t("mobile.inspectorAria")}
-            </h2>
             <button
               id="mobile-edit-bot-btn"
               type="button"
@@ -480,6 +476,10 @@ export function MobileSheets() {
             >
               {t("mobile.botEditTitle")}
             </button>
+            <h2 className="mobile-sheet-title" id="mobile-inspector-title">
+              {activeSession?.title || t("mobile.inspectorAria")}
+            </h2>
+            <DialogCloseButton id="mobile-inspector-close-btn" onDismiss={closeInspector} />
           </div>
 
           <div className="mobile-sheet-tabs" role="tablist">
@@ -806,8 +806,8 @@ export function MobileSheets() {
           {...settingsAnim.handleProps}
         >
           <div className="mobile-sheet-header is-dialog-header">
-            <DialogCloseButton id="mobile-settings-close-btn" onDismiss={closeSettings} />
             <h2 className="mobile-sheet-title">{t("mobile.settingsTitle")}</h2>
+            <DialogCloseButton id="mobile-settings-close-btn" onDismiss={closeSettings} />
           </div>
 
           <div className="mobile-grouped-card">
@@ -1100,8 +1100,8 @@ export function MobileSheets() {
         <div ref={nodeAnim.panelRef} className="mobile-sheet-panel">
           <div className="mobile-sheet-handle" aria-hidden="true" {...nodeAnim.handleProps} />
           <div className="mobile-sheet-header is-dialog-header">
-            <DialogCloseButton id="mobile-node-close-btn" onDismiss={closeNode} />
             <h2 className="mobile-sheet-title">{t("mobile.nodeSwitchTitle")}</h2>
+            <DialogCloseButton id="mobile-node-close-btn" onDismiss={closeNode} />
           </div>
 
           <div className="mobile-sheet-header">
@@ -1526,10 +1526,6 @@ export function MobileSheets() {
           {...botEditorAnim.handleProps}
         >
           <div className="mobile-sheet-header is-dialog-header">
-            <DialogCloseButton id="mobile-bot-editor-close-btn" onDismiss={closeBotEditor} />
-            <h2 className="mobile-sheet-title" id="mobile-bot-editor-title">
-              {isEditBot ? t("mobile.botEditTitle") : t("mobile.botCreateTitle")}
-            </h2>
             <button
               id="mobile-bot-done-btn"
               type="button"
@@ -1539,6 +1535,10 @@ export function MobileSheets() {
             >
               {t("common.done")}
             </button>
+            <h2 className="mobile-sheet-title" id="mobile-bot-editor-title">
+              {isEditBot ? t("mobile.botEditTitle") : t("mobile.botCreateTitle")}
+            </h2>
+            <DialogCloseButton id="mobile-bot-editor-close-btn" onDismiss={closeBotEditor} />
           </div>
 
           <div className="mobile-bot-editor-scroll">

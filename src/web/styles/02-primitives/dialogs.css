@@ -24,7 +24,7 @@
 .modal-close-btn {
   position: absolute;
   top: 16px;
-  left: 16px;
+  right: 16px;
   width: 28px;
   height: 28px;
   border-radius: 999px;
@@ -62,7 +62,7 @@
 .compact-dialog-header {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: space-between;
   gap: 12px;
 }
 
@@ -390,6 +390,7 @@ dialog::backdrop {
 .app-select-sheet-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
   padding: 6px 16px 10px;
   border-bottom: 1px solid var(--border-hairline);

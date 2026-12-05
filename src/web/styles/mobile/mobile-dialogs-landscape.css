@@ -392,7 +392,13 @@
   padding-bottom: 10px;
 }
 
+.settings-mobile-topbar > [data-dialog-close] {
+  grid-column: 3;
+  margin-left: auto;
+}
+
 .settings-mobile-subpage-title {
+  grid-column: 2;
   margin: 0;
   font-size: var(--mobile-title-size);
   font-weight: 600;
@@ -543,12 +549,12 @@
 
 .screen-zoom-pill {
   top: max(12px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
+  left: max(12px, env(safe-area-inset-left));
 }
 
 .bot-screen-overlay > .screen-exit-btn {
   top: max(12px, env(safe-area-inset-top));
-  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
 }
 
 .bot-screen-overlay:not([data-landscape-desktop="true"]) .screen-stage-frame {
@@ -566,7 +572,7 @@
 
 .bot-screen-overlay[data-landscape-desktop="true"] .screen-zoom-pill {
   top: max(10px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
+  left: max(12px, env(safe-area-inset-left));
   background: rgba(24, 24, 27, 0.78);
   backdrop-filter: blur(8px);
 }
@@ -596,7 +602,7 @@
 
 .bot-screen-overlay[data-landscape-desktop="true"] > .screen-exit-btn {
   top: max(10px, env(safe-area-inset-top));
-  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
   background: rgba(24, 24, 27, 0.78);
   backdrop-filter: blur(8px);
 }

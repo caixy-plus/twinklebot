@@ -37,10 +37,6 @@
   gap: 3px;
 }
 
-.settings-modal .settings-nav {
-  padding-top: 54px;
-}
-
 .settings-nav-item {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px;
   border: none; border-radius: 10px; background: transparent; color: var(--text-secondary);

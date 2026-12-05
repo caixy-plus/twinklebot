@@ -49,8 +49,8 @@ export function DialogHeader({
 }) {
   return (
     <div className="compact-dialog-header">
-      <DialogCloseButton id={closeId} onDismiss={onDismiss} disabled={disabled} />
       {children}
+      <DialogCloseButton id={closeId} onDismiss={onDismiss} disabled={disabled} />
     </div>
   );
 }

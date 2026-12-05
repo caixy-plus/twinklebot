@@ -505,6 +505,11 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
 
       // 1. Settings backdrop click closes modal cleanly
       await openSettingsTab("general");
+      assert.ok(await chrome!.evalJs<boolean>(`(() => {
+        const close = document.querySelector('#close-settings-modal-btn').getBoundingClientRect();
+        const modal = document.querySelector('.settings-modal').getBoundingClientRect();
+        return close.width > 0 && modal.right - close.right < 32;
+      })()`), "Settings close button must sit at the right edge");
       await chrome!.evalJs(`(() => {
         const bd = document.querySelector('#settings-modal-backdrop');
         bd && bd.dispatchEvent(new MouseEvent('click', { bubbles: true }));

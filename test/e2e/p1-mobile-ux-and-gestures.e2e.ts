@@ -643,7 +643,11 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         "zh-CN"
       );
 
-      // Close fullscreen mobile settings sheet via the top-left button
+      assert.ok(await tab.evalJs<boolean>(`(() => {
+        const close = document.querySelector('#mobile-settings-close-btn').getBoundingClientRect();
+        const title = document.querySelector('#mobile-settings-sheet .mobile-sheet-title').getBoundingClientRect();
+        return close.width > 0 && close.left >= title.right;
+      })()`), "Mobile settings close button must sit to the right of its title");
       await tab.click("#mobile-settings-close-btn");
       await tab.waitFor(`document.querySelector('#mobile-settings-sheet')?.hidden`, 4000);
 

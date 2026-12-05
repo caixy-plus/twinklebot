@@ -262,10 +262,9 @@
   gap: 10px;
   z-index: 265;
 }
-.image-lightbox-modal > .screen-exit-btn {
-  position: fixed;
-  top: max(20px, env(safe-area-inset-top));
-  left: max(24px, env(safe-area-inset-left));
+.lightbox-top-actions .screen-exit-btn {
+  position: static;
+  flex-shrink: 0;
 }
 .lightbox-download-btn {
   display: inline-flex;

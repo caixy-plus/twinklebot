@@ -3549,11 +3549,6 @@ const SettingsModalBody = memo(function SettingsModalBody({
         )}
 
         <div className="settings-mobile-topbar">
-          <DialogCloseButton
-            id="mobile-settings-modal-back-btn"
-            className="mobile-circle-btn mobile-only"
-            onDismiss={closeSettingsModal}
-          />
           {isMobileSubpage && (
             <h2 className="settings-mobile-subpage-title mobile-only">
               {settingsTabLabels[activeTab] || activeTab}
@@ -3598,6 +3593,11 @@ const SettingsModalBody = memo(function SettingsModalBody({
               ))}
             </nav>
           </div>
+          <DialogCloseButton
+            id="mobile-settings-modal-back-btn"
+            className="mobile-circle-btn mobile-only"
+            onDismiss={closeSettingsModal}
+          />
         </div>
 
         <div

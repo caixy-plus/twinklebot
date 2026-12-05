@@ -210,8 +210,8 @@
   align-items: center;
 }
 .mobile-sheet-header.is-dialog-header > .modal-close-btn {
-  grid-column: 1;
-  justify-self: start;
+  grid-column: 3;
+  justify-self: end;
 }
 .mobile-sheet-header.is-dialog-header > .mobile-sheet-title {
   grid-column: 2;
@@ -225,8 +225,8 @@
 }
 #mobile-bot-done-btn,
 #mobile-edit-bot-btn {
-  grid-column: 3;
-  justify-self: end;
+  grid-column: 1;
+  justify-self: start;
 }
 
 .mobile-sheet-title {
@@ -837,6 +837,11 @@
   grid-column: 2;
   text-align: center;
   overflow-wrap: anywhere;
+}
+
+.skills-header-row > [data-dialog-close] {
+  grid-column: 3;
+  justify-self: end;
 }
 
 .skills-header-row .skills-added-pill {

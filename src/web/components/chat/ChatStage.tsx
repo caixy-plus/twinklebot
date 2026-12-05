@@ -1001,11 +1001,6 @@ export function ChatStage({
             {...exchangeAnim.handleProps}
           />
           <div className="exchange-sheet-header">
-            <DialogCloseButton
-              id="close-exchange-sheet-btn"
-              className="modal-close-btn is-inline"
-              onDismiss={closeExchangeSheet}
-            />
             <div className="exchange-participants-bar" id="exchange-participants-bar">
               {botExchangeSheet.participants.map((p: any, i: number) => (
                 <Fragment key={p.id || p.title || i}>
@@ -1027,6 +1022,11 @@ export function ChatStage({
                 </Fragment>
               ))}
             </div>
+            <DialogCloseButton
+              id="close-exchange-sheet-btn"
+              className="modal-close-btn is-inline"
+              onDismiss={closeExchangeSheet}
+            />
           </div>
           <div id="exchange-messages-list" className="exchange-messages-list">
             {botExchangeSheet.messages.map((m: any, idx: number) => (
@@ -1062,11 +1062,6 @@ export function ChatStage({
         />
         <div className="exchange-sheet-panel trace-drawer-panel">
           <div className="exchange-sheet-header">
-            <DialogCloseButton
-              id="close-trace-drawer-btn"
-              className="modal-close-btn is-inline"
-              onDismiss={closeTraceDrawer}
-            />
             <div className="exchange-participants-bar">
               <span>{t("chat.traceDrawerTitle")}</span>
               <span className="route-mini-tag" id="trace-drawer-count-badge">
@@ -1099,6 +1094,11 @@ export function ChatStage({
                 />
               </svg>
             </button>
+            <DialogCloseButton
+              id="close-trace-drawer-btn"
+              className="modal-close-btn is-inline"
+              onDismiss={closeTraceDrawer}
+            />
           </div>
 
           <div

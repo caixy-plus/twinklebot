@@ -935,16 +935,16 @@ export function BotComputerOverlay() {
             aria-describedby="screen-takeover-confirm-desc"
           >
             <div className="screen-takeover-confirm-head">
-              <DialogCloseButton
-                id="screen-takeover-confirm-close-btn"
-                className="screen-exit-btn screen-takeover-confirm-close"
-                onDismiss={handleCancelTakeoverConfirm}
-              />
               <div id="screen-takeover-confirm-title" className="screen-takeover-confirm-title">
                 {isRunning
                   ? t("computer.takeoverConfirmTitleBusy")
                   : t("computer.takeoverConfirmTitleIdle")}
               </div>
+              <DialogCloseButton
+                id="screen-takeover-confirm-close-btn"
+                className="screen-exit-btn screen-takeover-confirm-close"
+                onDismiss={handleCancelTakeoverConfirm}
+              />
               <div id="screen-takeover-confirm-desc" className="screen-takeover-confirm-desc">
                 {isRunning
                   ? t("computer.takeoverConfirmDescBusy")

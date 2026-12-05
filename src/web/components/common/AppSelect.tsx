@@ -496,12 +496,12 @@ export function AppSelect({
               >
                 <div className="app-select-sheet-grab" aria-hidden="true" />
                 <div className="app-select-sheet-header">
+                  <div className="app-select-sheet-title">{resolvedTitle}</div>
                   <DialogCloseButton
                     className="modal-close-btn is-inline"
                     label={t("common.closePicker")}
                     onDismiss={closePicker}
                   />
-                  <div className="app-select-sheet-title">{resolvedTitle}</div>
                 </div>
                 <div
                   ref={listRef}

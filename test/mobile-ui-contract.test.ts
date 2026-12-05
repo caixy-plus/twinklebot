@@ -485,7 +485,7 @@ test("SE3 small-screen, keyboard viewport lock, and direct-attach composer contr
   assert.ok(mobileCss.includes(".mobile-sheet-panel > *:not(.mobile-inspector-scroll)"));
   assert.ok(mobileCss.includes(".mobile-sheet.is-fullscreen.is-open::before"));
   assert.ok(mobileCss.includes(".mobile-sheet-header.is-dialog-header"));
-  assert.match(html, /class="mobile-sheet-header is-dialog-header"><button[^>]*id="mobile-bot-editor-close-btn"/);
+  assert.match(html, /<h2[^>]*id="mobile-bot-editor-title"[^>]*>[^<]*<\/h2><button[^>]*id="mobile-bot-editor-close-btn"/);
   assert.ok(mobileCss.includes("grid-template-columns: minmax(var(--mobile-icon-control-size), 1fr) minmax(0, auto) minmax(var(--mobile-icon-control-size), 1fr)"));
   assert.ok(mobileCss.includes(".msg-reply-anchor"));
   assert.ok(mobileCss.includes("font-size: 16px !important"));

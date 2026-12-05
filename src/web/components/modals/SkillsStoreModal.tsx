@@ -2243,14 +2243,14 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
           hidden={skillsView !== "store"}
         >
           <div className="skills-header-row">
+            <h2 className="apps-modal-title" id="skills-store-title" tabIndex={-1}>
+              {t("skills.title")}
+            </h2>
             <DialogCloseButton
               id="mobile-apps-back-btn"
               className="mobile-circle-btn mobile-only"
               onDismiss={closeAppsModal}
             />
-            <h2 className="apps-modal-title" id="skills-store-title" tabIndex={-1}>
-              {t("skills.title")}
-            </h2>
             <button
               id="open-installed-plugins-btn"
               type="button"
@@ -2618,10 +2618,6 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
           hidden={skillsView !== "manage"}
         >
           <div className="skills-subview-controls">
-            <DialogCloseButton
-              className="mobile-circle-btn mobile-only"
-              onDismiss={closeAppsModal}
-            />
             <button
               id="back-to-apps-btn"
               type="button"
@@ -2633,6 +2629,10 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
               <UiIcon name="chevron-left" className="inline-ui-icon" />
               <span>{t("skills.title")}</span>
             </button>
+            <DialogCloseButton
+              className="mobile-circle-btn mobile-only"
+              onDismiss={closeAppsModal}
+            />
           </div>
 
           <div className="apps-header-row skills-subheader">
@@ -3022,10 +3022,6 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
           hidden={skillsView !== "detail"}
         >
           <div className="skills-subview-controls">
-            <DialogCloseButton
-              className="mobile-circle-btn mobile-only"
-              onDismiss={closeAppsModal}
-            />
             <button
               id="skill-detail-back-btn"
               type="button"
@@ -3043,6 +3039,10 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
               <UiIcon name="chevron-left" className="inline-ui-icon" />
               <span id="skill-detail-back-label">{detailBackLabel}</span>
             </button>
+            <DialogCloseButton
+              className="mobile-circle-btn mobile-only"
+              onDismiss={closeAppsModal}
+            />
           </div>
 
           <div className="skill-detail-header">

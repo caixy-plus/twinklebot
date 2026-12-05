@@ -23,6 +23,7 @@
 .search-palette-icon { width: 18px; height: 18px; color: var(--text-secondary); }
 .palette-search-input {
   flex: 1;
+  min-width: 0;
   border: none;
   outline: none;
   background: transparent;
