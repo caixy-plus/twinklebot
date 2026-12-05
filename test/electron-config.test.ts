@@ -26,7 +26,6 @@ import {
 import {
   buildLinuxUpdateScript,
   buildMacUpdateScript,
-  buildWindowsUpdateScript,
   detectShellInstallPlan,
   resolveMacAppBundlePath,
   stageAndLaunchShellUpdate,
@@ -527,7 +526,7 @@ test("shell-updater detects install plans cleanly and templates never interpolat
     });
     assert.equal(macReadOnlyPlan.mode, "manual");
 
-    // Packaged Windows NSIS (writable vs needsElevation)
+    // Packaged Windows uses the interactive NSIS installer.
     const winPlan = detectShellInstallPlan({
       platform: "win32",
       isPackaged: true,
@@ -535,11 +534,11 @@ test("shell-updater detects install plans cleanly and templates never interpolat
       installerPath: "C:\\Users\\u\\AppData\\TwinkleBot\\TwinkleBot-Setup-1.0.9.exe",
       canWriteDir: () => false,
     });
-    assert.equal(winPlan.mode, "auto");
-    if (winPlan.mode === "auto") {
-      assert.equal(winPlan.strategy, "win32-nsis");
-      assert.equal(winPlan.needsElevation, true);
-    }
+    assert.deepEqual(winPlan, {
+      mode: "manual",
+      reason: "interactive-nsis",
+      installerPath: "C:\\Users\\u\\AppData\\TwinkleBot\\TwinkleBot-Setup-1.0.9.exe",
+    });
 
     // Packaged Linux AppImage
     const linuxPlan = detectShellInstallPlan({
@@ -558,14 +557,13 @@ test("shell-updater detects install plans cleanly and templates never interpolat
 
     // Script templates read env vars only
     assert.match(buildMacUpdateScript(), /TWINKLEBOT_INSTALLER_PATH/);
-    assert.match(buildWindowsUpdateScript(), /\$env:TWINKLEBOT_INSTALLER_PATH/);
     assert.match(buildLinuxUpdateScript(), /TWINKLEBOT_INSTALLER_PATH/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("shell-updater executes real wait-for-exit, atomic replace, and auto-relaunch on POSIX", async () => {
+test("shell-updater executes real wait-for-exit, atomic replace, and auto-relaunch on POSIX", { skip: process.platform === "win32" }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tb-shell-exec-"));
   try {
     // 1. Test linux-appimage atomic replacement & relaunch using real /bin/sh
@@ -588,7 +586,6 @@ test("shell-updater executes real wait-for-exit, atomic replace, and auto-relaun
         mode: "auto",
         strategy: "linux-appimage",
         targetPath: targetAppImage,
-        exePath: targetAppImage,
         installerPath: stagedInstaller,
       },
       oldPid,
@@ -631,7 +628,6 @@ test("shell-updater executes real wait-for-exit, atomic replace, and auto-relaun
           mode: "auto",
           strategy: "macos-zip",
           targetPath: oldBundle,
-          exePath: oldBundle,
           installerPath: zipPath,
         },
         oldPid: dummyMacOld.pid!,

@@ -1029,8 +1029,11 @@ ipcMain.handle("twinklebot:download-full-installer", async (_event, payload) => 
     };
   }
 
+  const openError = await shell.openPath(destPath);
+  if (openError) {
+    throw new Error(`无法打开安装包，文件已保存至 ${destPath}：${openError}`);
+  }
   emit("done", 100, `已保存至下载目录: ${safeName}`);
-  await shell.openPath(destPath).catch(() => {});
   return {
     ok: true,
     autoInstall: false,

@@ -607,6 +607,8 @@ const SettingsModalBody = memo(function SettingsModalBody({
   const selectedCloudHostId = useStore((s) => s.selectedCloudHostId);
   const updateState = useStore((s) => s.updateState);
   const updateDecision = updateState?.decision;
+  const canAutoInstallShell = updateState?.localMeta?.platform === "desktop"
+    && !updateState.localMeta.desktopArch?.startsWith("win32-");
   const hasVisibleUpdate = Boolean(
     updateDecision &&
       updateDecision.status !== "up-to-date" &&
@@ -7490,10 +7492,10 @@ const SettingsModalBody = memo(function SettingsModalBody({
                           }}
                         >
                           {updateDecision.status === "shell-update-required"
-                            ? updateState?.localMeta?.platform === "desktop"
+                            ? canAutoInstallShell
                               ? t("settings.otaAutoInstallShellBtn")
                               : t("settings.otaDownloadShellBtn")
-                            : updateState?.localMeta?.platform === "desktop"
+                            : canAutoInstallShell
                               ? t("settings.otaAutoInstallOptionalShellBtn", {
                                   version: updateDecision.optionalShellUpdate?.latestVersion || "",
                                 })

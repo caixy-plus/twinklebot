@@ -3,16 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export type ShellInstallStrategy = "macos-dmg" | "macos-zip" | "win32-nsis" | "linux-appimage";
+export type ShellInstallStrategy = "macos-dmg" | "macos-zip" | "linux-appimage";
 
 export type ShellInstallPlan =
   | {
       mode: "auto";
       strategy: ShellInstallStrategy;
       targetPath: string;
-      exePath: string;
       installerPath: string;
-      needsElevation?: boolean;
     }
   | {
       mode: "manual";
@@ -69,7 +67,6 @@ export function detectShellInstallPlan(opts: {
         mode: "auto",
         strategy: "macos-zip",
         targetPath: appBundle,
-        exePath: appBundle,
         installerPath,
       };
     }
@@ -78,7 +75,6 @@ export function detectShellInstallPlan(opts: {
         mode: "auto",
         strategy: "macos-dmg",
         targetPath: appBundle,
-        exePath: appBundle,
         installerPath,
       };
     }
@@ -89,15 +85,8 @@ export function detectShellInstallPlan(opts: {
     if (!/\.exe$/i.test(installerPath)) {
       return { mode: "manual", reason: "unsupported-installer-format", installerPath };
     }
-    const installDir = path.dirname(opts.execPath);
-    return {
-      mode: "auto",
-      strategy: "win32-nsis",
-      targetPath: installDir,
-      exePath: opts.execPath,
-      installerPath,
-      needsElevation: !canWrite(installDir),
-    };
+    // Let the interactive installer handle elevation and closing the running app.
+    return { mode: "manual", reason: "interactive-nsis", installerPath };
   }
 
   if (platform === "linux") {
@@ -115,7 +104,6 @@ export function detectShellInstallPlan(opts: {
       mode: "auto",
       strategy: "linux-appimage",
       targetPath: appImagePath,
-      exePath: appImagePath,
       installerPath,
     };
   }
@@ -235,64 +223,6 @@ fi
 }
 
 /**
- * Static PowerShell template for Windows NSIS `.exe` silent update & auto-relaunch.
- * All dynamic values are injected strictly via `$env:TWINKLEBOT_*` environment variables.
- */
-export function buildWindowsUpdateScript(): string {
-  return `$ErrorActionPreference = 'Stop'
-$oldPid = $env:TWINKLEBOT_OLD_PID
-$installer = $env:TWINKLEBOT_INSTALLER_PATH
-$targetDir = $env:TWINKLEBOT_TARGET_PATH
-$exePath = $env:TWINKLEBOT_EXE_PATH
-$needsElevation = $env:TWINKLEBOT_NEEDS_ELEVATION
-$cleanInstaller = $env:TWINKLEBOT_CLEAN_INSTALLER
-$selfScript = $MyInvocation.MyCommand.Path
-
-try {
-  if ($oldPid) {
-    $pidNum = [int]$oldPid
-    for ($i = 0; $i -lt 80; $i++) {
-      $proc = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
-      if (-not $proc) { break }
-      Start-Sleep -Milliseconds 250
-    }
-  }
-
-  $argString = "/S /D=$targetDir"
-  $procOpts = @{
-    FilePath = $installer
-    ArgumentList = $argString
-    Wait = $true
-    PassThru = $true
-  }
-  if ($needsElevation -eq '1') {
-    $procOpts['Verb'] = 'RunAs'
-  }
-
-  $res = Start-Process @procOpts
-  if ($res.ExitCode -eq 0 -and (Test-Path $exePath)) {
-    Start-Process -FilePath $exePath
-    if ($cleanInstaller -eq '1' -and (Test-Path $installer)) {
-      Remove-Item -Path $installer -Force -ErrorAction SilentlyContinue
-    }
-  } else {
-    Start-Process -FilePath $installer
-  }
-} catch {
-  try {
-    if (Test-Path $installer) {
-      Start-Process -FilePath $installer
-    }
-  } catch {}
-} finally {
-  if ($selfScript -and (Test-Path $selfScript)) {
-    Remove-Item -Path $selfScript -Force -ErrorAction SilentlyContinue
-  }
-}
-`;
-}
-
-/**
  * Static POSIX shell template for Linux AppImage atomic replacement & auto-relaunch.
  * All dynamic values are injected strictly via `TWINKLEBOT_*` environment variables.
  */
@@ -362,20 +292,13 @@ export function stageAndLaunchShellUpdate(opts: {
   const workDir = path.join(baseTmp, `twinklebot-shell-upd-${stamp}`);
   fs.mkdirSync(workDir, { recursive: true });
 
-  const isWin = opts.plan.strategy === "win32-nsis";
-  const scriptPath = path.join(workDir, isWin ? "update.ps1" : "update.sh");
+  const scriptPath = path.join(workDir, "update.sh");
   const logPath = path.join(workDir, "update.log");
-  const scriptBody =
-    opts.plan.strategy === "win32-nsis"
-      ? buildWindowsUpdateScript()
-      : opts.plan.strategy === "linux-appimage"
-        ? buildLinuxUpdateScript()
-        : buildMacUpdateScript();
+  const scriptBody = opts.plan.strategy === "linux-appimage"
+    ? buildLinuxUpdateScript()
+    : buildMacUpdateScript();
 
-  fs.writeFileSync(scriptPath, scriptBody, {
-    encoding: "utf-8",
-    ...(isWin ? {} : { mode: 0o700 }),
-  });
+  fs.writeFileSync(scriptPath, scriptBody, { encoding: "utf-8", mode: 0o700 });
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -383,23 +306,15 @@ export function stageAndLaunchShellUpdate(opts: {
     TWINKLEBOT_STRATEGY: opts.plan.strategy,
     TWINKLEBOT_INSTALLER_PATH: opts.plan.installerPath,
     TWINKLEBOT_TARGET_PATH: opts.plan.targetPath,
-    TWINKLEBOT_EXE_PATH: opts.plan.exePath,
     TWINKLEBOT_WORK_DIR: workDir,
     TWINKLEBOT_CLEAN_INSTALLER: opts.cleanInstaller === false ? "0" : "1",
-    TWINKLEBOT_NEEDS_ELEVATION: opts.plan.needsElevation ? "1" : "0",
     ...(opts.launchCmdOverride ? { TWINKLEBOT_LAUNCH_CMD: opts.launchCmdOverride } : {}),
   };
 
   const spawnImpl = opts.spawnFn ?? spawn;
-  const cmd = isWin ? "powershell.exe" : "/bin/sh";
-  const args = isWin
-    ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath]
-    : [scriptPath];
-
-  const child = spawnImpl(cmd, args, {
+  const child = spawnImpl("/bin/sh", [scriptPath], {
     detached: true,
     stdio: "ignore",
-    windowsHide: true,
     env,
   });
   child.unref?.();
