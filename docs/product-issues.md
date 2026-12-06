@@ -34,3 +34,4 @@
 | PI-018 | 手机自动化 / 后台进度 | P1 | FIXED (1067e3d) | 一加已无线配对且可执行 Mobile MCP 工具，App 位于后台时，桌面发起的自动化未显示流体云进度 | `v1.1.1:src/lib/mobile-automation-adb.ts:340-346`（活动连接仍在时依赖 ADB 服务发现缓存，且通过 ColorOS 会延迟处理的后台广播投递） |
 | PI-019 | 手机端交互 / 安全输入 | P1 | FIXED (0b377fa) | 启动时后端能力查询失败，聊天恢复连接后输入栏仍缺少手动安全输入按钮 | `v1.1.2:src/web/services/realtime.ts:573-593`（重连时同步聊天和设置，未重新读取供按钮判断的后端能力） |
 | PI-020 | 聊天 / 附件投递 | P2 | FIXED (43e8e74) | 同一回合内附件已投递并可下载，聊天卡片仍要等最终回复才显示。Android 云端中继观察到此现象，本地直连可复现 | `709b52c:src/agent/loop.ts:3426`（将成功投递加入回合内列表）、`709b52c:src/agent/loop.ts:2866`（在最终回复中嵌入附件）、`709b52c:src/web/state/store.ts:1302`（工具结果只更新执行追踪） |
+| PI-021 | 聊天列表 / 执行状态 | P2 | FIXED (ad5e284) | 停留在聊天列表时，后台会话完成任务后仍显示「执行中」 | `cb192ec:src/web/services/realtime.ts:282-300`（结束事件只从运行列表移除会话）；`cb192ec:src/web/components/sidebar/LeftSidebar.tsx:365-369`（后台会话回退到旧的列表状态） |
