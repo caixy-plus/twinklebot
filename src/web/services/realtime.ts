@@ -279,25 +279,25 @@ export function handleRealtimePayload(payload: any) {
     void refreshComputerDisplays({ force: true });
   }
 
-  const nextActiveMap = { ...getState().activeMap };
-  if (payload.type === "status") {
-    if (
-      payload.status === "done" ||
-      payload.status === "completed" ||
-      payload.status === "stopped" ||
-      payload.status === "error" ||
-      payload.status === "idle" ||
-      payload.status === "max_steps" ||
-      payload.status === "interrupted"
-    ) {
-      delete nextActiveMap[sid];
-    } else {
-      nextActiveMap[sid] = payload.status;
-    }
-    setState({ activeMap: nextActiveMap });
-  } else if (payload.type === "done" || payload.type === "error") {
-    delete nextActiveMap[sid];
-    setState({ activeMap: nextActiveMap });
+  const sessionStatus = payload.type === "status" ? payload.status
+    : payload.type === "done" || payload.type === "error" ? payload.type
+    : null;
+  if (typeof sessionStatus === "string" && sessionStatus) {
+    const ended = ["done", "completed", "stopped", "error", "idle", "max_steps", "interrupted"]
+      .includes(sessionStatus);
+    setState((prev) => {
+      const activeMap = { ...prev.activeMap };
+      if (ended) {
+        delete activeMap[sid];
+      } else {
+        activeMap[sid] = sessionStatus;
+      }
+      // The sidebar falls back to the session record when a chat is no longer active.
+      const sessions = prev.sessions.map((session) =>
+        session.id === sid && session.status !== sessionStatus ? { ...session, status: sessionStatus } : session
+      );
+      return { activeMap, sessions };
+    });
   }
 
   void notifyNativeActivity(sid, payload);

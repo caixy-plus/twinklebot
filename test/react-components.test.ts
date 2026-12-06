@@ -525,6 +525,42 @@ test("MessageGroup, MarkdownRenderer, MarkupPreviewCard, and InteractiveCards re
   assert.ok(arrayErrHtml.includes('class="error-card-details"'));
 });
 
+test("Mobile chat list clears only the completed chat's running badge on a realtime update", () => {
+  const rowFor = (title: string) => renderAppHtml(ssr.getState())
+    .match(/<button[^>]*class="session-item[^"]*"[^>]*>[\s\S]*?<\/button>/g)
+    ?.find(row => row.includes(`>${title}</span>`));
+
+  ssr.resetStoreForTest({
+    isMobileClient: true,
+    mobileView: "list",
+    settings: { language: "zh-CN" },
+    sessions: [
+      { id: "primary", title: "Primary Bot", pinned: true },
+      { id: "replacement", title: "Other task", status: "running" },
+      { id: "finished", title: "Finishing task", status: "running" },
+    ],
+    activeSessionId: "replacement",
+    sessionStatus: "running",
+    activeMap: { replacement: "running", finished: "running" },
+  });
+  try {
+    assert.match(rowFor("Finishing task") ?? "", /working-pill-badge">执行中/);
+
+    ssr.handleRealtimePayload({
+      type: "answer", sessionId: "finished", seq: 10, text: "已完成任务",
+    });
+    ssr.handleRealtimePayload({ type: "status", sessionId: "finished", seq: 11, status: "done" });
+
+    const finishedRow = rowFor("Finishing task") ?? "";
+    assert.match(finishedRow, /已完成任务/);
+    assert.doesNotMatch(finishedRow, /working-pill-badge/);
+    assert.match(rowFor("Other task") ?? "", /working-pill-badge">执行中/);
+    assert.equal(ssr.getState().mobileView, "list");
+  } finally {
+    ssr.resetStoreForTest();
+  }
+});
+
 test("App dialogs expose the shared close control with a cancel-safe button type", () => {
   const html = renderAppHtml({
     sessions: [{ id: "bot_modal", title: "Fixture Bot", type: "bot" }],
