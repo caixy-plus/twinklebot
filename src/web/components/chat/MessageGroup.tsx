@@ -204,7 +204,8 @@ export function MessageGroup({
         onClick={async () => {
           setState({ mobileActionsOpenSeq: null });
           try {
-            await navigator.clipboard.writeText(String(item.text || displayText || ""));
+            const copyText = [item.text || displayText, item.fileDeliveryMarkdown].filter(Boolean).join("\n\n");
+            await navigator.clipboard.writeText(copyText);
           } catch {}
           showToast(t("chat.copiedToast"));
         }}
@@ -279,6 +280,7 @@ export function MessageGroup({
         <>
           {quotes.map((qt, qIdx) => <blockquote key={qIdx}>{qt}</blockquote>)}
           <MarkdownRenderer text={displayText} />
+          {item.fileDeliveryMarkdown && <MarkdownRenderer text={item.fileDeliveryMarkdown} />}
         </>
       )}
     </div>

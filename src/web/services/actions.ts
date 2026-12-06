@@ -914,6 +914,11 @@ export async function selectSession(sessionId: string) {
   const events: any[] = Array.isArray(data.events) ? data.events : [];
   const liveProgress = getState();
   const newestHistorySeq = events.reduce((max, event) => Math.max(max, Number(event?.seq) || 0), 0);
+  // A delivery can reach the live stream after the server snapshots chat history.
+  const newerFileDeliveries = liveProgress.streamItems.filter(item =>
+    item.kind === "message" && item.fileDeliveryId && (item.seq ?? 0) > newestHistorySeq &&
+    (!isSilentReconnectSync || !sBefore.streamItems.includes(item))
+  );
   const preserveNewerProgress = liveProgress.taskProgressSeq > newestHistorySeq &&
     (liveProgress.liveTaskList !== null || events.some((event) => event?.type === "task_progress"));
   const nextQueuedCount = Math.max(0, Number(data.queueLength) || 0);
@@ -1089,6 +1094,10 @@ export async function selectSession(sessionId: string) {
       }
       working = reduceSessionEvent(working, ev, { replay: true, resolveApiUrl: apiUrl }).next;
     });
+    for (const item of newerFileDeliveries) {
+      if (item.kind === "message" && item.seq !== undefined) working.renderedSeqs.add(item.seq);
+    }
+    working.streamItems = [...working.streamItems, ...newerFileDeliveries];
     if (!isSessionCurrentlyBusy(effectiveSessionStatus)) {
       working = {
         ...working,

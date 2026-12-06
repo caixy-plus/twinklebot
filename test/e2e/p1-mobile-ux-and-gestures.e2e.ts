@@ -992,7 +992,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "移动端(390×844 dist-web)云端中继慢上传防误锁门禁、上传中占位芯片、前后台切换与失败恢复后完整发送附件",
+      title: "移动端(390×844 dist-web)云端中继慢上传防误锁门禁、上传中占位芯片、前后台切换与失败恢复后完整发送附件，阶段回复和可下载附件同气泡送达",
       module: "Mobile Cloud-Relay File Upload",
     },
     async () => {
@@ -1181,15 +1181,53 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
         "Slow attachment upload must suppress transient weak-network banner"
       );
 
-      // Send message with staged attachments via cloud relay
-      cloudWs.mockLlm.setHandler(async () => ({ text: "云端中继附件已收到" }));
-      await tab.typeText("#message-input", "手机中继附件测试", { clear: true });
-      await tab.click("#send-btn");
-      await tab.waitFor(
-        `Array.from(document.querySelectorAll('.bot-bubble')).some(el => el.textContent?.includes('云端中继附件已收到'))`,
-        10_000
-      );
-      cloudWs.mockLlm.setHandler(undefined);
+      // Deliver a file while the next model step remains in progress over the relay.
+      const deliverable = path.join(cloudWs.workspaceDir, "relay-delivery.txt");
+      fs.writeFileSync(deliverable, "deliverable ready before final answer");
+      let releaseFinal!: () => void;
+      const finalGate = new Promise<void>(resolve => { releaseFinal = resolve; });
+      let continued = false;
+      const cardSelector = '.msg-file-card:has(.msg-file-title[title="relay-delivery.txt"])';
+      const stageReply = "附件已核对。我继续处理剩下的任务。";
+      let issuedSendFile = false;
+      cloudWs.mockLlm.setHandler(async ({ body }) => {
+        if (!Array.isArray(body?.tools) || body.tools.length === 0) {
+          return { text: "正在处理附件" };
+        }
+        if (!issuedSendFile) {
+          issuedSendFile = true;
+          return { toolCalls: [{
+            id: "relay-send-file", name: "send_file", args: { path: deliverable, caption: stageReply },
+          }] };
+        }
+        continued = true;
+        await finalGate;
+        return { text: "后续任务已完成" };
+      });
+      try {
+        await tab.typeText("#message-input", "处理附件并在其他任务完成前发给我", { clear: true });
+        await tab.click("#send-btn");
+        await tab.waitFor(
+          `document.querySelector(${JSON.stringify(cardSelector)})?.closest('.bot-bubble')?.textContent.includes(${JSON.stringify(stageReply)})`,
+          10_000
+        );
+        const downloadUrl = await tab.evalJs<string>(
+          `document.querySelector(${JSON.stringify(cardSelector + " .msg-file-btn")})?.href`
+        );
+        const response = await fetch(downloadUrl);
+        assert.equal(response.status, 200);
+        assert.equal(await response.text(), "deliverable ready before final answer");
+        await cloudWs.waitUntil(() => cloudWs.store.readEvents(mobRelayBot.id)
+          .some(event => event.type === "file_delivered"), 5000, "delivery persisted");
+        assert.ok(!cloudWs.store.readEvents(mobRelayBot.id).some(event => event.type === "answer"));
+        await cloudWs.waitUntil(() => continued, 5000, "next model step started");
+        releaseFinal();
+        await tab.waitFor(`document.querySelector('#event-stream')?.textContent.includes('后续任务已完成')`, 10_000);
+        assert.equal(await tab.evalJs(`document.querySelectorAll(${JSON.stringify(cardSelector)}).length`), 1);
+      } finally {
+        releaseFinal();
+        cloudWs.mockLlm.setHandler(undefined);
+      }
 
       // 2. Upload error recovery: HTTP 500 clears uploading placeholder, shows toast, keeps gate closed, and allows subsequent retry
       uploadDelayMs = 100;

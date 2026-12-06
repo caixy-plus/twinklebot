@@ -3,6 +3,8 @@
  * Zero Node.js dependencies; shared between `public/app.js`, `public/preview-utils.js`, and `node:test`.
  */
 
+import { extractMessageSegments } from "./preview-utils.js";
+
 /**
  * Checks whether a URL is safe to use as an `<a href="...">` target.
  * Blocks `javascript:`, `vbscript:`, `data:`, and unknown schemes.
@@ -125,6 +127,48 @@ const QUOTE_RE = /^>\s?(.*)$/;
 const UL_ITEM_RE = /^(\s*)(?:[-*+•])\s+(.+)$/;
 const OL_ITEM_RE = /^(\s*)(\d+)[.)]\s+(.+)$/;
 const TASK_BOX_RE = /^\[([ xX])\]\s+(.+)$/;
+
+function attachmentPathKey(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  return "path:" + normalized.replace(/^\/?([a-z]):(?=\/)/i, (_, drive: string) => `${drive.toUpperCase()}:`);
+}
+
+function attachmentBlockKey(line: string): string | undefined {
+  if (!/^!?\[/.test(line.trim())) return;
+  const [block] = parseMarkdownBlocks(line);
+  if (block?.type === "attachment_file") {
+    return attachmentPathKey(block.path);
+  }
+  if (block?.type === "attachment_image") {
+    try {
+      const url = new URL(block.url, "http://localhost");
+      const path = url.searchParams.get("path");
+      if (path && url.pathname.endsWith("/api/workspace/file")) {
+        return attachmentPathKey(path);
+      }
+    } catch {
+      // The renderer can still compare identical markup for a malformed URL.
+    }
+    return `url:${block.url}`;
+  }
+}
+
+export function omitDeliveredAttachments(text: string, deliveries: string[]): string {
+  const keys = new Set(deliveries.map(attachmentBlockKey).filter(Boolean));
+  if (!keys.size) return text;
+
+  let removed = false;
+  const segments = extractMessageSegments(text).map(segment => {
+    if (segment.type === "fence") return segment.raw;
+    if (segment.type === "raw_markup") return segment.code;
+    return String(segment.text).split("\n").filter(line => {
+      if (!keys.has(attachmentBlockKey(line))) return true;
+      removed = true;
+      return false;
+    }).join("\n");
+  });
+  return removed ? segments.filter(segment => segment.trim()).join("\n\n").trim() : text;
+}
 
 /**
  * Parses prose Markdown text into structured block nodes:

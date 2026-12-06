@@ -2,6 +2,7 @@ import type { ModelAdapter, TokenUsage } from "../shared/config.js";
 import { resolveProgressSummaryModel } from "./router.js";
 import { resolveSummaryThinkingLevel } from "./route-stats.js";
 import { compactThinkingSummary } from "../shared/thinking-summary.js";
+import type { TaskProgressStep } from "../shared/task-progress.js";
 import { renderPromptSection } from "./prompt-registry.js";
 
 export function fallbackThinkingSummary(calls: any[] = [], stepNo = 1): string {
@@ -86,41 +87,34 @@ export function sanitizeThinkingSummary(rawText = "", fallback = "正在思考�
 }
 
 const INTERIM_RAW_LEAK_RE =
-  /\b(?:run_shell|host_run_shell|mcp__[a-z0-9_]+|read_file|write_file|host_read_file|host_write_file|browser_snapshot|function_call)\b/i;
-
-const INTERIM_PURE_FILLER_RE =
-  /^(?:好的|收到|明白|了解|没问题|嗯|行|好嘞|稍等|请稍等|马上|正在处理|我看看|我看一下|我先看看|我再看看|我查一下|我先查一下|我再查一下|我接着查|我继续查|我再核对一下|我先确认一下|ok|okay|sure|got it|on it|let me check|checking)[。.!！？?\s]*$/i;
-
-const INTERIM_LEADING_ACK_RE =
-  /^(?:[\u4e00-\u9fffA-Za-z0-9]{1,4}(?:大哥|哥|姐|总|老师|老板|先生|女士|同学|朋友)[，,！!：:\s]*|你好[，,！!\s]*|好的[，,！!\s]*|收到[，,！!\s]*|明白[，,！!\s]*|嗯[，,！!\s]*|ok[，,！!\s]*)/i;
-
-function stripLeadingAckPrefixes(text: string): string {
-  let out = text.trim();
-  for (let i = 0; i < 2; i += 1) {
-    const next = out.replace(INTERIM_LEADING_ACK_RE, "").trim();
-    if (next === out) break;
-    out = next;
-  }
-  return out;
-}
+  /\b(?:run_shell|host_run_shell|mcp__[a-z0-9_]+|read_file|write_file|host_read_file|host_write_file|browser_snapshot|function_call|report_progress|update_task_list)\b/i;
 
 const sentences = new Intl.Segmenter("zh", { granularity: "sentence" });
+
+export const REPORT_PROGRESS_TOOL = {
+  type: "function",
+  name: "report_progress",
+  description: "Propose a brief chat update about a substantive finding while work continues. Can be called alongside the next action.",
+  parameters: {
+    type: "object",
+    properties: { message: { type: "string", description: "What the user now knows, in their language." } },
+    required: ["message"],
+  },
+};
 
 export const MILESTONE_PREFIX = /^\s*\[milestone\]\s*/i;
 
 export function openingProgressText(text: string, fallback: string): string {
-  const first = sentences.segment(text.trim())[Symbol.iterator]().next().value?.segment.trim();
-  return first && Array.from(first).length <= 180 && !INTERIM_RAW_LEAK_RE.test(first) ? first : fallback;
+  return progressCandidate(text) || fallback;
 }
 
 export function progressCandidate(text = ""): string {
   const clean = text.trim();
-  if (!clean || INTERIM_RAW_LEAK_RE.test(clean)) return "";
-  const content = stripLeadingAckPrefixes(clean);
-  if (!content || INTERIM_PURE_FILLER_RE.test(content)) return "";
+  if (!clean) return "";
   let excerpt = "";
   let length = 0;
   for (const { segment } of sentences.segment(clean)) {
+    if (INTERIM_RAW_LEAK_RE.test(segment)) continue;
     length += Array.from(segment).length;
     if (length > 180) break;
     excerpt += segment;
@@ -128,21 +122,14 @@ export function progressCandidate(text = ""): string {
   return excerpt.trim();
 }
 
-// Some fast models echo a next-action sentence even when explicitly asked for a finding.
-const ROUTINE_NEXT_ACTION_RE =
-  /^(?:(?:我(?:会|将|要|准备|打算)?(?:先|再|接着|继续)|接下来我(?:会|将)?)(?:打开|检查|核对|查看|查阅|读取|看看)|(?:I'll|I will|let me) (?:check|open|read|review|verify)\b)[^，,。.!！？?；;]*[。.!！？?]?$/iu;
-
-function parseProgressReply(raw: string, candidates: string[]): { label: string; chat?: string } {
+function parseProgressReply(raw: string): { label: string; publish?: boolean } {
   const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   try {
     const result = JSON.parse(text);
-    const label = compactThinkingSummary(typeof result?.summary === "string" ? result.summary : "");
-    // Select by sentence number so paraphrasing cannot lose or invent a milestone.
-    const chat = Number.isInteger(result?.chat) ? candidates[result.chat - 1] : undefined;
-    if (!chat || !progressCandidate(chat) || ROUTINE_NEXT_ACTION_RE.test(stripLeadingAckPrefixes(chat))) {
-      return { label };
-    }
-    return { label, chat };
+    if (typeof result?.summary !== "string") return { label: "" };
+    const label = compactThinkingSummary(result.summary);
+    if (result.chat === 0 || result.chat === 1) return { label, publish: result.chat === 1 };
+    return { label };
   } catch {
     return { label: text.startsWith("{") ? "" : compactThinkingSummary(text) };
   }
@@ -157,9 +144,8 @@ export interface SummarizeThinkingProgressOptions {
   cache?: Map<string, string>;
   candidate?: string;
   markedMilestone?: boolean;
-  visibleCount?: number;
-  sinceLastVisibleMs?: number;
   previousChat?: string;
+  taskProgress?: TaskProgressStep[] | null;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -184,39 +170,36 @@ export async function summarizeThinkingProgress({
   timeoutMs = 8000,
   candidate = "",
   markedMilestone = false,
-  visibleCount = 0,
-  sinceLastVisibleMs = 0,
   previousChat = "",
+  taskProgress = null,
 }: SummarizeThinkingProgressOptions = {}): Promise<SummarizeThinkingProgressResult> {
   const fallback = fallbackThinkingSummary(calls, stepNo);
+  const excerpt = progressCandidate(candidate);
+  const fallbackResult = (): SummarizeThinkingProgressResult => ({
+    text: fallback,
+    ...(markedMilestone && excerpt && !signal?.aborted ? { chat: excerpt } : {}),
+    source: "fallback",
+    usedModel: null,
+    usage: null,
+  });
   const targetModel = resolveProgressSummaryModel(config);
-  if (!targetModel || !model || typeof model.summarizeTurn !== "function") {
-    return {
-      text: fallback,
-      source: "fallback",
-      usedModel: null,
-      usage: null,
-    };
-  }
+  if (!targetModel || !model || typeof model.summarizeTurn !== "function") return fallbackResult();
 
   const task = Array.from(userText.replace(/\s+/g, " ").trim()).slice(0, 72).join("");
-  const actionPrompt = task ? `进度：${fallback}\n任务：${task}` : `进度：${fallback}`;
-  const excerpt = progressCandidate(candidate);
-  const candidates = Array.from(sentences.segment(excerpt), part => part.segment.trim()).filter(Boolean);
-  const hasMilestone = Boolean(candidates.length && markedMilestone);
+  const checklist = excerpt && taskProgress?.length
+    ? taskProgress.map(({ title, status }) => `${title} (${status})`).join("、")
+    : "";
   const prompt = renderPromptSection("auxiliary/thinking-summarizer.md", "user", {
     fallback,
-    task,
-    hasMilestone,
-    visibleCount,
-    silenceSeconds: Math.round(sinceLastVisibleMs / 1000),
-    previousChatSnippet: previousChat ? Array.from(previousChat).slice(0, 60).join("") : "",
-    firstCandidate: candidates[0] || "",
+    task: checklist ? `${task}\n待办：${checklist}` : task,
+    hasMilestone: Boolean(excerpt),
+    previousChatSnippet: previousChat,
+    firstCandidate: excerpt, // Older prompt packs read this name.
     excerpt,
   });
   const summaryThinkingLevel = resolveSummaryThinkingLevel(config?.routing);
-  const cacheKey = JSON.stringify([targetModel, summaryThinkingLevel, actionPrompt, excerpt, markedMilestone]);
-  const cached = cache?.get(cacheKey);
+  const cacheKey = JSON.stringify([targetModel, summaryThinkingLevel, task, fallback]);
+  const cached = excerpt ? undefined : cache?.get(cacheKey);
   if (cached) return { text: cached, source: "model", usedModel: null, usage: null };
 
   const timeoutCtrl = new AbortController();
@@ -247,23 +230,19 @@ export async function summarizeThinkingProgress({
       clearTimeout(timer)
     );
 
-    const { label: text, chat } = parseProgressReply(turn?.text || "", markedMilestone ? candidates.slice(0, 1) : []);
-    if (text && !combinedSignal.aborted) cache?.set(cacheKey, text);
+    const { label: text, publish } = parseProgressReply(turn?.text || "");
+    const showCandidate = publish ?? markedMilestone;
+    if (text && !excerpt && !combinedSignal.aborted) cache?.set(cacheKey, text);
     return {
       text: text || fallback,
-      chat,
+      chat: showCandidate && excerpt && !signal?.aborted ? excerpt : undefined,
       source: "model",
       usedModel: turn?.usedModel || targetModel,
       usedProviderId: turn?.usedProviderId || null,
       usage: turn?.usage || null,
     };
   } catch {
-    return {
-      text: fallback,
-      source: "fallback",
-      usedModel: null,
-      usage: null,
-    };
+    return fallbackResult();
   }
 }
 

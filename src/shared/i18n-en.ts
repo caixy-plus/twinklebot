@@ -329,6 +329,7 @@ export const EN_MESSAGES: Record<I18nKey, string> = {
   "chat.emptyBotSub": "Chat naturally — reply, quote snippets, or automate desktop and browser tasks.",
   "chat.emptyGroupSub": "Multiple Bots are ready. Send a message, reply, or use @ to mention a specific Bot.",
   "chat.fileAttachmentFallback": "File Attachment",
+  "chat.fileDelivered": "File sent",
   "chat.fileMissingKind": "{kind} · Original file not found",
   "chat.fileMissingReason": "Original file does not exist",
   "chat.fileNotInWorkspace": "File is outside the downloadable workspace",

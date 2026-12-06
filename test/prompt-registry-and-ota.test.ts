@@ -146,15 +146,12 @@ test("prompt-registry parses frontmatter, named sections, nested #if/#else, nume
     fallback: "正在查阅",
     task: "{{vault:sec_1234}} {{#if bad}}oops{{/if}}",
     hasMilestone: true,
-    visibleCount: 0,
-    silenceSeconds: 0,
     previousChatSnippet: "{{fallback}}",
-    firstCandidate: "完成读取 {{task}}",
-    excerpt: "",
+    excerpt: "完成读取 {{task}}",
   });
-  assert.ok(renderedThinking.includes("已播0条，静默0秒"));
+  assert.equal(renderPromptSection("auxiliary/thinking-summarizer.md", "user", { fallback: 0 }).trim(), "进度：0");
   assert.ok(renderedThinking.includes("任务：{{vault:sec_1234}} {{#if bad}}oops{{/if}}"));
-  assert.ok(renderedThinking.includes("上条：{{fallback}}"));
+  assert.ok(renderedThinking.includes("已说：{{fallback}}"));
   assert.ok(renderedThinking.includes("完成读取 {{task}}"));
 
   // Unknown var and unknown section rejection
@@ -389,8 +386,6 @@ test("Refactored prompt.ts and all 11 auxiliary LLM modules preserve exact promp
     userText: "Check logs",
     candidate: "Reading server logs.",
     markedMilestone: true,
-    visibleCount: 0,
-    sinceLastVisibleMs: 0,
     previousChat: "",
     config: { providers: [{ id: "p1", type: "openai-compat", apiKey: "k", models: ["m1"] }], routing: { tiers: { fast: { providerId: "p1", model: "m1" } } } },
     model: {
@@ -400,8 +395,9 @@ test("Refactored prompt.ts and all 11 auxiliary LLM modules preserve exact promp
       },
     } as any,
   });
-  assert.ok(capturedThinkingPrompt.includes("已播0条，静默0秒"));
-  assert.ok(!capturedThinkingPrompt.includes("上条："));
+  assert.ok(capturedThinkingPrompt.includes("1. Reading server logs."));
+  assert.ok(!capturedThinkingPrompt.includes("已播"));
+  assert.ok(!capturedThinkingPrompt.includes("已说："));
 
   // 5. stop-detector.ts
   let capturedStopSys = "";

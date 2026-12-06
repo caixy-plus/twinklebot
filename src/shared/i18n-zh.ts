@@ -327,6 +327,7 @@ export const ZH_CN_MESSAGES = {
   "chat.emptyBotSub": "像和同事发消息一样交谈，支持引用回复、划词引用与操控电脑。",
   "chat.emptyGroupSub": "群内多位 Bot 已就绪，直接发消息、引用回复或输入 @ 点名协同讨论。",
   "chat.fileAttachmentFallback": "文件附件",
+  "chat.fileDelivered": "已发送文件",
   "chat.fileMissingKind": "{kind} · 原路径文件不存在",
   "chat.fileMissingReason": "原路径文件不存在",
   "chat.fileNotInWorkspace": "文件不在可下载工作区目录内",

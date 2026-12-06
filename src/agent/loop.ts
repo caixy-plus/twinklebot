@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { TOOL_DECLARATIONS, runTool, hashScreenshot } from "./tools.js";
@@ -119,6 +120,7 @@ import {
   progressCandidate,
   openingProgressText,
   MILESTONE_PREFIX,
+  REPORT_PROGRESS_TOOL,
 } from "./thinking-summarizer.js";
 import { runPostTurnMemoryExtraction } from "./memory-extractor.js";
 import {
@@ -1073,13 +1075,19 @@ async function runTaskInner({
   let consecutiveErrors = 0;
   const visibleProgress = new Set<string>();
   const thinkingSummaryCache = new Map<string, string>();
-  let lastVisibleProgressAtMs = turnStartedAtMs;
-  let lastVisibleText = "";
+  let reviewingActionLabel = false;
   let lastSummaryKey = "";
-  let pendingSummary: { key: string; calls: any[]; stepNo: number; candidate: string; markedMilestone: boolean } | undefined;
+  let pendingSummaries: Array<{
+    key: string;
+    calls: ToolCall[];
+    stepNo: number;
+    candidate: string;
+    markedMilestone: boolean;
+    taskProgress: TaskProgressStep[] | null;
+  }> = [];
 
   function cancelThinkingSummary() {
-    pendingSummary = undefined;
+    pendingSummaries = [];
     activeSummaryCtrl?.abort();
     activeSummaryCtrl = null;
   }
@@ -1089,24 +1097,20 @@ async function runTaskInner({
     lastSummaryKey = "";
     thinkingSummaryCache.clear();
     visibleProgress.clear();
-    lastVisibleText = "";
-    lastVisibleProgressAtMs = Date.now();
   }
 
   function emitProgressChat(text: string) {
     const cleanText = scrubTurnSecretsInText(text);
     visibleProgress.add(cleanText);
-    lastVisibleText = cleanText;
-    lastVisibleProgressAtMs = Date.now();
     emitTagged({ type: "assistant_text", text: cleanText, interim: true, interimKind: "progress_update" });
   }
 
   async function reportPendingSummaries(controller: AbortController) {
     const signal = AbortSignal.any([ctrl.signal, controller.signal]);
     try {
-      while (pendingSummary && !signal.aborted && !runEnded && !ctrl.hasSteeredMessages()) {
-        const step = pendingSummary;
-        pendingSummary = undefined;
+      while (pendingSummaries.length && !signal.aborted && !runEnded && !ctrl.hasSteeredMessages()) {
+        const step = pendingSummaries.shift()!;
+        reviewingActionLabel = !step.candidate;
         const routing = normalizeRoutingSettings(store?.readSettings?.()?.routing);
         const scrubbedSummaryCalls = (Array.isArray(step.calls) ? step.calls : []).map((c: any) =>
           c && typeof c === "object"
@@ -1126,9 +1130,8 @@ async function runTaskInner({
           markedMilestone: step.markedMilestone,
           calls: scrubbedSummaryCalls,
           stepNo: step.stepNo,
-          visibleCount: visibleProgress.size,
-          previousChat: scrubTurnSecretsInText(lastVisibleText),
-          sinceLastVisibleMs: Math.max(0, Date.now() - lastVisibleProgressAtMs),
+          previousChat: scrubTurnSecretsInText([...visibleProgress].slice(-3).join("\n")),
+          taskProgress: step.taskProgress && scrubDeepWithTurnAndVaultSecrets(step.taskProgress),
           cache: thinkingSummaryCache,
           config: { ...config, routing },
           signal,
@@ -1144,34 +1147,37 @@ async function runTaskInner({
           });
         }
         if (signal.aborted || runEnded || ctrl.stopped || ctrl.hasSteeredMessages()) return;
-        if (taskList || ctrl.isPaused?.() || lastSummaryKey !== step.key || res.source !== "model") continue;
+        if (ctrl.isPaused?.()) continue;
 
-        emitTagged({ type: "thinking_summary", text: scrubTurnSecretsInText(res.text), model: res.usedModel, source: res.source });
-        if (!res.chat || visibleProgress.has(res.chat)) continue;
-        if (visibleProgress.size && Date.now() - lastVisibleProgressAtMs < 15_000) continue;
-        emitProgressChat(res.chat);
+        if (!taskList && lastSummaryKey === step.key && res.source === "model") {
+          emitTagged({ type: "thinking_summary", text: scrubTurnSecretsInText(res.text), model: res.usedModel, source: res.source });
+        }
+        if (res.chat && !visibleProgress.has(scrubTurnSecretsInText(res.chat))) emitProgressChat(res.chat);
       }
     } finally {
       if (activeSummaryCtrl === controller) activeSummaryCtrl = null;
     }
   }
 
-  function scheduleThinkingSummary(calls: any[], stepNo: number, interimText: string) {
+  function scheduleThinkingSummary(calls: ToolCall[], stepNo: number, interimText: string, isOpening: boolean) {
     if (ctrl.stopped || runEnded || ctrl.hasSteeredMessages()) return;
     const fallback = fallbackThinkingSummary(calls, stepNo);
     const text = scrubTurnSecretsInText(interimText.replace(MILESTONE_PREFIX, ""));
-    const isOpening = visibleProgress.size === 0;
-    if (isOpening) emitProgressChat(openingProgressText(text, fallback));
     const markedMilestone = !isOpening && MILESTONE_PREFIX.test(interimText);
-    const candidate = progressCandidate(text);
-    const key = JSON.stringify([fallback, candidate, markedMilestone]);
+    const candidate = isOpening || visibleProgress.has(text) ? "" : progressCandidate(text);
+    if (taskList && !candidate) return;
+    const key = JSON.stringify([fallback, candidate, markedMilestone, taskList]);
     if (key === lastSummaryKey) return;
     lastSummaryKey = key;
-    emitTagged({ type: "thinking_summary", text: fallback, source: "fallback" });
+    if (!taskList) emitTagged({ type: "thinking_summary", text: fallback, source: "fallback" });
 
-    // While a request is running, coalesce rapid tool steps into the latest pending update.
-    pendingSummary = { key, calls, stepNo, candidate, markedMilestone };
-    if (activeSummaryCtrl) return;
+    // Replace disposable labels, but give every new public finding a decision.
+    if (pendingSummaries.length && !pendingSummaries.at(-1)?.candidate) pendingSummaries.pop();
+    pendingSummaries.push({ key, calls, stepNo, candidate, markedMilestone, taskProgress: taskList });
+    if (activeSummaryCtrl) {
+      if (!candidate || !reviewingActionLabel) return;
+      activeSummaryCtrl.abort();
+    }
     activeSummaryCtrl = new AbortController();
     void reportPendingSummaries(activeSummaryCtrl).catch(() => {});
   }
@@ -1953,7 +1959,7 @@ async function runTaskInner({
       degradedReason?: string;
       fallbackNotice?: string;
     }> = [];
-    const deliveredFileEmbeds: Array<{ path?: string; url?: string; markdown: string }> = [];
+    const deliveredFileEmbeds: Array<{ path?: string; url?: string; markdown: string; deliveryId: string }> = [];
     const browserElementLabels = new Map<string, string>();
     let lastBrowserUrl = "";
     const approvedDraftsInTurn: Array<{ title: string; recipient: string; kind: string }> = [];
@@ -2372,7 +2378,7 @@ async function runTaskInner({
             ...(hostExecutionMode !== "off" ? HOST_TOOL_DECLARATIONS : []),
             ...activeMcpTools,
             ...(smart ? [ROUTE_ESCALATE_TOOL_DECLARATION] : []),
-            ...(allowTaskList ? [TASK_LIST_TOOL] : []),
+            ...(allowTaskList ? [TASK_LIST_TOOL, REPORT_PROGRESS_TOOL] : []),
           ]
         : allTools;
       const lockFullToolsForHotCache =
@@ -2890,6 +2896,9 @@ async function runTaskInner({
         emitTagged({
           type: "answer",
           text: redactedAnswer,
+          ...(deliveredFileEmbeds.length
+            ? { fileDeliveryIds: deliveredFileEmbeds.map(embed => embed.deliveryId) }
+            : {}),
           ...(effectiveReplyAnchor ? { replyTo: effectiveReplyAnchor } : {}),
         });
         setStatus("done");
@@ -2989,13 +2998,19 @@ async function runTaskInner({
         }
       }
 
-      const canPublishTaskList: boolean = enableBotTools && allowTaskList && !shouldTrimTrivialChatTools;
+      const canPublishProgress: boolean = enableBotTools && allowTaskList && !shouldTrimTrivialChatTools;
       const calls: ToolCall[] = turn.calls;
-      const taskCalls: ToolCall[] = canPublishTaskList ? calls.filter((call) => call.name === TASK_LIST_TOOL.name) : [];
-      const workCalls: ToolCall[] = taskCalls.length ? calls.filter((call) => call.name !== TASK_LIST_TOOL.name) : calls;
-      const orderedCalls: ToolCall[] = taskCalls.length ? [...taskCalls, ...workCalls] : workCalls;
-      if (!taskList && !taskCalls.length) {
-        scheduleThinkingSummary(turn.calls, stepNo, typeof turn.text === "string" ? turn.text : "");
+      const isProgressCall = (call: ToolCall) =>
+        call.name === TASK_LIST_TOOL.name || call.name === REPORT_PROGRESS_TOOL.name;
+      const progressCalls: ToolCall[] = canPublishProgress ? calls.filter(isProgressCall) : [];
+      const workCalls: ToolCall[] = progressCalls.length ? calls.filter(call => !isProgressCall(call)) : calls;
+      const orderedCalls: ToolCall[] = progressCalls.length ? [...progressCalls, ...workCalls] : workCalls;
+      let proposedViaTool = false;
+      const interimText = typeof turn.text === "string" ? turn.text : "";
+      const publicInterim = scrubTurnSecretsInText(interimText.replace(MILESTONE_PREFIX, ""));
+      const isOpening = visibleProgress.size === 0;
+      if (isOpening) {
+        emitProgressChat(openingProgressText(publicInterim, fallbackThinkingSummary(workCalls.length ? workCalls : calls, stepNo)));
       }
 
       // Keep all function_result steps for this turn's parallel tool calls contiguous
@@ -3015,9 +3030,6 @@ async function runTaskInner({
       ]);
       let abortRemainingGuiBatch = false;
       for (let callIdx = 0; callIdx < orderedCalls.length; callIdx++) {
-        if (taskCalls.length && callIdx === taskCalls.length && !taskList) {
-          scheduleThinkingSummary(workCalls, stepNo, typeof turn.text === "string" ? turn.text : "");
-        }
         const call = orderedCalls[callIdx];
         if (ctrl.stopped) {
           setStatus("stopped");
@@ -3048,6 +3060,10 @@ async function runTaskInner({
           continue;
         }
 
+        if (callIdx === progressCalls.length && !proposedViaTool) {
+          scheduleThinkingSummary(workCalls, stepNo, interimText, isOpening);
+        }
+
         if (abortRemainingGuiBatch && (BATCHED_GUI_ACTIONS.has(call.name) || isBrowserAutomationTool(call.name))) {
           const skipRes = {
             error:
@@ -3064,7 +3080,7 @@ async function runTaskInner({
         }
 
         const actionDisplayArgs = scrubDeepWithTurnAndVaultSecrets(call.args);
-        if (call.name !== TASK_LIST_TOOL.name) {
+        if (!isProgressCall(call)) {
           emitTagged({
             type: "action",
             callId: call.id,
@@ -3114,8 +3130,25 @@ async function runTaskInner({
           }
         }
 
+        if (call.name === REPORT_PROGRESS_TOOL.name) {
+          const message = typeof call.args?.message === "string"
+            ? progressCandidate(scrubTurnSecretsInText(call.args.message)) : "";
+          const ok = canPublishProgress && Boolean(message);
+          const result = ok ? { ok: true }
+            : { ok: false, error: "A short public finding is required during an active task." };
+          history.push(...toolResultSteps(call, result, null));
+          if (ok) {
+            if (!proposedViaTool && !isOpening && publicInterim && progressCandidate(publicInterim) !== message) {
+              scheduleThinkingSummary(workCalls, stepNo, interimText, false);
+            }
+            proposedViaTool = true;
+            scheduleThinkingSummary(workCalls, stepNo, "[milestone] " + message, false);
+          }
+          continue;
+        }
+
         if (call.name === TASK_LIST_TOOL.name) {
-          const draft: TaskProgressStep[] | null = canPublishTaskList ? normalizeTaskProgressSteps(actionDisplayArgs?.steps) : null;
+          const draft: TaskProgressStep[] | null = canPublishProgress ? normalizeTaskProgressSteps(actionDisplayArgs?.steps) : null;
           const steps: TaskProgressStep[] | null = draft?.every(({ title, activeForm }) =>
             title === scrubTurnSecretsInText(title) && activeForm === scrubTurnSecretsInText(activeForm)) ? draft : null;
           const result = steps ? { ok: true }
@@ -3123,7 +3156,6 @@ async function runTaskInner({
           history.push(...toolResultSteps(call, result, null));
           if (steps && JSON.stringify(taskList) !== JSON.stringify(steps)) {
             taskList = steps;
-            cancelThinkingSummary();
             emitTagged({ type: "task_progress", steps });
             mobileActivity.update(taskListLabel());
           }
@@ -3334,7 +3366,9 @@ async function runTaskInner({
               latestUserText = replaceSecretDeepInMemory(latestUserText, effectivePairs);
               effectiveInputText = replaceSecretDeepInMemory(effectiveInputText, effectivePairs);
               currentUserText = replaceSecretDeepInMemory(currentUserText, effectivePairs);
-              lastVisibleText = replaceSecretDeepInMemory(lastVisibleText, effectivePairs);
+              const redactedProgress = replaceSecretDeepInMemory([...visibleProgress], effectivePairs);
+              visibleProgress.clear();
+              for (const message of redactedProgress) visibleProgress.add(message);
               for (let i = 0; i < steerTexts.length; i++) {
                 steerTexts[i] = replaceSecretDeepInMemory(steerTexts[i], effectivePairs);
               }
@@ -3348,13 +3382,7 @@ async function runTaskInner({
                 if (isPendingVaultCapture) continue;
                 tc.args = replaceSecretDeepInMemory(tc.args, effectivePairs);
               }
-              if (pendingSummary) {
-                pendingSummary = {
-                  ...pendingSummary,
-                  candidate: replaceSecretDeepInMemory(pendingSummary.candidate, effectivePairs),
-                  calls: replaceSecretDeepInMemory(pendingSummary.calls, effectivePairs),
-                };
-              }
+              pendingSummaries = replaceSecretDeepInMemory(pendingSummaries, effectivePairs);
               for (let i = 0; i < turnTraceEntries.length; i++) {
                 turnTraceEntries[i] = replaceSecretDeepInMemory(turnTraceEntries[i], effectivePairs);
               }
@@ -3424,13 +3452,24 @@ async function runTaskInner({
               });
             } else if (
               call.name === "send_file" &&
+              !ctrl.stopped &&
               collabResult?.ok &&
-              collabResult?.markdown
+              collabResult?.markdown &&
+              !deliveredFileEmbeds.some(embed => embed.url === collabResult.url)
             ) {
+              const deliveryId = randomUUID();
               deliveredFileEmbeds.push({
                 path: collabResult.path,
                 url: collabResult.url,
                 markdown: collabResult.markdown,
+                deliveryId,
+              });
+              if (collabResult.caption) visibleProgress.add(scrubTurnSecretsInText(collabResult.caption));
+              emitTagged({
+                type: "file_delivered",
+                text: scrubTurnSecretsInText(collabResult.markdown),
+                ...(collabResult.caption ? { caption: scrubTurnSecretsInText(collabResult.caption) } : {}),
+                deliveryId,
               });
             }
           }
@@ -3859,6 +3898,9 @@ async function runTaskInner({
       }
       if (deferredScreenSteps.length > 0) {
         history.push(...deferredScreenSteps);
+      }
+      if (workCalls.length === 0 && !proposedViaTool) {
+        scheduleThinkingSummary(progressCalls, stepNo, interimText, isOpening);
       }
 
       persistSessionHistory(history);

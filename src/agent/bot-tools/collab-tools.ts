@@ -86,7 +86,7 @@ const SEND_FILE_CHUNK_BYTES = 512 * 1024;
 const LEGACY_SHELL_SAFE_BYTES = 14_000;
 
 type SandboxExecutor = {
-  call: (route: string, body?: Record<string, unknown>) => Promise<any>;
+  call: (route: string, body?: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<any>;
 };
 
 function decodeTransferChunk(raw: unknown, declaredBytes: number): Buffer {
@@ -106,7 +106,8 @@ function decodeTransferChunk(raw: unknown, declaredBytes: number): Buffer {
 async function readSandboxFileInChunks(
   executor: SandboxExecutor,
   rawPath: string,
-  tempPath: string
+  tempPath: string,
+  signal?: AbortSignal
 ): Promise<number> {
   const fd = fs.openSync(tempPath, "w");
   try {
@@ -115,11 +116,13 @@ async function readSandboxFileInChunks(
     let eof = false;
     const maxChunks = Math.ceil(SEND_FILE_MAX_BYTES / SEND_FILE_CHUNK_BYTES) + 1;
     for (let i = 0; !eof && i < maxChunks; i += 1) {
+      signal?.throwIfAborted();
       const res = await executor.call("/read_binary", {
         path: rawPath,
         offset,
         length: SEND_FILE_CHUNK_BYTES,
-      });
+      }, { signal });
+      signal?.throwIfAborted();
       if (!res || res.ok === false) {
         throw new Error(
           `Bot's computer could not read the file: ${res?.error || "unknown error"}`
@@ -173,7 +176,8 @@ function quotePosixShellArg(value: string): string {
 
 async function readSandboxFileViaLegacyShell(
   executor: SandboxExecutor,
-  rawPath: string
+  rawPath: string,
+  signal?: AbortSignal
 ): Promise<Buffer> {
   const script = [
     "import base64, os, sys",
@@ -189,7 +193,8 @@ async function readSandboxFileViaLegacyShell(
   ].join("\n");
   const res: any = await executor.call("/shell", {
     command: `python3 -c ${quotePosixShellArg(script)} ${quotePosixShellArg(rawPath)}`,
-  });
+  }, { signal });
+  signal?.throwIfAborted();
   if (res?.truncated) {
     throw new Error(
       "Bot's computer truncated the file transfer; update the Bot Computer executor and retry"
@@ -219,11 +224,13 @@ async function stageSandboxFile({
   rawPath,
   title,
   workspaceRoot,
+  signal,
 }: {
   executor: SandboxExecutor;
   rawPath: string;
   title?: string;
   workspaceRoot: string;
+  signal?: AbortSignal;
 }) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "twinklebot-sandbox-file-"));
   const rawBase = path.basename(rawPath.replace(/\\/g, "/"));
@@ -231,12 +238,14 @@ async function stageSandboxFile({
   const tmpPath = path.join(tmpDir, tmpName);
   try {
     try {
-      await readSandboxFileInChunks(executor, rawPath, tmpPath);
+      await readSandboxFileInChunks(executor, rawPath, tmpPath, signal);
     } catch (err: any) {
+      signal?.throwIfAborted();
       if (Number(err?.status) !== 404) throw err;
-      const buf = await readSandboxFileViaLegacyShell(executor, rawPath);
+      const buf = await readSandboxFileViaLegacyShell(executor, rawPath, signal);
       fs.writeFileSync(tmpPath, buf);
     }
+    signal?.throwIfAborted();
     return {
       ...stageDeliveredFile({
         sourcePath: tmpPath,
@@ -328,6 +337,8 @@ export async function handleCollabBotTool(
     }
 
     try {
+      const signal: AbortSignal | undefined = control?.signal;
+      signal?.throwIfAborted();
       let staged;
       if (fs.existsSync(expanded) && fs.statSync(expanded).isFile()) {
         staged = stageDeliveredFile({
@@ -343,6 +354,7 @@ export async function handleCollabBotTool(
           rawPath,
           title: args.title,
           workspaceRoot,
+          signal,
         });
       } else {
         throw new Error(`file not found: ${expanded}`);

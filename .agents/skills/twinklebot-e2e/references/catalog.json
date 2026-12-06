@@ -106,7 +106,7 @@
           "priority": "P0",
           "featureTier": "F1",
           "difficulty": "D2",
-          "title": "单行进度脱敏、任务清单展开、步骤切换与权限等待优先",
+          "title": "单行进度脱敏、任务清单展开、步骤切换与权限等待优先，关键阶段发现实时入聊、例行过程保持安静",
           "module": "Thinking Summarizer"
         },
         {
@@ -883,7 +883,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "移动端(390×844 dist-web)云端中继慢上传防误锁门禁、上传中占位芯片、前后台切换与失败恢复后完整发送附件",
+          "title": "移动端(390×844 dist-web)云端中继慢上传防误锁门禁、上传中占位芯片、前后台切换与失败恢复后完整发送附件，阶段回复和可下载附件同气泡送达",
           "module": "Mobile Cloud-Relay File Upload"
         },
         {

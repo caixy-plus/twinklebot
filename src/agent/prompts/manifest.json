@@ -5,7 +5,7 @@
   "entries": [
     {
       "path": "app-capabilities.md",
-      "sha256": "81d6eed0a36b3121e5d73209d4d1bcb742b085df6618946c06375cf196a74ea7",
+      "sha256": "271f1aeabf69fafaf49c5b2bec37d91ae8e26aff2b78d4168a6b43407c036327",
       "kind": "system"
     },
     {
@@ -60,7 +60,7 @@
     },
     {
       "path": "auxiliary/thinking-summarizer.md",
-      "sha256": "4372fd23bdebf646b6f220ac84ca9c7b2f5526d760a1f4eb8f4dfc0edbb642ad",
+      "sha256": "7d6248ae5fd4b16172997f1c065e976b4135368902dfbfe4ee93b5096b142bac",
       "kind": "auxiliary"
     },
     {
@@ -105,7 +105,7 @@
     },
     {
       "path": "safety-and-style.md",
-      "sha256": "373dba672cf01fd6adad7829d498bdf771b03b10983e124de3572ba2d5631173",
+      "sha256": "568f307146128133d7343dc8f2829f79de2885bb3ae5808e4c752ac104956e7d",
       "kind": "system"
     },
     {

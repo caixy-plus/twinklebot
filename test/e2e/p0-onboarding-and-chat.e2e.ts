@@ -430,7 +430,7 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       priority: "P0",
       featureTier: "F1",
       difficulty: "D2",
-      title: "单行进度脱敏、任务清单展开、步骤切换与权限等待优先",
+      title: "单行进度脱敏、任务清单展开、步骤切换与权限等待优先，关键阶段发现实时入聊、例行过程保持安静",
       module: "Thinking Summarizer",
     },
     async () => {
@@ -505,7 +505,40 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       await chrome!.waitFor(`document.querySelector('.live-working-text')?.textContent === '查看页面'`, 5000);
       publish({ type: "status", status: "done" });
       await chrome!.waitFor(`!document.querySelector('#live-task-list')`, 5000);
-      mockLlm.setHandler(undefined);
+
+      const opening = "我先排查今天早上的提醒。";
+      const routine = "我再看看运行日志。";
+      const finding = "调度准时触发。现在已经把范围缩小到投递环节。";
+      const final = "已查明接收端的通知权限被关闭。";
+      const interim = [opening, routine, finding];
+      let turn = 0;
+      let finish!: () => void;
+      const investigating = new Promise<void>(resolve => { finish = resolve; });
+      mockLlm.setHandler(async ({ body }) => {
+        if (!body?.tools?.length) {
+          const input = body.messages?.at(-1)?.content || "";
+          return { text: JSON.stringify({ summary: "正在核对投递记录",
+            chat: typeof input === "string" && input.includes("1. " + finding) ? 1 : 0 }) };
+        }
+        const text = interim[turn++];
+        if (text) return { text, toolCalls: [{ id: `trace-${turn}`, name: "read_file", args: { path: "/tmp/record" } }] };
+        await investigating;
+        return { text: final };
+      });
+      try {
+        await chrome!.typeText("#message-input", "帮我排查早上的提醒为什么没收到", { clear: true });
+        await chrome!.pressKey("Enter");
+        const bubbles = "Array.from(document.querySelectorAll('#event-stream .bot-bubble'), el => el.textContent)";
+        await chrome!.waitFor(`${bubbles}.includes(${JSON.stringify(finding)})`, 8000);
+        assert.deepEqual(await chrome!.evalJs(bubbles), [opening, finding]);
+        assert.ok(ws.runner.isSessionBusy(active.id));
+        finish();
+        await chrome!.waitFor(`${bubbles}.includes(${JSON.stringify(final)})`, 8000);
+        assert.deepEqual(await chrome!.evalJs(bubbles), [opening, finding, final]);
+      } finally {
+        finish();
+        mockLlm.setHandler(undefined);
+      }
     },
     { getChrome: () => chrome }
   );

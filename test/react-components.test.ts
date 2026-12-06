@@ -94,6 +94,82 @@ test("reduceSessionEvent handles user, thought, tool_call/tool_result, thinking_
   );
 });
 
+test("live and replayed file deliveries render the caption and card in one bubble and preserve final text", () => {
+  const marker = "[文件附件: report.txt · 路径: /tmp/report.txt]";
+  const caption = "配置已校验。我继续设置定时任务。";
+  const delivery = { type: "file_delivered", seq: 2, deliveryId: "report-2", text: marker, caption };
+  const answer = {
+    type: "answer", seq: 3, fileDeliveryIds: ["report-2"],
+    text: "定时任务已设置。\n\n[同一个附件](file:///tmp/report.txt)",
+  };
+  for (const replay of [false, true]) {
+    const initial = { ...ssr.createInitialState(), activeSessionId: "files", sessionStatus: "running",
+      liveThinkingSummary: "正在设置定时任务" };
+    const received = ssr.reduceSessionEvent(initial, delivery, { replay }).next;
+    assert.equal(received.liveThinkingSummary, initial.liveThinkingSummary);
+    const card = received.streamItems.find((item: any) => item.kind === "message");
+    assert.ok(card);
+    assert.equal(card.text, caption);
+    assert.match(ssr.renderStreamItemToStaticMarkup(card), /class="msg-bubble bot-bubble"[^>]*><p>配置已校验。我继续设置定时任务。<\/p><div class="msg-file-card"/);
+    const finished = ssr.reduceSessionEvent(received, answer, { replay }).next;
+    assert.deepEqual(finished.streamItems.filter((item: any) => item.kind === "message").map((item: any) => item.text),
+      [caption, "定时任务已设置。"]);
+  }
+  const answerAlone = ssr.reduceSessionEvent(ssr.createInitialState(), answer, { replay: true }).next;
+  assert.ok(answerAlone.streamItems.some((item: any) => item.text === answer.text),
+    "keep the final attachment when its live event is outside the replay window");
+});
+
+test("a Windows delivery and its final file URL render a single attachment", () => {
+  const marker = "[文件附件: report.txt · 路径: C:\\Documents\\report.txt]";
+  const initial = { ...ssr.createInitialState(), settings: { language: "zh-CN" } };
+  const received = ssr.reduceSessionEvent(initial, {
+    type: "file_delivered", seq: 1, deliveryId: "windows-report", text: marker,
+  }).next;
+  const finished = ssr.reduceSessionEvent(received, {
+    type: "answer", seq: 2, fileDeliveryIds: ["windows-report"],
+    text: "报告已发送。\n\n[报告](file:///C:/Documents/report.txt)",
+  }).next;
+  assert.deepEqual(finished.streamItems.filter((item: any) => item.kind === "message").map((item: any) => item.text),
+    ["已发送文件", "报告已发送。"]);
+});
+
+test("an attachment delivered during session selection survives an older history response", async () => {
+  const session = { id: "files", title: "Files", status: "running" };
+  const marker = "[文件附件: report.txt · 路径: /tmp/report.txt]";
+  const caption = "报告已整理好。";
+  const event = { type: "file_delivered", sessionId: session.id, seq: 2, deliveryId: "report-2", text: marker, caption };
+  const oldFetch = globalThis.fetch;
+  let releaseHistory!: (response: Response) => void;
+  globalThis.fetch = async () => new Promise<Response>(resolve => { releaseHistory = resolve; });
+  ssr.resetStoreForTest({ sessions: [session] });
+  try {
+    const selecting = ssr.selectSession(session.id);
+    ssr.handleRealtimePayload(event);
+    assert.ok(ssr.getState().streamItems.some((item: any) => item.text === caption));
+    releaseHistory(Response.json({
+      session, activeState: "running", events: [{ type: "user_message", seq: 1, text: "发一份报告" }],
+    }));
+    await selecting;
+    ssr.handleRealtimePayload(event);
+    const messages = ssr.getState().streamItems.filter((item: any) => item.kind === "message");
+    assert.deepEqual(messages.map((item: any) => item.text), ["发一份报告", caption]);
+  } finally {
+    globalThis.fetch = oldFetch;
+    ssr.resetStoreForTest();
+  }
+});
+
+test("a file delivery without a caption still renders a reply and the attachment", () => {
+  const initial = { ...ssr.createInitialState(), settings: { language: "en" } };
+  const received = ssr.reduceSessionEvent(initial, {
+    type: "file_delivered", seq: 1, deliveryId: "legacy-report",
+    text: "[文件附件: report.txt · 路径: /tmp/report.txt]",
+  }, { replay: true }).next;
+  const message = received.streamItems.find((item: any) => item.kind === "message");
+  assert.match(ssr.renderStreamItemToStaticMarkup(message), /File sent.*msg-file-card/s);
+});
+
 test("reduceSessionEvent manages ChoiceCard and ApprovalCard lifecycle in live vs replay mode", () => {
   let state = {
     ...ssr.createInitialState(),

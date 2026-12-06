@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { VaultItemKind } from "/shared/entities.js";
-import { resolveEffectiveLocale, type ResolvedLocale } from "/shared/i18n.js";
+import { resolveEffectiveLocale, t as translateI18n, type ResolvedLocale } from "/shared/i18n.js";
 import { normalizeTaskProgressSteps, type TaskProgressStep } from "../../shared/task-progress.js";
+import { omitDeliveredAttachments } from "../markdown-utils.js";
 import { isMobileAppTarget } from "../mobile-bridge.js";
 import {
   DEFAULT_KIMI_CU_MCP_CONFIG,
@@ -82,6 +83,8 @@ export type StreamItem =
         senderName?: string;
       } | null;
       interim?: boolean;
+      fileDeliveryId?: string;
+      fileDeliveryMarkdown?: string;
     }
   | {
       kind: "bot_exchange";
@@ -1553,8 +1556,24 @@ export function reduceSessionEvent(
 
     case "answer":
     case "assistant_text":
+    case "file_delivered":
     case "done": {
-      const text = evt.text || "";
+      const isFileDelivery = evt.type === "file_delivered";
+      let text = evt.text || "";
+      const fileDeliveryMarkdown = isFileDelivery && typeof evt.text === "string" ? evt.text.trim() : "";
+      if (isFileDelivery) {
+        if (!fileDeliveryMarkdown) break;
+        const caption = typeof evt.caption === "string" ? evt.caption.trim() : "";
+        text = caption || translateI18n("chat.fileDelivered", locale);
+      }
+      if (evt.type === "answer" && Array.isArray(evt.fileDeliveryIds) && evt.fileDeliveryIds.length) {
+        const ids = new Set(evt.fileDeliveryIds);
+        const deliveries = streamItems.flatMap(item =>
+          item.kind === "message" && item.fileDeliveryId && ids.has(item.fileDeliveryId)
+            ? [item.fileDeliveryMarkdown ?? item.text] : []
+        );
+        text = omitDeliveredAttachments(text, deliveries);
+      }
       const isVisibleInterim =
         evt.interimKind === "partial_answer" || evt.interimKind === "progress_update";
       if (evt.type === "assistant_text" && evt.interim && !isVisibleInterim) {
@@ -1563,7 +1582,7 @@ export function reduceSessionEvent(
         }
         break;
       }
-      if (!evt.interim || evt.interimKind === "partial_answer") {
+      if (!isFileDelivery && (!evt.interim || evt.interimKind === "partial_answer")) {
         liveThinkingSummary = "";
       }
       if (evt.type === "done" && !replay) {
@@ -1571,7 +1590,7 @@ export function reduceSessionEvent(
         effects.shouldRefreshUsage = true;
       }
       if (text) {
-        lastAssistantText = text;
+        if (!isFileDelivery) lastAssistantText = text;
         maybePushTimeDivider(evt.at);
         streamItems = [
           ...streamItems,
@@ -1588,6 +1607,10 @@ export function reduceSessionEvent(
             replyTo: evt.replyTo || null,
             quotes: Array.isArray(evt.quotes) ? evt.quotes : undefined,
             interim: Boolean(evt.interim),
+            ...(isFileDelivery ? {
+              fileDeliveryMarkdown,
+              ...(typeof evt.deliveryId === "string" ? { fileDeliveryId: evt.deliveryId } : {}),
+            } : {}),
           },
         ];
       }

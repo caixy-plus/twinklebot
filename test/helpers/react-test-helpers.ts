@@ -72,6 +72,7 @@ export interface SsrTestModule {
   tokenizeInlineMarkdown: (input?: string, depth?: number) => any[];
   markLanReachable: () => void;
   retryActiveLanConnection: (epoch?: number) => Promise<boolean>;
+  selectSession: (sessionId: string) => Promise<void>;
   reloadWorkspaceForActiveAccount: (epoch?: number) => Promise<void>;
   disconnectRealtimeTransport: () => void;
   clearNetworkMonitorTimers: () => void;

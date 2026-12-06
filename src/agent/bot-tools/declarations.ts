@@ -335,7 +335,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
     type: "function",
     name: "send_file",
     description:
-      "Send/deliver a document or binary file (.docx, .pdf, .xlsx, .pptx, .csv, .md, .html, .zip, or image) directly as an interactive attachment card in the chat stream so the user can open, reveal in file manager, or download it with one click. Works for both local computer paths (e.g. '~/Downloads/report.docx') and files created in Bot's Ubuntu computer.",
+      "Deliver a document, binary file, or image in chat. Include a user-facing caption so the stage reply and attachment card appear together. Works for local files and files created in Bot's Ubuntu computer.",
     parameters: {
       type: "object",
       properties: {
@@ -351,7 +351,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
         },
         caption: {
           type: "string",
-          description: "Optional short description shown in the tool result.",
+          description: "Short reply to the user in their language, shown in the same message as the attachment. Say what is ready and mention any remaining work that matters to the user.",
         },
       },
       required: ["path"],

@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { createStore } from "../src/store/index.js";
 import { runBotCollabTool } from "../src/agent/bot-tools.js";
-import { runTask } from "../src/agent/loop.js";
+import { createControl, runTask } from "../src/agent/loop.js";
 import { createServer } from "../src/server/index.js";
 import { stageDeliveredFile } from "../src/lib/file-attachments.js";
 
@@ -302,13 +302,15 @@ test("send_file legacy /shell fallback executes valid Python and safely quotes s
   }
 });
 
-test("runTask auto-embeds send_file attachment markdown onto final answer if model omits it", async () => {
+test("runTask delivers the model caption and attachment together before continuing to the final answer", async () => {
   const { dir, workspace, store, cleanup } = makeTempEnv();
   try {
     const s = store.createSession({ title: "文档助手" });
     const docxPath = path.join(dir, "周报.docx");
     fs.writeFileSync(docxPath, Buffer.from("PK\x03\x04mock-docx"));
 
+    const caption = "周报已整理好。我接着核对下周安排。";
+    const events: any[] = [];
     let turn = 0;
     const mockModel = {
       async nextTurn() {
@@ -323,11 +325,16 @@ test("runTask auto-embeds send_file attachment markdown onto final answer if mod
               {
                 id: "call_send_1",
                 name: "send_file",
-                args: { path: docxPath },
+                args: { path: docxPath, caption },
               },
             ],
           };
         }
+        const delivery = events.find(e => e.type === "file_delivered");
+        assert.ok(delivery, "the attachment must be published before the next model step starts");
+        assert.match(delivery.text, /周报\.docx/);
+        assert.equal(delivery.caption, caption);
+        assert.ok(!events.some(e => e.type === "answer"));
         return {
           text: "已经为你整理好本周工作总结，请查收！",
           thoughts: [],
@@ -338,7 +345,6 @@ test("runTask auto-embeds send_file attachment markdown onto final answer if mod
       },
     };
 
-    const events: any[] = [];
     const result = await runTask({
       sessionId: s.id,
       userText: "把周报发给我",
@@ -363,7 +369,49 @@ test("runTask auto-embeds send_file attachment markdown onto final answer if mod
     assert.match(result.text, /\[文件附件: 周报\.docx · 路径: /);
     const answerEvt = events.find((e) => e.type === "answer");
     assert.ok(answerEvt);
+    const delivery = events.find(e => e.type === "file_delivered");
+    assert.ok(delivery.deliveryId);
+    assert.equal(delivery.caption, caption);
+    assert.deepEqual(answerEvt.fileDeliveryIds, [delivery.deliveryId]);
     assert.match(answerEvt.text, /\[文件附件: 周报\.docx · 路径: /);
+  } finally {
+    cleanup();
+  }
+});
+
+test("stopping an in-flight file transfer prevents late delivery", async () => {
+  const { workspace, store, cleanup } = makeTempEnv();
+  const control = createControl();
+  const events: any[] = [];
+  const bytes = Buffer.from("late file");
+  try {
+    const result = await runTask({
+      sessionId: store.createSession({ title: "File transfer" }).id,
+      userText: "请发一下文件",
+      control,
+      deps: {
+        store,
+        enableBotTools: true,
+        config: { writeRoots: [workspace] },
+        emit: (event: any) => events.push(event),
+        executor: {
+          async call(route: string) {
+            if (route !== "/read_binary") return {};
+            control.stop();
+            return { ok: true, size: bytes.length, bytes: bytes.length, eof: true, data_base64: bytes.toString("base64") };
+          },
+        },
+        model: {
+          async nextTurn() {
+            const call = { id: "late-file", name: "send_file", args: { path: "/remote/late-file.txt" } };
+            return { text: "", calls: [call], outputSteps: [{ type: "function_call", ...call }] };
+          },
+        },
+      },
+    });
+    assert.equal(result.status, "stopped");
+    assert.ok(!events.some(event => event.type === "file_delivered"));
+    assert.ok(!events.some(event => event.type === "result" && event.name === "send_file" && event.result?.ok));
   } finally {
     cleanup();
   }

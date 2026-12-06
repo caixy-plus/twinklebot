@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createStore } from "../src/store/index.js";
 import { createRunner } from "../src/agent/runner.js";
-import { runTask } from "../src/agent/loop.js";
+import { createControl, runTask } from "../src/agent/loop.js";
 import { createServer } from "../src/server/index.js";
 import {
   isExplicitStopCommand,
@@ -211,6 +211,208 @@ test("a Bot publishes the active task phrase without requesting separate thinkin
   } finally {
     cleanup();
   }
+});
+
+test("opening and consecutive model-approved milestones appear with a task list and no elapsed time", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, cleanup } = createTempEnv();
+  const steps = [
+    { id: "export", title: "导出配置", activeForm: "正在导出配置", status: "in_progress" },
+    { id: "verify", title: "验证配置", activeForm: "正在验证配置", status: "pending" },
+  ];
+  const opening = "我先导出配置，再逐项核对。";
+  const updates = ["已导出配置。", "配置校验已通过。", "我再打开定时设置。"];
+  const proposed = [opening, ...updates];
+  const events: any[] = [];
+  const judged: string[] = [];
+  let turn = 0;
+  try {
+    await runTask({
+      sessionId: store.createSession({ title: "Task progress" }).id,
+      userText: "导出并验证配置，然后设置定时任务",
+      deps: {
+        store,
+        enableBotTools: true,
+        config: { settleMs: 0 },
+        emit: (event: any) => events.push(event),
+        model: {
+          async nextTurn() {
+            const text = proposed[turn++];
+            if (!text) return { text: "全部完成。", calls: [], outputSteps: [] };
+            const work = { id: `work-${turn}`, name: "run_shell", args: { command: "pwd" } };
+            const calls = turn === 1
+              ? [work, { id: "plan", name: "update_task_list", args: { steps } }]
+              : [work];
+            return {
+              text: turn === 1 ? text : "[milestone] " + text,
+              calls, outputSteps: calls.map(tool => ({ type: "function_call", ...tool })),
+            };
+          },
+          async summarizeTurn(request: any) {
+            const prompt = request.input[0].content[0].text;
+            const proposal = updates.find(text => prompt.includes(text) && prompt.includes("1. " + text));
+            if (proposal) judged.push(proposal);
+            return {
+              text: JSON.stringify({ summary: "正在核对配置", chat: proposal && proposal !== updates[2] ? 1 : 0 }),
+            };
+          },
+        },
+        executor: {
+          async call() {
+            await new Promise(resolve => setImmediate(resolve));
+            return { exit_code: 0, stdout: "ok", stderr: "" };
+          },
+        },
+      },
+    });
+    const firstBubble = events.findIndex(event => event.interimKind === "progress_update");
+    const firstTaskList = events.findIndex(event => event.type === "task_progress");
+    assert.ok(firstBubble >= 0 && firstBubble < firstTaskList);
+    assert.deepEqual(judged, updates);
+    assert.deepEqual(events.filter(event => event.interimKind === "progress_update").map(event => event.text),
+      [opening, ...updates.slice(0, 2)]);
+  } finally {
+    cleanup();
+  }
+});
+
+for (const channel of ["text", "checklist", "tool", "both", "duplicate"] as const) {
+  const withChecklist = channel === "checklist";
+  test(`a plain-text finding reaches chat before the investigation finishes (${channel})`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { store, cleanup } = createTempEnv();
+    const opening = "我查一下今天早上的提醒记录。";
+    const finding = "已核对调度记录。任务八点准时触发，问题在发送环节。";
+    const otherFinding = "另一个提醒渠道也已中断。";
+    const expected = channel === "both" ? [opening, finding, otherFinding] : [opening, finding];
+    const paraphrase = "调度按时执行，排查范围已经缩小到投递。";
+    const texts = [opening, "我再读一条日志。", finding, paraphrase, "我继续读取后续记录。"];
+    let checkedDuplicateWithContext = false;
+    const events: any[] = [];
+    let turn = 0;
+    let whileChecking: string[] | undefined;
+    const visible = () => events.filter(e => e.interimKind === "progress_update").map(e => e.text);
+    try {
+      await runTask({
+        sessionId: store.createSession({ title: "Reminder investigation" }).id,
+        userText: "为什么早上八点的提醒没收到？",
+        deps: {
+          store, enableBotTools: true, config: { settleMs: 0, autoRoute: false },
+          emit: (event: any) => events.push(event),
+          executor: { async call() {
+            await new Promise(resolve => setImmediate(resolve));
+            if (turn === 3) {
+              whileChecking = events.filter(e => e.interimKind === "progress_update" || e.type === "answer").map(e => e.text);
+            }
+            return { exit_code: 0, stdout: "ok", stderr: "" };
+          } },
+          model: {
+            async nextTurn(request: any) {
+              const text = texts[turn++];
+              if (!text) return { text: "已确认消息投递被退回。", calls: [], outputSteps: [] };
+              const shell = { id: `read-${turn}`, name: "run_shell", args: { command: "pwd" } };
+              const calls = withChecklist && turn === 1 ? [shell, {
+                id: "plan", name: "update_task_list", args: { steps: [
+                  { id: "trace", title: "查调度", activeForm: "正在核对调度", status: "in_progress" },
+                  { id: "verify", title: "查投递", activeForm: "正在核对投递", status: "pending" },
+                ] },
+              }] : [shell];
+              if (["tool", "both", "duplicate"].includes(channel) && text === finding) {
+                assert.ok(request.tools.some((tool: any) => tool.name === "report_progress"));
+                const message = channel === "both" ? otherFinding : finding;
+                const batch = [...calls, { id: "news", name: "report_progress", args: { message } }];
+                return { text: channel === "tool" ? "" : "[milestone] " + finding, calls: batch, outputSteps: batch.map(c => ({ type: "function_call", ...c })) };
+              }
+              return { text, calls, outputSteps: calls.map(c => ({ type: "function_call", ...c })) };
+            },
+            async summarizeTurn(req: any) {
+              const proposed = req.input[0].content[0].text;
+              let chat = proposed.includes("1. " + finding) || proposed.includes("1. " + otherFinding);
+              if (proposed.includes("1. " + paraphrase)) {
+                checkedDuplicateWithContext = proposed.includes(finding);
+                chat = !checkedDuplicateWithContext;
+              }
+              return { text: JSON.stringify({ summary: "正在核查提醒记录", chat: Number(chat) }) };
+            },
+          },
+        },
+      });
+      assert.ok(checkedDuplicateWithContext);
+      assert.deepEqual(whileChecking, expected);
+      assert.deepEqual(visible(), expected);
+      assert.ok(events.findIndex(e => e.text === finding) < events.findIndex(e => e.type === "answer"));
+    } finally { cleanup(); }
+  });
+}
+
+test("only an explicitly proposed milestone survives a summary model outage", async () => {
+  const candidate = "调度已确认。任务已按时执行，正在追查投递。";
+  for (const markedMilestone of [true, false]) {
+    const result = await summarizeThinkingProgress({
+      candidate, markedMilestone,
+      model: { async summarizeTurn() { throw new Error("offline"); } } as any,
+    });
+    assert.equal(result.chat, markedMilestone ? candidate : undefined);
+  }
+});
+
+test("unreadable helper verdict falls back to the main proposal while a valid no stays silent", async () => {
+  const candidate = "已核实调度正常。";
+  for (const [raw, expected] of [["", candidate], ['{"summary":', candidate],
+    ['{"summary":"正在复核调度记录","chat":0}', undefined]] as const) {
+    const result = await summarizeThinkingProgress({
+      candidate, markedMilestone: true,
+      model: { async summarizeTurn() { return { text: raw, usage: { output: 2 } }; } } as any,
+    });
+    assert.equal(result.chat, expected);
+    assert.equal(result.usage?.output, 2);
+  }
+});
+
+test("a public finding survives an adjacent sentence containing an internal tool name", async () => {
+  const result = await summarizeThinkingProgress({
+    candidate: "我将调用 report_progress。已确认提醒准时触发。我再用 read_file 查投递记录。", markedMilestone: true,
+    model: { async summarizeTurn() { return {text: '{"summary":"正在核实投递记录","chat":1}'}; } } as any,
+  });
+  assert.equal(result.chat, "已确认提醒准时触发。");
+});
+
+test("steering discards an approved finding that returns after the user changes tasks", async () => {
+  const { store, cleanup } = createTempEnv();
+  const control = createControl();
+  const candidate = "原任务已经定位到发送环节。";
+  const events: any[] = [];
+  let release!: () => void;
+  const holdVerdict = new Promise<void>(resolve => { release = resolve; });
+  let reviewing = false;
+  let turn = 0;
+  try {
+    await runTask({
+      sessionId: store.createSession({ title: "Steer" }).id, control, userText: "排查提醒。",
+      deps: { store, config: { settleMs: 0 }, emit: (e: any) => events.push(e),
+        executor: { async call() {
+          if (turn === 2 && reviewing) { control.steer("先回答我另一个问题。"); release(); }
+          await new Promise(resolve => setImmediate(resolve));
+          return { exit_code: 0, stdout: "ok" };
+        } },
+        model: {
+          async nextTurn() {
+            if (++turn > 2) return { text: "好的，新问题已处理。", calls: [], outputSteps: [] };
+            const call = { id: String(turn), name: "run_shell", args: { command: "pwd" } };
+            return { text: turn === 1 ? "我先检查提醒。" : "[milestone] " + candidate,
+              calls: [call], outputSteps: [{ type: "function_call", ...call }] };
+          },
+          async summarizeTurn(req: any) {
+            if (req.input[0].content[0].text.includes(candidate)) { reviewing = true; await holdVerdict; }
+            return { text: '{"summary":"正在排查投递记录","chat":1}' };
+          },
+        },
+      },
+    });
+    assert.ok(reviewing);
+    assert.ok(events.some(e => e.type === "answer" && e.text.includes("新问题")));
+    assert.ok(!events.some(e => e.interimKind === "progress_update" && e.text === candidate));
+  } finally { release(); cleanup(); }
 });
 
 test("thinking summaries preserve complete phrases up to 15 characters and shorten longer output cleanly", () => {
@@ -917,7 +1119,7 @@ test("silence alone, boilerplate and ungrounded model output cannot create chat 
     ["我再检查另一个文件。", new Error("unavailable")],
   ] as const) {
     const result = await summarizeThinkingProgress({
-      candidate, sinceLastVisibleMs: 60_000, visibleCount: 1, calls: [{ name: "read_file" }],
+      candidate, calls: [{ name: "read_file" }],
       model: { async summarizeTurn() {
         if (reply instanceof Error) throw reply;
         return { text: typeof reply === "string" ? reply : JSON.stringify(reply) };
@@ -1012,10 +1214,9 @@ for (const scenario of ["routine", "milestone", "late"] as const) {
   });
 }
 
-test("slow utility work coalesces intermediate steps and drops a superseded milestone", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+test("slow utility work coalesces routine action labels and reviews the next proposed milestone", async () => {
   const { store, cleanup } = createTempEnv();
-  const candidates = ["已核实第一项配置。", "我再检查第二项配置。", "已定位最后一项错误。"];
+  const candidates = ["已核实第一项配置。", "", "已定位最后一项错误。"];
   const requests: string[] = [];
   const events: any[] = [];
   let release!: () => void;
@@ -1029,9 +1230,9 @@ test("slow utility work coalesces intermediate steps and drops a superseded mile
         model: {
           async nextTurn() {
             const text = candidates[step++];
-            if (!text) return { text: "检查结束。", thoughts: [], calls: [], outputSteps: [] };
+            if (text === undefined) return { text: "检查结束。", thoughts: [], calls: [], outputSteps: [] };
             const call = { id: `step${step}`, name: "run_shell", args: { command: "pwd" } };
-            return { text: "[milestone] " + text, thoughts: [], calls: [call], outputSteps: [{ type: "function_call", ...call }] };
+            return { text: step === 2 ? text : "[milestone] " + text, thoughts: [], calls: [call], outputSteps: [{ type: "function_call", ...call }] };
           },
           async summarizeTurn(args: any) {
             const input = args.input[0].content[0].text;
@@ -1042,7 +1243,6 @@ test("slow utility work coalesces intermediate steps and drops a superseded mile
         } as any,
         executor: { async call() {
           if (step === 3) {
-            t.mock.timers.tick(16000);
             release();
             await new Promise(resolve => setImmediate(resolve));
           }

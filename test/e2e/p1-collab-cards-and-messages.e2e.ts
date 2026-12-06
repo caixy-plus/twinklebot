@@ -789,6 +789,7 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       // Test send_file deliverable card + missing file disabled state
       const delivFile = path.join(ws.workspaceDir, "deliverable-demo.txt");
       fs.writeFileSync(delivFile, "deliverable-payload", "utf8");
+      const cardSelector = '.msg-file-card:has(.msg-file-title[title="deliverable-demo.txt"])';
 
       let step = 0;
       ws.mockLlm.setHandler(async ({ body }) => {
@@ -805,7 +806,9 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       });
       await chrome!.typeText("#message-input", "发送附件并回传产物", { clear: true });
       await chrome!.pressKey("Enter");
-      await chrome!.waitFor(`Boolean(document.querySelector('.msg-file-card'))`, 8000);
+      await chrome!.waitFor(`Boolean(document.querySelector(${JSON.stringify(cardSelector)}))`, 8000);
+      await chrome!.waitFor(`document.querySelector('#event-stream')?.textContent.includes('文件已投递')`);
+      assert.equal(await chrome!.evalJs(`document.querySelectorAll(${JSON.stringify(cardSelector)}).length`), 1);
       ws.mockLlm.setHandler(undefined);
 
       const metaRes: any = await (await fetch(`${ws.baseUrl}/api/files/meta?path=${encodeURIComponent(delivFile)}`)).json();
@@ -839,7 +842,7 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       // Delete BOTH the original deliverable file and any staged copy inside Bot workspace & reload to verify FileAttachmentCard renders disabled state (.msg-file-btn.is-disabled)!
       const stagedPath = await chrome!.evalJs<string>(
         `(() => {
-          const btn = document.querySelector('.msg-file-card .msg-file-btn');
+          const btn = document.querySelector(${JSON.stringify(cardSelector + ' .msg-file-btn')});
           const href = btn?.getAttribute('href') || '';
           try { return new URL(href, location.origin).searchParams.get('path') || ''; } catch { return ''; }
         })()`
@@ -847,7 +850,7 @@ test("P1 Suite 4: Group Coordinator, Cross-Bot Collab, Built-in Tools, Modular P
       if (fs.existsSync(delivFile)) fs.unlinkSync(delivFile);
       if (stagedPath && fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath);
       await chrome!.reload(true);
-      await chrome!.waitFor(`Boolean(document.querySelector('.msg-file-card .msg-file-btn.is-disabled'))`, 8000);
+      await chrome!.waitFor(`Boolean(document.querySelector(${JSON.stringify(cardSelector + ' .msg-file-btn.is-disabled')}))`, 8000);
     },
     { getChrome: () => chrome }
   );
