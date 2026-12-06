@@ -108,6 +108,7 @@ function parseCliArgs(argv) {
     if (arg.startsWith("--mode=")) opts.mode = arg.slice("--mode=".length);
     else if (arg.startsWith("--assets-dir=")) opts.assetsDir = arg.slice("--assets-dir=".length);
     else if (arg.startsWith("--assets-meta=")) opts.assetsMetaDir = arg.slice("--assets-meta=".length);
+    else if (arg === "--inherit-prompts") opts.inheritPrompts = true;
     else if (arg.startsWith("--base-manifest=")) opts.baseManifestPath = arg.slice("--base-manifest=".length);
     else if (arg.startsWith("--release-tag=")) opts.releaseTag = arg.slice("--release-tag=".length);
     else if (arg.startsWith("--release-notes=")) opts.releaseNotes = arg.slice("--release-notes=".length);
@@ -352,6 +353,7 @@ export async function buildOtaPackages({
   assetsDir = process.env.RELEASE_ASSETS_DIR || "",
   assetsMetaDir = process.env.RELEASE_ASSETS_META_DIR || "",
   baseManifestPath = process.env.BASE_MANIFEST_PATH || "",
+  inheritPrompts = false,
   releaseTag = process.env.RELEASE_TAG || "",
   releaseNotes = process.env.RELEASE_NOTES || "",
   releaseUrl = "",
@@ -393,6 +395,15 @@ export async function buildOtaPackages({
   }
 
   try {
+    const inheritedPrompts = inheritPrompts ? baseManifest?.bundles?.prompts : undefined;
+    if (inheritPrompts && normalizedMode !== "ota-only") {
+      throw new Error("--inherit-prompts is only supported in ota-only mode");
+    }
+    if (inheritPrompts && (inheritedPrompts?.target !== "prompts" ||
+        !inheritedPrompts.promptBuild || !inheritedPrompts.bundleUrl || !inheritedPrompts.sha256)) {
+      throw new Error("Cannot inherit prompts without a previous prompt bundle");
+    }
+
     if (normalizedMode === "prompt-only") {
       const promptStage = path.join(stageRoot, "prompts");
       const promptResult = await buildPromptOtaPackage({
@@ -525,12 +536,18 @@ export async function buildOtaPackages({
     const resolvedReleaseUrl =
       releaseUrl || `https://github.com/${repo}/releases/tag/${effectiveTag}`;
 
+    // Keep the separately applied prompt package compatible with cores that
+    // have yet to upgrade. The new core always embeds this checkout's prompts.
     const promptResult = await buildPromptOtaPackage({
-      outDir: resolvedOut,
+      outDir: inheritPrompts ? stageRoot : resolvedOut,
       releaseTag: effectiveTag,
       githubRepo: repo,
       stageDir: promptStage,
     });
+    const promptBundle = inheritedPrompts ?? promptResult.bundleInfo;
+    if (inheritPrompts) {
+      fs.rmSync(path.join(resolvedOut, "twinklebot-prompts.tar.gz"), { force: true });
+    }
 
     let shellsBlock;
     let backendBlock;
@@ -626,7 +643,7 @@ export async function buildOtaPackages({
           : `TwinkleBot ${shellsMeta.desktopVersion} 全平台发布清单`),
       webBuild: mobileBuild.meta.webBuild,
       coreBuild: coreBuild.meta.coreBuild,
-      promptBuild: promptResult.meta.promptBuild,
+      promptBuild: promptBundle.promptBuild,
       shells: shellsBlock,
       backend: backendBlock,
       bundles: {
@@ -661,7 +678,7 @@ export async function buildOtaPackages({
           sizeBytes: mobilePkg.sizeBytes,
           requiredApiCapabilities: mobileBuild.meta.requiredApiCapabilities,
         },
-        prompts: promptResult.bundleInfo,
+        prompts: promptBundle,
       },
     };
 
@@ -676,7 +693,7 @@ export async function buildOtaPackages({
       desktopPkg,
       desktopCorePkg,
       mobilePkg,
-      promptPkg: promptResult.pkg,
+      promptPkg: inheritPrompts ? undefined : promptResult.pkg,
     };
   } finally {
     fs.rmSync(stageRoot, { recursive: true, force: true });

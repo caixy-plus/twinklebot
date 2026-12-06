@@ -5,7 +5,6 @@ vars:
   - task
   - hasMilestone
   - visibleCount
-  - silenceSeconds
   - firstCandidate
   - previousChatSnippet
   - excerpt

@@ -305,6 +305,49 @@ test("evaluateUpdateCompatibility decouples Desktop/Android/iOS shells, selects 
   assert.equal(nodeSupportsCapability("swarm-v2", lanDiag), false);
 });
 
+test("OTA can ship updated built-in prompts while retaining the previous standalone prompt bundle", async () => {
+  const { buildOtaPackages } = await import(
+    pathToFileURL(path.join(ROOT, "scripts", "build-ota-packages.mjs")).href
+  );
+  const tmpRoot = makeTempDir("ota-inherit-prompts-");
+  const baseManifestPath = path.join(tmpRoot, "previous.json");
+  const outDir = path.join(tmpRoot, "out");
+  const priorPrompts = {
+    target: "prompts",
+    schemaVersion: 1,
+    minCoreVersion: "1.0.0",
+    promptBuild: "20261116.010000-abcd123456",
+    contentHash: "abcd123456",
+    sha256: "a".repeat(64),
+    sizeBytes: 123,
+    bundleUrl: "https://github.com/caixy-plus/twinklebot/releases/download/ota-20261116.1/twinklebot-prompts.tar.gz",
+  };
+  try {
+    await assert.rejects(
+      buildOtaPackages({ mode: "ota-only", outDir, baseManifestPath, inheritPrompts: true }),
+      /Cannot inherit prompts without a previous prompt bundle/
+    );
+    fs.writeFileSync(baseManifestPath, JSON.stringify({ bundles: { prompts: priorPrompts } }));
+    const result = await buildOtaPackages({
+      mode: "ota-only", outDir, baseManifestPath, inheritPrompts: true, releaseTag: "ota-20261118.2",
+    });
+    assert.deepEqual(result.manifest.bundles.prompts, priorPrompts);
+    assert.equal(result.manifest.promptBuild, priorPrompts.promptBuild);
+    assert.equal(fs.existsSync(path.join(outDir, "twinklebot-prompts.tar.gz")), false);
+    assert.match(result.manifest.bundles.desktopCore.bundleUrl, /ota-20261118\.2\/twinklebot-core-desktop\.tar\.gz$/);
+
+    const coreDir = path.join(tmpRoot, "core");
+    extractTarGzSafely(path.join(outDir, "twinklebot-core-desktop.tar.gz"), coreDir);
+    const builtIn = path.join(coreDir, "prompts");
+    const builtInMeta = JSON.parse(fs.readFileSync(path.join(builtIn, "prompt-meta.json"), "utf8"));
+    assert.equal(compareWebBuild(builtInMeta.promptBuild, priorPrompts.promptBuild), 1);
+    const template = fs.readFileSync(path.join(builtIn, "auxiliary", "thinking-summarizer.md"), "utf8");
+    assert.doesNotMatch(template, /silenceSeconds/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 test("buildOtaPackages supports both full mode (per-OS SHA-256 asset scan) and ota-only mode (shell link inheritance)", async () => {
   const { buildOtaPackages } = await import(
     pathToFileURL(path.join(ROOT, "scripts", "build-ota-packages.mjs")).href
