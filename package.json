@@ -29,6 +29,7 @@
     "electron:pack:linux": "npm run build:ts && electron-builder --linux --dir --x64",
     "electron:dist": "npm run build:ts && electron-builder --mac dmg zip --publish never",
     "electron:dist:mac": "npm run build:ts && electron-builder --mac dmg zip --publish never",
+    "electron:release:mac": "bash scripts/package-macos-release.sh",
     "electron:dist:win": "npm run build:ts && electron-builder --win nsis zip --x64 --publish never",
     "electron:dist:linux": "npm run build:ts && electron-builder --linux AppImage tar.gz --x64 --publish never",
     "mobile:build:web": "npm run build:ts && APP_TARGET=mobile node scripts/build-web.mjs",

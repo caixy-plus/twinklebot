@@ -1316,6 +1316,16 @@ test("GitHub release and async shell refresh workflows keep WEB_BUILD_ID parity,
   const releaseYml = fs.readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
   const refreshYml = fs.readFileSync(path.join(ROOT, ".github", "workflows", "refresh-shell-installers.yml"), "utf8");
 
+  assert.match(releaseYml, /npm run electron:release:mac/);
+  assert.match(refreshYml, /WORKFLOW_SHA: \$\{\{\s*github\.workflow_sha\s*\}\}/);
+  assert.match(refreshYml, /git show "\$WORKFLOW_SHA:scripts\/package-macos-release\.sh"/);
+  assert.match(refreshYml, /bash "\$RUNNER_TEMP\/package-macos-release\.sh"/);
+  for (const workflow of [releaseYml, refreshYml]) {
+    for (const secret of ["MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "MAC_NOTARY_API_KEY", "MAC_NOTARY_KEY_ID", "MAC_NOTARY_ISSUER_ID"]) {
+      assert.ok(workflow.includes("secrets." + secret), `macOS release workflow must use ${secret}`);
+    }
+  }
+
   // release.yml: async refresh input/dispatch, WEB_BUILD_ID in full builders, and same-repo GITHUB_TOKEN guard
   assert.match(releaseYml, /refresh_installers:/);
   assert.match(releaseYml, /gh workflow run refresh-shell-installers\.yml/);

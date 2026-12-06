@@ -145,19 +145,26 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Package signed macOS installers
+      - name: Load macOS packaging script from the workflow revision
+        if: matrix.platform == 'macos'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
+          git show "$WORKFLOW_SHA:scripts/package-macos-release.sh" > "$RUNNER_TEMP/package-macos-release.sh"
+
+      - name: Package and notarize macOS installers
         if: matrix.platform == 'macos'
         env:
           WEB_BUILD_ID: ${{ needs.prepare.outputs.web_build_id }}
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          MAC_NOTARY_API_KEY: ${{ secrets.MAC_NOTARY_API_KEY }}
+          MAC_NOTARY_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
+          MAC_NOTARY_ISSUER_ID: ${{ secrets.MAC_NOTARY_ISSUER_ID }}
         run: |
           test -n "$CSC_LINK" && test -n "$CSC_KEY_PASSWORD" || exit 1
-          npm run electron:dist:mac -- --config.forceCodeSigning=true
-          for app in dist/mac*/TwinkleBot.app; do
-            codesign --verify --deep --strict "$app"
-            codesign --verify -R='anchor apple generic and identifier "com.twinklebot.desktop" and certificate leaf[subject.OU] = "PU2Y2C2PT8" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
-          done
+          bash "$RUNNER_TEMP/package-macos-release.sh"
 
       - name: Package Electron desktop application (${{ matrix.platform }})
         if: matrix.platform != 'macos'
