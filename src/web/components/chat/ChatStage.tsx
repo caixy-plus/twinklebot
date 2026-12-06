@@ -103,6 +103,7 @@ export function ChatStage({
 
   const [isDragOver, setIsDragOver] = useState(false);
   const eventStreamRef = useRef<HTMLDivElement | null>(null);
+  const scrollIndicatorRef = useRef<HTMLDivElement | null>(null);
   const closeExchangeSheet = () =>
     setState((prev) => ({
       botExchangeSheet: { ...prev.botExchangeSheet, open: false },
@@ -112,7 +113,7 @@ export function ChatStage({
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const newChatInputRef = useRef<HTMLInputElement | null>(null);
 
-  useChatScrollPin(eventStreamRef, composerWrapRef);
+  useChatScrollPin(eventStreamRef, composerWrapRef, scrollIndicatorRef);
 
   const prevSessionLoadingRef = useRef(sessionLoading);
   useIsomorphicLayoutEffect(() => {
@@ -847,6 +848,8 @@ export function ChatStage({
           })
         )}
       </div>
+
+      <div ref={scrollIndicatorRef} className="chat-scroll-indicator" aria-hidden="true" />
 
       {/* Floating Scroll-to-Bottom Pill */}
       <button

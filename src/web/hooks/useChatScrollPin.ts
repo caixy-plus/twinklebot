@@ -5,7 +5,8 @@ import { getState, runtimeRefs, setState, useStore } from "../state/store.js";
 
 export function useChatScrollPin(
   eventStreamRef: RefObject<HTMLDivElement | null>,
-  composerWrapRef: RefObject<HTMLDivElement | null>
+  composerWrapRef: RefObject<HTMLDivElement | null>,
+  scrollIndicatorRef: RefObject<HTMLDivElement | null>
 ) {
   const streamCount = useStore((s) => s.streamItems.length);
   const lastStreamItem = useStore((s) => s.streamItems[s.streamItems.length - 1]);
@@ -13,6 +14,7 @@ export function useChatScrollPin(
 
   useEffect(() => {
     const streamEl = eventStreamRef.current;
+    const indicator = scrollIndicatorRef.current;
     if (!streamEl) return;
 
     let touchStartY: number | null = null;
@@ -90,7 +92,24 @@ export function useChatScrollPin(
       }
     };
 
+    const updateScrollIndicator = () => {
+      const trackHeight = indicator?.clientHeight ?? 0;
+      if (!indicator || trackHeight === 0) return;
+      const { clientHeight, scrollHeight, scrollTop } = streamEl;
+      const scrollRange = scrollHeight - clientHeight;
+      if (scrollRange <= 0) {
+        indicator.style.removeProperty("--chat-scroll-thumb-height");
+        return;
+      }
+
+      const thumbHeight = Math.min(trackHeight, Math.max(24, trackHeight * clientHeight / scrollHeight));
+      const position = Math.max(0, Math.min(1, scrollTop / scrollRange));
+      indicator.style.setProperty("--chat-scroll-thumb-height", `${thumbHeight}px`);
+      indicator.style.setProperty("--chat-scroll-thumb-offset", `${position * (trackHeight - thumbHeight)}px`);
+    };
+
     const handleScroll = () => {
+      updateScrollIndicator();
       streamEl.classList.add("is-scrolling");
       window.clearTimeout(scrollIdleTimer);
       scrollIdleTimer = window.setTimeout(() => {
@@ -183,7 +202,7 @@ export function useChatScrollPin(
       }
       observer?.disconnect();
     };
-  }, [eventStreamRef, composerWrapRef]);
+  }, [eventStreamRef, composerWrapRef, scrollIndicatorRef]);
 
   useEffect(() => {
     if (getState().autoScrollPinned) {

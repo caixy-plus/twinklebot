@@ -1,11 +1,15 @@
 /* ==================== MESSAGE STREAM ==================== */
+.chat-stage {
+  --chat-scroll-thumb-fade: 360ms;
+}
+
 .event-stream {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
-  transition: scrollbar-color 360ms ease-out;
+  transition: scrollbar-color var(--chat-scroll-thumb-fade) ease-out;
   padding: calc(var(--stage-header-height, 54px) + 14px) 28px calc(var(--composer-bottom-height, 74px) + var(--scroll-btn-height, 32px) + 16px);
   scroll-padding-top: calc(var(--stage-header-height, 54px) + 14px);
   scroll-padding-bottom: calc(var(--composer-bottom-height, 74px) + 16px);
@@ -24,9 +28,13 @@
   scrollbar-color: auto;
 }
 
+.chat-scroll-indicator {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .event-stream {
-    transition: none;
+  .chat-stage {
+    --chat-scroll-thumb-fade: 0s;
   }
 }
 

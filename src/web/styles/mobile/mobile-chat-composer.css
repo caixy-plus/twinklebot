@@ -84,9 +84,40 @@
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
   overflow-x: hidden;
+  scrollbar-width: none;
   scroll-padding-top: calc(var(--stage-header-height) + 10px);
   scroll-padding-bottom: calc(var(--mobile-composer-bottom) + 10px);
   gap: 10px;
+}
+
+.event-stream::-webkit-scrollbar {
+  display: none;
+}
+
+.chat-scroll-indicator {
+  display: block;
+  position: absolute;
+  top: calc(var(--stage-header-height) + 4px);
+  right: calc(3px + var(--safe-right));
+  bottom: calc(var(--mobile-composer-bottom) + 4px);
+  width: 4px;
+  pointer-events: none;
+}
+
+.chat-scroll-indicator::after {
+  content: "";
+  display: block;
+  height: var(--chat-scroll-thumb-height, 0px);
+  transform: translateY(var(--chat-scroll-thumb-offset, 0px));
+  border-radius: 999px;
+  background: var(--text-muted);
+  opacity: 0;
+  transition: opacity var(--chat-scroll-thumb-fade) ease-out;
+}
+
+.event-stream.is-scrolling + .chat-scroll-indicator::after {
+  opacity: 1;
+  transition-duration: 0s;
 }
 
 .event-stream .confirm-card,
