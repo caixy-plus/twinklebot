@@ -19,6 +19,7 @@ export function useChatScrollPin(
     let userInteractingWithStream = false;
     let wheelInteractingUntil = 0;
     let programmaticScrollUntil = 0;
+    let scrollIdleTimer: number | undefined;
 
     const markProgrammaticScroll = (ms = 140) => {
       programmaticScrollUntil = Math.max(programmaticScrollUntil, Date.now() + ms);
@@ -90,6 +91,12 @@ export function useChatScrollPin(
     };
 
     const handleScroll = () => {
+      streamEl.classList.add("is-scrolling");
+      window.clearTimeout(scrollIdleTimer);
+      scrollIdleTimer = window.setTimeout(() => {
+        streamEl.classList.remove("is-scrolling");
+      }, 160);
+
       const s = getState();
       if (s.scrollPinGuardUntil && Date.now() < s.scrollPinGuardUntil) {
         if (!s.autoScrollPinned) {
@@ -157,6 +164,8 @@ export function useChatScrollPin(
     }
 
     return () => {
+      window.clearTimeout(scrollIdleTimer);
+      streamEl.classList.remove("is-scrolling");
       streamEl.removeEventListener("pointerdown", clearScrollPinGuard);
       streamEl.removeEventListener("touchstart", handleTouchStart);
       streamEl.removeEventListener("touchmove", handleTouchMove);
