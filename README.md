@@ -42,7 +42,7 @@
 - **Multi-Bot Workspace & Group Chats** — Starts with **Twinkle**, your main coordinator bot, and lets you create specialized assistants (researchers, coders, planners, and more) with custom avatars, isolated workspaces, and private or shared memory. Bring multiple bots together in a group chat and `@mention` them to collaborate on complex tasks.
 - **Bot's Computer & Your Computer** — Give your bots a safe, isolated Ubuntu desktop sandbox (powered by OrbStack on macOS, WSL2 on Windows, or cloud Linux) with a live preview pane and one-click **Take Control**. When needed, allow controlled shell/file actions on your own computer—or background macOS window automation via KimiCU—governed by clear approval rules.
 - **Rich Interactive Conversations** — Steer or stop a bot mid-turn without losing context, edit and resend earlier messages, quote replies, attach files, and interact with structured inline cards for choices, draft approvals, live HTML/SVG previews, secure credential entry, and file downloads.
-- **Bring Your Own Models with Smart Routing** — Connect **Google Gemini**, **OpenAI**, **DeepSeek**, or any OpenAI-compatible API. Automatic 3-tier smart routing (**Fast / Standard / Deep** + Image) picks the right model for each step, tracks token usage, and keeps costs under your chosen budget.
+- **Bring Your Own Models with Smart Routing** — Connect **Google Gemini**, **OpenAI**, **DeepSeek**, **MiniMax**, or any OpenAI-compatible API. Automatic 3-tier smart routing (**Fast / Standard / Deep** + Image) picks the right model for each step, tracks token usage, and keeps costs under your chosen budget.
 - **Everywhere You Work** — Run natively on **macOS, Windows, and Linux**, pair your **Android or iOS** phone over local Wi-Fi QR code or built-in remote relay, and connect **Feishu (Lark)** or **Telegram** bots that share the exact same conversation history, memory, and files.
 - **Skills Store, Encrypted Vault & Schedules** — Built-in web search, browser automation, desktop control, and AI image generation work out of the box. Install Feishu, Telegram, Email, KimiCU, or custom skills from the Skills Store, store sensitive passwords in an AES-256-GCM encrypted vault, schedule recurring tasks with Cron, and receive seamless OTA updates.
 
@@ -58,7 +58,7 @@ Connect email accounts, IM bots (Feishu / Telegram), macOS desktop automation, o
 </p>
 
 ### Multi-Provider Setup & 3-Tier Smart Routing
-Combine models from Gemini, OpenAI, DeepSeek, and custom endpoints, and assign them to Fast, Medium, Advanced, and Image tiers.
+Combine models from Gemini, OpenAI, DeepSeek, MiniMax, and custom endpoints, and assign them to Fast, Medium, Advanced, and Image tiers.
 
 <p align="center">
   <img src="docs/screenshots/models-routing.png" width="820" alt="TwinkleBot Models and Smart Routing" />
@@ -85,7 +85,7 @@ Prebuilt desktop installers and signed Android APKs are available on [GitHub Rel
 ### Desktop & Mobile App (Recommended)
 
 1. **Install**: Download the installer for your OS (or Android APK) from [Latest Release](https://github.com/caixy-plus/twinklebot/releases/latest).
-2. **Connect a Model**: Complete the quick onboarding wizard—or open **Settings → Models & Routing**—and add your Gemini, OpenAI, DeepSeek, or compatible API key.
+2. **Connect a Model**: Complete the quick onboarding wizard—or open **Settings → Models & Routing**—and add your Gemini, OpenAI, DeepSeek, MiniMax, or compatible API key.
 3. **Start Chatting**: Chat with **Twinkle**, create specialized bots, or enable **Bot's Computer** (via OrbStack on macOS or WSL2 Ubuntu on Windows) to let bots browse and run tools inside an isolated Linux desktop.
 
 ### Run from Source or CLI (`Node.js >= 22.13`)

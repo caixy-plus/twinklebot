@@ -2,7 +2,7 @@
 
 TwinkleBot is a personal assistant agent for desktop and mobile, with Grokbot as its product benchmark. Evaluate context management by how reliably it preserves user preferences, commitments, and unfinished tasks across conversations.
 
-Its multi-bot runtime orchestrates Gemini / Vertex AI / OpenAI / DeepSeek / OpenAI-compatible models with a local or cloud runtime, OrbStack / WSL2 / cloud Ubuntu XFCE sandbox (`:1`, 1440x900), and cross-platform Host Executor bridge.
+Its multi-bot runtime orchestrates Gemini / Vertex AI / OpenAI / DeepSeek / MiniMax / OpenAI-compatible models with a local or cloud runtime, OrbStack / WSL2 / cloud Ubuntu XFCE sandbox (`:1`, 1440x900), and cross-platform Host Executor bridge.
 
 ## Stack & Architecture
 

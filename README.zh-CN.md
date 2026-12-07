@@ -42,7 +42,7 @@
 - **多 Bot 协同与群聊工作台** — 默认配备主控助手 **Twinkle**，可按需创建研究员、代码审查、行程规划等专属 Bot；每个 Bot 拥有独立头像、工作区与记忆体系，并可在群聊中通过 `@提及` 自动协同完成复杂任务。
 - **Bot 的电脑 & 你的电脑** — 为 Bot 提供安全隔离的 Ubuntu 桌面沙箱（macOS 支持 OrbStack、Windows 支持 WSL2、云端支持 Linux），支持实时画面预览与一键**取得控制权**人工接管；也可在明确授权规则下操作宿主机文件与命令行，或在 macOS 上配合 KimiCU 进行后台窗口自动化。
 - **高交互对话体验** — 支持任务运行中随时**实时插话转向**或自然语言停止、消息就地编辑重发、划词引用回复、文件附件，以及多种内联交互卡片（快捷选择、草稿审批、HTML/SVG 实时预览、安全凭据录入与文件直下卡片）。
-- **自带密钥 & 三档智能路由** — 支持接入 **Google Gemini**、**OpenAI**、**DeepSeek** 及各类 OpenAI 兼容接口；内置 **Fast / Medium / Advanced** + 生图模型智能分级路由，兼顾响应速度、推理质量与预算控制，并统一统计用量与费用。
+- **自带密钥 & 三档智能路由** — 支持接入 **Google Gemini**、**OpenAI**、**DeepSeek**、**MiniMax** 及各类 OpenAI 兼容接口；内置 **Fast / Medium / Advanced** + 生图模型智能分级路由，兼顾响应速度、推理质量与预算控制，并统一统计用量与费用。
 - **全平台多端无缝触达** — 原生覆盖 **macOS、Windows、Linux** 桌面端与 **Android / iOS** 移动端（支持局域网扫码配对与内置外网中继），并可接入 **飞书（Feishu）** 与 **Telegram**，跨端共享同一套对话历史、记忆与文件。
 - **技能商店、加密保险库与定时调度** — 开箱即用网页搜索、浏览器自动化、桌面控制与 AI 生图；通过技能商店一键启用飞书、Telegram、邮箱、KimiCU 或自定义技能；支持 AES-256-GCM 加密保险库、标准 Cron 定时任务与 Core + Web OTA 热更新。
 
@@ -58,7 +58,7 @@
 </p>
 
 ### 多模型接入与三档智能路由
-自由组合 Gemini、OpenAI、DeepSeek 与自定义端点，为轻量对话、主力执行、深度推理和图像生成分别绑定最合适的模型。
+自由组合 Gemini、OpenAI、DeepSeek、MiniMax 与自定义端点，为轻量对话、主力执行、深度推理和图像生成分别绑定最合适的模型。
 
 <p align="center">
   <img src="docs/screenshots/models-routing.png" width="820" alt="TwinkleBot 模型与智能路由设置" />
@@ -85,7 +85,7 @@
 ### 桌面端 / 移动端直接安装（推荐）
 
 1. **下载安装**：前往 [Latest Release](https://github.com/caixy-plus/twinklebot/releases/latest) 下载并安装对应平台的客户端。
-2. **接入模型**：在首次启动引导中——或打开「**设置 → 模型接入与路由**」——填写 Gemini、OpenAI、DeepSeek 或兼容接口的 API Key。
+2. **接入模型**：在首次启动引导中——或打开「**设置 → 模型接入与路由**」——填写 Gemini、OpenAI、DeepSeek、MiniMax 或兼容接口的 API Key。
 3. **开始使用**：与 **Twinkle** 对话、新建专属 Bot，或启用 **Bot 的电脑**（macOS 配合 OrbStack / Windows 配合 WSL2 Ubuntu），让助手在独立沙箱中安全浏览网页与执行命令。
 
 ### 从源码运行与命令行模式（`Node.js >= 22.13`）
