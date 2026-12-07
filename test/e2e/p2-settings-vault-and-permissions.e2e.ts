@@ -757,6 +757,7 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
       await chrome!.waitFor(`document.querySelector('#apps-modal-backdrop')?.hidden`, 4000);
 
       // 3. Capability gate: hide #prompt-store-skills-section when prompt-ota-v1 is absent
+      const legacyAppVersion = "1.0.1";
       const legacyProxy = http.createServer(async (req, res) => {
         if ((req.url || "").startsWith("/api/events")) {
           res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -767,6 +768,7 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
           const up = await fetch(`${ws.baseUrl}${req.url || "/"}`, { method: req.method || "GET" });
           if ((req.url || "").startsWith("/api/system/diagnostics")) {
             const d: any = await up.json();
+            d.appVersion = legacyAppVersion;
             d.apiCapabilities = (d.apiCapabilities || []).filter((c: string) => c !== "prompt-ota-v1");
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify(d));
@@ -787,9 +789,15 @@ test("P2 Suite 7: Settings General, Compression, Computer/Permissions, Vault, Di
       try {
         await chrome!.navigate(`http://127.0.0.1:${legacyProxyPort}`);
         await chrome!.waitFor(`document.querySelector('#account-usage-pct')?.textContent?.includes('tok')`, 8000);
+        await openSettingsTab("updates");
+        await chrome!.waitFor(
+          `document.querySelector('#diag-version-line')?.textContent?.includes(${JSON.stringify(`v${legacyAppVersion}`)})`,
+          8000
+        );
+        await chrome!.click("#close-settings-modal-btn");
+        await chrome!.waitFor(`document.querySelector('#settings-modal-backdrop')?.hidden === true`);
         await chrome!.click("#connect-apps-btn");
         await chrome!.waitFor(`!document.querySelector('#apps-modal-backdrop')?.hidden`, 5000);
-        await new Promise((r) => setTimeout(r, 150));
         const hasPromptStore = await chrome!.evalJs<boolean>(
           `Boolean(document.querySelector('#prompt-store-skills-section'))`
         );
