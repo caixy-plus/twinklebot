@@ -88,6 +88,7 @@ import {
   type RouteTier,
 } from "./router.js";
 import { isSimpleFollowUp, isTrivialChat, planRoute } from "./route-planner.js";
+import { formatErrorWithCause } from "./providers/transport-errors.js";
 import {
   createRouteRuntime,
   beginStep,
@@ -2547,8 +2548,8 @@ async function runTaskInner({
           stepNo -= 1;
           continue;
         }
+        const safeErrMsg = scrubTurnSecretsInText(formatErrorWithCause(err));
         if (!skipHistorySave) {
-          const safeErrMsg = scrubTurnSecretsInText(err?.message || "unknown error");
           history.push({
             type: "model_output",
             content: [
@@ -2563,9 +2564,9 @@ async function runTaskInner({
         if (smart?.runtime) {
           smart.runtime.errorsTotal = (smart.runtime.errorsTotal || 0) + 1;
         }
-        emitTagged({ type: "error", message: scrubTurnSecretsInText(err.message) });
+        emitTagged({ type: "error", message: safeErrMsg });
         setStatus("error");
-        return { status: "error", text: scrubTurnSecretsInText(err.message) };
+        return { status: "error", text: safeErrMsg };
       } finally {
         ctrl.setStepAbort(null);
       }

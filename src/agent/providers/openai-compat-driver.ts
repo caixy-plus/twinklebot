@@ -12,6 +12,7 @@ import {
 } from "../router.js";
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
 import { inferImageMimeType, parseToolArguments } from "./gemini-driver.js";
+import { isTransientProviderError } from "./transport-errors.js";
 
 export class OpenAiImageReferenceError extends Error {}
 
@@ -622,25 +623,6 @@ export function createOpenAiCompatDriver({
     return undefined;
   }
 
-  function isTransientRetryableError(err: any): boolean {
-    if (!err || isContextOverflowError(err)) return false;
-    const msg = String(err?.message || err || "");
-    if (
-      /insufficient_quota|quota exceeded|out of budget|available balance|monthly usage limit|billing/i.test(
-        msg
-      )
-    ) {
-      return false;
-    }
-    const status = Number(err?.status ?? err?.statusCode ?? 0);
-    if (status === 429 || status === 408 || (status >= 500 && status <= 599)) {
-      return true;
-    }
-    return /econnreset|etimedout|epipe|socket hang up|other side closed|fetch failed|overloaded|server_busy|rate.?limit|too many requests|service.*unavailable|stream disconnected/i.test(
-      msg
-    );
-  }
-
   function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
     if (ms <= 0) return Promise.resolve();
     return new Promise((resolve, reject) => {
@@ -1123,14 +1105,20 @@ export function createOpenAiCompatDriver({
       const executeWithTransientRetry = async (
         targetModel: string,
         perCallTimeoutMs: number | undefined,
-        maxTransientRetries: number
+        maxTransientRetries: number,
+        failFastOnModelUnavailable = false
       ): Promise<ModelTurnResult> => {
         let attempt = 0;
         while (true) {
           try {
             return await executeSingleModel(targetModel, perCallTimeoutMs);
           } catch (err: any) {
-            if (signal?.aborted || attempt >= maxTransientRetries || !isTransientRetryableError(err)) {
+            if (
+              signal?.aborted ||
+              attempt >= maxTransientRetries ||
+              !isTransientProviderError(err) ||
+              (failFastOnModelUnavailable && isModelUnavailableError(err))
+            ) {
               throw err;
             }
             const baseDelay =
@@ -1145,9 +1133,9 @@ export function createOpenAiCompatDriver({
 
       const hasDistinctFallback = Boolean(fallbackModel && fallbackModel !== model);
       try {
-        // When a distinct fallback model exists, fail over immediately on unavailability;
-        // otherwise use short abort-aware exponential backoff for transient 429/5xx/network drops.
-        return await executeWithTransientRetry(model, callTimeoutMs, hasDistinctFallback ? 0 : 2);
+        // When a distinct fallback model exists, fail over immediately on model-unavailability errors;
+        // otherwise retry transient network/stream drops (e.g. `fetch failed`, `terminated`) before failing.
+        return await executeWithTransientRetry(model, callTimeoutMs, 2, hasDistinctFallback);
       } catch (err: any) {
         if (signal?.aborted) throw err;
         if (hasDistinctFallback && fallbackModel && isModelUnavailableError(err)) {

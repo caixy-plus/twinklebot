@@ -10,6 +10,8 @@ import {
   createMiniMaxBusinessError,
   openAiResponseToTurn,
 } from "../src/agent/providers/openai-compat-driver.js";
+import { createOpenAiResponsesDriver } from "../src/agent/providers/openai-responses-driver.js";
+import { formatErrorWithCause } from "../src/agent/providers/transport-errors.js";
 import {
   accumulateSessionUsagePatch,
   buildSessionCostSummary,
@@ -390,4 +392,158 @@ test("minimax pricing uses CNY rates with cache-read pricing and 1M context", ()
   ] as any;
   assert.equal(getProviderBillingCurrency(providers[0]), "CNY");
   assert.equal(inferProviderForModel("MiniMax-M4", providers).providerId, "mm-1");
+});
+
+test("minimax driver retries mid-stream SSE terminated errors with UND_ERR_SOCKET cause", async () => {
+  const enc = new TextEncoder();
+  let calls = 0;
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              enc.encode(`data: ${JSON.stringify({ model: "MiniMax-M4", choices: [{ delta: { reasoning_content: "partial" } }] })}\n\n`)
+            );
+            const cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+            controller.error(new TypeError("terminated", { cause }));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return sseResponse([
+        `data: ${JSON.stringify({ model: "MiniMax-M4", choices: [{ delta: { content: "stream recovered" }, finish_reason: "stop" }] })}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+    },
+  });
+
+  const turn = await driver.nextTurn({
+    model: "MiniMax-M4",
+    thinkingLevel: "high",
+    input: INPUT,
+  });
+  assert.equal(calls, 2);
+  assert.equal(turn.text, "stream recovered");
+});
+
+test("compat driver retries transient transport drops even with distinct fallbackModel while failing fast on 503", async () => {
+  const seenModels: string[] = [];
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    fetchImpl: async (_url: any, init: any) => {
+      const body = JSON.parse(init.body as string);
+      seenModels.push(body.model);
+      if (seenModels.length === 1) {
+        const cause = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+        throw new TypeError("fetch failed", { cause });
+      }
+      if (seenModels.length === 2) {
+        throw new TypeError("terminated");
+      }
+      return jsonResponse({
+        model: body.model,
+        choices: [{ message: { role: "assistant", content: "primary recovered" } }],
+      });
+    },
+  });
+
+  const turn = await driver.nextTurn({
+    model: "MiniMax-M3.1-Flash",
+    fallbackModel: "MiniMax-M4",
+    thinkingLevel: "low",
+    input: INPUT,
+  });
+  assert.deepEqual(seenModels, ["MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash"]);
+  assert.equal(turn.text, "primary recovered");
+
+  // 503 / 2069 availability failures still fail over immediately without retrying primary
+  const failoverModels: string[] = [];
+  const failoverDriver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    fetchImpl: async (_url: any, init: any) => {
+      const body = JSON.parse(init.body as string);
+      failoverModels.push(body.model);
+      if (body.model === "MiniMax-M3.1-Flash") {
+        return jsonResponse({ error: { message: "overloaded" } }, 503);
+      }
+      return jsonResponse({
+        model: "MiniMax-M4",
+        choices: [{ message: { role: "assistant", content: "fallback ok" } }],
+      });
+    },
+  });
+
+  const failoverTurn = await failoverDriver.nextTurn({
+    model: "MiniMax-M3.1-Flash",
+    fallbackModel: "MiniMax-M4",
+    thinkingLevel: "low",
+    input: INPUT,
+  });
+  assert.deepEqual(failoverModels, ["MiniMax-M3.1-Flash", "MiniMax-M4"]);
+  assert.equal(failoverTurn.text, "fallback ok");
+});
+
+test("openai responses driver retries terminated and fetch failed even with distinct fallbackModel", async () => {
+  const seenModels: string[] = [];
+  const driver = createOpenAiResponsesDriver({
+    apiKey: "sk-oa",
+    baseUrl: "https://api.openai.com/v1",
+    fetchImpl: async (_url: any, init: any) => {
+      const body = JSON.parse(init.body as string);
+      seenModels.push(body.model);
+      if (seenModels.length === 1) {
+        throw new TypeError("terminated");
+      }
+      if (seenModels.length === 2) {
+        const cause = Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" });
+        throw new TypeError("fetch failed", { cause });
+      }
+      return jsonResponse({
+        model: body.model,
+        output: [{ type: "message", content: [{ type: "output_text", text: "responses recovered" }] }],
+        usage: { input_tokens: 10, output_tokens: 5 },
+      });
+    },
+  });
+
+  const turn = await driver.nextTurn({
+    model: "gpt-6-luna",
+    fallbackModel: "gpt-6.2-sol",
+    thinkingLevel: "low",
+    input: INPUT,
+  });
+  assert.deepEqual(seenModels, ["gpt-6-luna", "gpt-6-luna", "gpt-6-luna"]);
+  assert.equal(turn.text, "responses recovered");
+});
+
+test("formatErrorWithCause surfaces nested codes/messages, deduplicates, and handles cycles", () => {
+  const cause = Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" });
+  const err = new TypeError("fetch failed", { cause });
+  assert.equal(
+    formatErrorWithCause(err),
+    "fetch failed (UND_ERR_CONNECT_TIMEOUT: Connect Timeout Error)"
+  );
+
+  const dupErr = new TypeError("fetch failed", { cause: new Error("fetch failed") });
+  assert.equal(formatErrorWithCause(dupErr), "fetch failed");
+
+  const plainErr = new Error("plain failure");
+  assert.equal(formatErrorWithCause(plainErr), "plain failure");
+
+  const cyclicA: any = new Error("terminated");
+  const cyclicB: any = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET", cause: cyclicA });
+  cyclicA.cause = cyclicB;
+  assert.equal(formatErrorWithCause(cyclicA), "terminated (UND_ERR_SOCKET: other side closed)");
 });
