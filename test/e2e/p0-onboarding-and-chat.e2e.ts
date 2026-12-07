@@ -77,6 +77,7 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
     },
     async ({ setEvidence }) => {
       await chrome!.navigate(ws.baseUrl);
+      assert.equal(await chrome!.evalJs("navigator.languages[0]"), "zh-CN");
       await chrome!.waitFor(`!document.querySelector('#onboarding-overlay')?.hidden`);
       await chrome!.waitFor(`Boolean(document.querySelector('#pinned-primary-bot'))`);
 

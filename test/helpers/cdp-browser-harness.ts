@@ -860,6 +860,7 @@ async function attachPageTarget(
 export async function launchHeadlessChrome(opts: {
   chromeBin?: string;
   headed?: boolean;
+  lang?: string;
   slowMoMs?: number;
 } = {}): Promise<HeadlessChromeSession> {
   const chromeBin = opts.chromeBin || findChromeBinary();
@@ -878,13 +879,21 @@ export async function launchHeadlessChrome(opts: {
     (Number.isFinite(envSlow) && envSlow >= 0 ? envSlow : headed ? 110 : 0);
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-ui-chrome-"));
+  const lang = opts.lang || "zh-CN";
+  // Linux headless Chrome may ignore --lang when resolving navigator.languages.
+  const profileDir = path.join(userDataDir, "Default");
+  fs.mkdirSync(profileDir);
+  fs.writeFileSync(
+    path.join(profileDir, "Preferences"),
+    JSON.stringify({ intl: { accept_languages: lang, selected_languages: lang } })
+  );
   const headlessLinux = !headed && process.platform === "linux";
   const chromeArgs = [
     ...(headed ? [] : ["--headless=new"]),
     "--no-sandbox",
     "--disable-dev-shm-usage",
     "--overscroll-history-navigation=0",
-    `--lang=${(opts as any).lang || "zh-CN"}`,
+    `--lang=${lang}`,
     "--use-gl=angle",
     "--use-angle=swiftshader",
     "--enable-unsafe-swiftshader",
