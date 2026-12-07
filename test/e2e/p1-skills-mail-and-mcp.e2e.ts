@@ -990,8 +990,18 @@ test("P1 Suite 5: Skills Store, Custom SKILL.md, Multi-Account Mail (IMAP/POP3/S
       await ensureAtWorkspace();
       const mcpScript = createMockMcpServerScript(ws.tmpDir);
 
-      // 1. Install kimi-cu pointing to a non-existent binary -> verify UI shows "未安装" / missing binary badge!
-      await fetch(`${ws.baseUrl}/api/skills/kimi-cu/install`, { method: "POST" });
+      // 1. Verify platform installation rules before testing a missing executable.
+      const install = await fetch(`${ws.baseUrl}/api/skills/kimi-cu/install`, { method: "POST" });
+      if (process.platform === "darwin") {
+        assert.equal(install.status, 200);
+      } else {
+        assert.equal(install.status, 400);
+        assert.equal((await install.json()).code, "UNSUPPORTED_PLATFORM");
+        const installedSkills = ws.store.readSettings().installedSkills || [];
+        assert.ok(!installedSkills.includes("kimi-cu"));
+        // Restore an installation from another host to exercise its custom MCP configuration.
+        ws.store.writeSettings({ installedSkills: [...installedSkills, "kimi-cu"] });
+      }
       await fetch(`${ws.baseUrl}/api/settings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
