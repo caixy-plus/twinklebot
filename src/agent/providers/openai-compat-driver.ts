@@ -75,6 +75,80 @@ function mapDeepSeekThinkingToReasoningEffort(thinkingLevel: string): string {
   }
 }
 
+type MiniMaxModelKind = "adaptive" | "toggleable" | "unknown";
+
+/**
+ * MiniMax M4 / M3.1-Flash force adaptive thinking and reject `disabled` / `none` with HTTP 400;
+ * M3 ignores `reasoning_effort` but accepts `thinking.type = "disabled"`.
+ */
+function classifyMiniMaxModel(model = ""): MiniMaxModelKind {
+  const m = String(model || "").trim().toLowerCase();
+  if (/^minimax-m4/.test(m) || /^minimax-m3\.1/.test(m)) return "adaptive";
+  if (/^minimax-m3(?![.\d])/.test(m)) return "toggleable";
+  return "unknown";
+}
+
+function mapMiniMaxThinking(
+  thinkingLevel: string,
+  kind: MiniMaxModelKind
+): { effort?: string; thinking?: { type: "disabled" } } {
+  const lvl = String(thinkingLevel || "").trim().toLowerCase();
+  if (kind === "toggleable") {
+    return lvl === "none" || lvl === "off" ? { thinking: { type: "disabled" } } : {};
+  }
+  if (kind !== "adaptive") return {};
+  if (lvl === "low" || lvl === "medium" || lvl === "high" || lvl === "xhigh" || lvl === "max") {
+    return { effort: lvl };
+  }
+  // "none" / "minimal" / unknown levels fall back to the lowest supported effort
+  // instead of disabling thinking, which MiniMax rejects.
+  return { effort: "low" };
+}
+
+const MINIMAX_TRANSIENT_CODES = new Set([1000, 1001, 1024, 1033, 2064, 2066]);
+const MINIMAX_RATE_LIMIT_CODES = new Set([1002, 2045, 2046, 2047, 2062]);
+const MINIMAX_MODEL_UNAVAILABLE_CODES = new Set([2022, 2061, 2068, 2069]);
+const MINIMAX_AUTH_CODES = new Set([1004, 2049]);
+const MINIMAX_BALANCE_CODES = new Set([1008, 2053, 2067]);
+
+/**
+ * MiniMax reports business failures inside `base_resp` with HTTP 200, so they must be
+ * normalized into thrown errors that the existing retry / fallback classifiers understand.
+ */
+export function createMiniMaxBusinessError(baseResp: any): any | null {
+  const code = Number(baseResp?.status_code);
+  if (!Number.isFinite(code) || code === 0) return null;
+  const detail = String(baseResp?.status_msg || "").trim();
+  const suffix = detail ? ` (${detail})` : "";
+  const err: any = new Error(`MiniMax ${code}: 请求失败${suffix}`);
+  err.minimaxCode = code;
+  if (MINIMAX_RATE_LIMIT_CODES.has(code)) {
+    err.status = 429;
+    err.message = `MiniMax ${code}: rate limit exceeded${suffix}`;
+  } else if (MINIMAX_TRANSIENT_CODES.has(code)) {
+    err.status = 503;
+    err.message = `MiniMax ${code}: service unavailable${suffix}`;
+  } else if (code === 1039) {
+    err.status = 400;
+    err.message = `MiniMax ${code}: token limit exceeded${suffix}`;
+  } else if (MINIMAX_MODEL_UNAVAILABLE_CODES.has(code)) {
+    err.status = 404;
+    err.message = `MiniMax ${code}: model does not exist or is not supported${suffix}`;
+  } else if (MINIMAX_AUTH_CODES.has(code)) {
+    err.status = 401;
+    err.message = `MiniMax ${code}: invalid api key${suffix}`;
+  } else if (MINIMAX_BALANCE_CODES.has(code)) {
+    err.status = 402;
+    err.message = `MiniMax ${code}: insufficient balance${suffix}`;
+  } else if (code === 2013 || code === 2014) {
+    err.status = 400;
+    err.httpRequestRejected = true;
+  } else {
+    err.status = 400;
+  }
+  return err;
+}
+
 function convertToolsToOpenAi(tools: any[] | undefined) {
   if (!Array.isArray(tools) || tools.length === 0) return undefined;
   return tools
@@ -389,7 +463,8 @@ export function canonicalToOpenAiMessages(
 export function openAiResponseToTurn(
   json: any,
   requestedModel = "",
-  replayRoute?: string
+  replayRoute?: string,
+  opts: { extractThinkTags?: boolean } = {}
 ): ModelTurnResult {
   const choice = json?.choices?.[0];
   const msg = choice?.message || {};
@@ -416,6 +491,20 @@ export function openAiResponseToTurn(
       .filter((p: any) => p && typeof p.text === "string")
       .map((p: any) => p.text)
       .join("");
+  }
+  // MiniMax gateways that ignore `reasoning_split` inline thinking as <think> tags;
+  // lift them back into thoughts so reasoning never leaks into the visible answer.
+  if (!reasoningText && opts.extractThinkTags && typeof msg.content === "string") {
+    const thinkBlocks: string[] = [];
+    text = text.replace(/<think>([\s\S]*?)<\/think>/gi, (_full, inner: string) => {
+      const t = String(inner || "").trim();
+      if (t) thinkBlocks.push(t);
+      return "";
+    });
+    for (const t of thinkBlocks) {
+      thoughts.push(t);
+      outputSteps.push({ type: "thought", text: t });
+    }
   }
   text = text.trim();
   if (text) {
@@ -638,6 +727,8 @@ export function createOpenAiCompatDriver({
         err.status = chunk.error?.code || 500;
         throw err;
       }
+      const miniMaxErr = createMiniMaxBusinessError(chunk?.base_resp);
+      if (miniMaxErr) throw miniMaxErr;
       if (chunk?.model) resolvedModel = String(chunk.model);
       if (chunk?.usage && typeof chunk.usage === "object") {
         usage = chunk.usage;
@@ -824,6 +915,8 @@ export function createOpenAiCompatDriver({
       } catch {
         parsed = null;
       }
+      const miniMaxErr = createMiniMaxBusinessError(parsed?.base_resp);
+      if (miniMaxErr) throw miniMaxErr;
       return parsed || {};
     } finally {
       if (idleTimer) clearTimeout(idleTimer);
@@ -877,6 +970,8 @@ export function createOpenAiCompatDriver({
         providerType === "deepseek" || cleanBase.toLowerCase().includes("deepseek");
       const isOfficialDeepSeek =
         providerType === "deepseek" && /^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(cleanBase);
+      const isMiniMaxEndpoint =
+        providerType === "minimax" || cleanBase.toLowerCase().includes("minimax");
 
       const executeSingleModel = async (
         targetModel: string,
@@ -886,11 +981,17 @@ export function createOpenAiCompatDriver({
         const replayRoute = policy.geminiToolSignatures ? JSON.stringify([providerId ?? "", cleanBase, targetModel]) : undefined;
         const messages = canonicalToOpenAiMessages(systemInstruction, input, replayRoute);
         const isOfficialV4 = isOfficialDeepSeek && /^deepseek-(?:flash|v4-(?:pro|flash|flash-vision-exp))$/i.test(targetModel);
-        const effort = isOfficialV4
-          ? mapDeepSeekThinkingToReasoningEffort(thinkingLevel)
-          : shouldAttachReasoningEffort(targetModel, providerType, mappedEffort)
-          ? mappedEffort
-          : "";
+        const miniMaxKind = isMiniMaxEndpoint ? classifyMiniMaxModel(targetModel) : "unknown";
+        const miniMaxThinking = isMiniMaxEndpoint
+          ? mapMiniMaxThinking(thinkingLevel, miniMaxKind)
+          : {};
+        const effort = isMiniMaxEndpoint
+          ? miniMaxThinking.effort || ""
+          : isOfficialV4
+            ? mapDeepSeekThinkingToReasoningEffort(thinkingLevel)
+            : shouldAttachReasoningEffort(targetModel, providerType, mappedEffort)
+              ? mappedEffort
+              : "";
         const isDeepSeekReasoning =
           isDeepSeekEndpoint &&
           effort !== "none" &&
@@ -906,19 +1007,29 @@ export function createOpenAiCompatDriver({
           prompt_cache_key: sessionCacheKey(policy, sessionId),
           stream: true,
           stream_options: { include_usage: true },
-          ...(openAiTools ? { tools: openAiTools, tool_choice: "auto" } : {}),
+          // MiniMax documents no `tool_choice` parameter (auto is the only behavior) and
+          // keeps thinking in `reasoning_content` only when `reasoning_split` is true.
+          ...(openAiTools
+            ? { tools: openAiTools, ...(isMiniMaxEndpoint ? {} : { tool_choice: "auto" }) }
+            : {}),
           ...(effort ? { reasoning_effort: effort } : {}),
+          ...(isMiniMaxEndpoint && miniMaxKind !== "unknown" ? { reasoning_split: true } : {}),
+          ...(miniMaxThinking.thinking ? { thinking: miniMaxThinking.thinking } : {}),
         };
 
         try {
           const json = await post("/chat/completions", payload, signal, perCallTimeoutMs);
-          return openAiResponseToTurn(json, targetModel, replayRoute);
+          return openAiResponseToTurn(json, targetModel, replayRoute, {
+            extractThinkTags: isMiniMaxEndpoint,
+          });
         } catch (err: any) {
           if (signal?.aborted || !err?.httpRequestRejected) throw err;
           if (payload.prompt_cache_key && err.rejectedCacheKey) {
             delete payload.prompt_cache_key;
             const json = await post("/chat/completions", payload, signal, perCallTimeoutMs);
-            return openAiResponseToTurn(json, targetModel, replayRoute);
+            return openAiResponseToTurn(json, targetModel, replayRoute, {
+              extractThinkTags: isMiniMaxEndpoint,
+            });
           }
           if (err?.status === 400 && payload.stream_options) {
             const msg = String(err.message || "");
@@ -936,7 +1047,9 @@ export function createOpenAiCompatDriver({
                   signal,
                   perCallTimeoutMs
                 );
-                return openAiResponseToTurn(json, targetModel, replayRoute);
+                return openAiResponseToTurn(json, targetModel, replayRoute, {
+            extractThinkTags: isMiniMaxEndpoint,
+          });
               } catch (retryErr: any) {
                 err = retryErr;
               }
@@ -958,7 +1071,9 @@ export function createOpenAiCompatDriver({
                 signal,
                 perCallTimeoutMs
               );
-              return openAiResponseToTurn(json, targetModel, replayRoute);
+              return openAiResponseToTurn(json, targetModel, replayRoute, {
+            extractThinkTags: isMiniMaxEndpoint,
+          });
             } catch (retryErr: any) {
               err = retryErr;
             }
@@ -976,7 +1091,30 @@ export function createOpenAiCompatDriver({
               signal,
               perCallTimeoutMs
             );
-            return openAiResponseToTurn(json, targetModel, replayRoute);
+            return openAiResponseToTurn(json, targetModel, replayRoute, {
+            extractThinkTags: isMiniMaxEndpoint,
+          });
+          }
+          if (
+            err?.status === 400 &&
+            (payload.reasoning_split || payload.thinking || payload.reasoning_effort) &&
+            (err?.minimaxCode === 2013 ||
+              /reasoning_split|thinking|reasoning_effort|参数/i.test(String(err.message || "")))
+          ) {
+            // Self-hosted / proxied MiniMax routes may reject the thinking controls; retry once without them.
+            const retryPayload = { ...payload };
+            delete retryPayload.reasoning_split;
+            delete retryPayload.thinking;
+            delete retryPayload.reasoning_effort;
+            const json = await post(
+              "/chat/completions",
+              retryPayload,
+              signal,
+              perCallTimeoutMs
+            );
+            return openAiResponseToTurn(json, targetModel, replayRoute, {
+              extractThinkTags: isMiniMaxEndpoint,
+            });
           }
           throw err;
         }

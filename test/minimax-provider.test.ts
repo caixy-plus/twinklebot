@@ -1,0 +1,319 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  PROVIDER_TYPES,
+  fetchProviderModels,
+  normalizeProvidersConfig,
+} from "../src/agent/providers/registry.js";
+import {
+  createOpenAiCompatDriver,
+  createMiniMaxBusinessError,
+  openAiResponseToTurn,
+} from "../src/agent/providers/openai-compat-driver.js";
+import {
+  estimateModelCost,
+  getModelPricing,
+  getProviderBillingCurrency,
+  inferProviderForModel,
+} from "../src/agent/pricing.js";
+import { getModelContextWindow } from "../src/shared/context-compression.js";
+import { isContextOverflowError } from "../src/agent/context.js";
+import { isModelUnavailableError } from "../src/agent/router.js";
+
+const TOOLS = [
+  {
+    name: "get_weather",
+    description: "Get weather",
+    parameters: {
+      type: "object",
+      properties: { location: { type: "string" } },
+      required: ["location"],
+    },
+  },
+];
+
+const INPUT = [{ type: "user_input", content: [{ type: "text", text: "hi" }] }];
+
+function jsonResponse(body: any, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function sseResponse(chunks: string[]): Response {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const ch of chunks) controller.enqueue(enc.encode(ch));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+test("minimax provider preset normalizes to the official CN endpoint with CNY billing", () => {
+  assert.ok(PROVIDER_TYPES.includes("minimax"));
+  const [entry] = normalizeProvidersConfig([{ id: "mm-1", type: "minimax", apiKey: "sk-mm" }], "");
+  assert.equal(entry.type, "minimax");
+  assert.equal(entry.name, "MiniMax");
+  assert.equal(entry.baseUrl, "https://api.minimax.cn/v1");
+  assert.equal(entry.billingCurrency, "CNY");
+  assert.deepEqual(entry.models, ["MiniMax-M4", "MiniMax-M3.1-Flash"]);
+});
+
+test("fetchProviderModels keeps only MiniMax text models and falls back to presets", async () => {
+  const remote = await fetchProviderModels(
+    { type: "minimax", apiKey: "sk-mm" },
+    {
+      fetchImpl: async () =>
+        jsonResponse({
+          data: [
+            { id: "MiniMax-M3" },
+            { id: "MiniMax-H3-Image" },
+            { id: "MiniMax-M3.1-Flash" },
+            { id: "MiniMax-M4" },
+            { id: "speech-2.8-hd" },
+          ],
+        }),
+    }
+  );
+  assert.equal(remote.ok, true);
+  assert.equal(remote.source, "remote");
+  assert.deepEqual(remote.models, ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]);
+
+  const fallback = await fetchProviderModels(
+    { type: "minimax", apiKey: "sk-mm" },
+    { fetchImpl: async () => jsonResponse({ error: { message: "not found" } }, 404) }
+  );
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.source, "fallback");
+  assert.deepEqual(fallback.models, ["MiniMax-M4", "MiniMax-M3.1-Flash"]);
+  assert.ok(fallback.warning);
+});
+
+test("minimax driver maps thinking levels without ever sending none / disabled", async () => {
+  const requests: any[] = [];
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    fetchImpl: async (_url: any, init: any) => {
+      requests.push(JSON.parse(init.body as string));
+      return jsonResponse({
+        model: "MiniMax-M4",
+        choices: [{ message: { role: "assistant", content: "ok" } }],
+        usage: { prompt_tokens: 10, completion_tokens: 2 },
+      });
+    },
+  });
+
+  await driver.nextTurn({ model: "MiniMax-M4", thinkingLevel: "none", tools: TOOLS, input: INPUT });
+  assert.equal(requests[0].reasoning_effort, "low");
+  assert.equal(requests[0].reasoning_split, true);
+  assert.equal(requests[0].thinking, undefined);
+  assert.equal(requests[0].tool_choice, undefined, "MiniMax documents no tool_choice parameter");
+  assert.ok(Array.isArray(requests[0].tools));
+  assert.equal(requests[0].prompt_cache_key, undefined, "MiniMax caches by prefix, not by cache key");
+
+  await driver.nextTurn({ model: "MiniMax-M4", thinkingLevel: "xhigh", input: INPUT });
+  assert.equal(requests[1].reasoning_effort, "xhigh");
+
+  await driver.nextTurn({ model: "MiniMax-M3.1-Flash", thinkingLevel: "medium", input: INPUT });
+  assert.equal(requests[2].reasoning_effort, "medium");
+
+  // M3 ignores reasoning_effort but may disable thinking entirely
+  await driver.nextTurn({ model: "MiniMax-M3", thinkingLevel: "none", input: INPUT });
+  assert.equal(requests[3].reasoning_effort, undefined);
+  assert.deepEqual(requests[3].thinking, { type: "disabled" });
+
+  // Self-hosted / unknown MiniMax routes get no thinking controls at all
+  await driver.nextTurn({ model: "MiniMax-M2.7", thinkingLevel: "high", input: INPUT });
+  assert.equal(requests[4].reasoning_effort, undefined);
+  assert.equal(requests[4].reasoning_split, undefined);
+  assert.equal(requests[4].thinking, undefined);
+});
+
+test("minimax driver retries transient base_resp errors and classifies the rest", async () => {
+  let calls = 0;
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return jsonResponse({ base_resp: { status_code: 1002, status_msg: "请求频率超限" } });
+      }
+      return jsonResponse({
+        model: "MiniMax-M4",
+        choices: [{ message: { role: "assistant", content: "recovered" } }],
+      });
+    },
+  });
+  const turn = await driver.nextTurn({ model: "MiniMax-M4", thinkingLevel: "low", input: INPUT });
+  assert.equal(calls, 2);
+  assert.equal(turn.text, "recovered");
+
+  const overflow = createMiniMaxBusinessError({ status_code: 1039, status_msg: "Token 超出限制" });
+  assert.equal(isContextOverflowError(overflow), true);
+
+  const missing = createMiniMaxBusinessError({ status_code: 2022, status_msg: "模型不存在" });
+  assert.equal(isModelUnavailableError(missing), true);
+
+  const balance = createMiniMaxBusinessError({ status_code: 1008, status_msg: "余额不足" });
+  assert.equal(isModelUnavailableError(balance), true);
+
+  assert.equal(createMiniMaxBusinessError({ status_code: 0, status_msg: "" }), null);
+  assert.equal(createMiniMaxBusinessError(undefined), null);
+});
+
+test("minimax driver falls back to the fallback model when the primary model is retired", async () => {
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    fetchImpl: async (_url: any, init: any) => {
+      const body = JSON.parse(init.body as string);
+      if (body.model === "MiniMax-M2.7") {
+        return jsonResponse({ base_resp: { status_code: 2069, status_msg: "模型已下线" } });
+      }
+      return jsonResponse({
+        model: "MiniMax-M4",
+        choices: [{ message: { role: "assistant", content: "fallback ok" } }],
+      });
+    },
+  });
+  const turn = await driver.nextTurn({
+    model: "MiniMax-M2.7",
+    fallbackModel: "MiniMax-M4",
+    thinkingLevel: "low",
+    input: INPUT,
+  });
+  assert.equal(turn.text, "fallback ok");
+  assert.equal(turn.usedModel, "MiniMax-M4");
+});
+
+test("minimax driver drops thinking controls once when a proxy rejects them", async () => {
+  const requests: any[] = [];
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://minimax.internal.example/v1",
+    providerType: "minimax",
+    fetchImpl: async (_url: any, init: any) => {
+      const body = JSON.parse(init.body as string);
+      requests.push(body);
+      if (requests.length === 1) {
+        return jsonResponse({ base_resp: { status_code: 2013, status_msg: "参数错误 reasoning_split" } });
+      }
+      return jsonResponse({
+        model: "MiniMax-M4",
+        choices: [{ message: { role: "assistant", content: "ok" } }],
+      });
+    },
+  });
+  const turn = await driver.nextTurn({ model: "MiniMax-M4", thinkingLevel: "high", input: INPUT });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].reasoning_split, true);
+  assert.equal(requests[1].reasoning_split, undefined);
+  assert.equal(requests[1].reasoning_effort, undefined);
+  assert.equal(turn.text, "ok");
+});
+
+test("minimax streaming keeps reasoning_content separate and reports cache hits", async () => {
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    fetchImpl: async () =>
+      sseResponse([
+        `data: ${JSON.stringify({ model: "MiniMax-M4", choices: [{ delta: { reasoning_content: "先看工具" } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "好的" } }] })}\n\n`,
+        `data: ${JSON.stringify({
+          choices: [{ delta: {}, finish_reason: "stop" }],
+          usage: {
+            prompt_tokens: 1200,
+            completion_tokens: 300,
+            total_tokens: 1500,
+            prompt_tokens_details: { cached_tokens: 800 },
+          },
+          base_resp: { status_code: 0, status_msg: "" },
+        })}\n\n`,
+        "data: [DONE]\n\n",
+      ]),
+  });
+  const turn = await driver.nextTurn({ model: "MiniMax-M4", thinkingLevel: "low", input: INPUT });
+  assert.deepEqual(turn.thoughts, ["先看工具"]);
+  assert.equal(turn.text, "好的");
+  assert.equal(turn.usage?.input, 1200);
+  assert.equal(turn.usage?.cached, 800);
+  assert.equal(turn.usage?.output, 300);
+});
+
+test("minimax SSE business errors surface instead of being treated as empty turns", async () => {
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    fetchImpl: async () =>
+      sseResponse([
+        `data: ${JSON.stringify({ base_resp: { status_code: 1008, status_msg: "余额不足" } })}\n\n`,
+        "data: [DONE]\n\n",
+      ]),
+  });
+  await assert.rejects(
+    () => driver.nextTurn({ model: "MiniMax-M4", thinkingLevel: "low", input: INPUT }),
+    /1008/
+  );
+});
+
+test("think tags are lifted back into thoughts for MiniMax gateways without reasoning_split", () => {
+  const turn = openAiResponseToTurn(
+    {
+      model: "MiniMax-M4",
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "<think>内部推理</think>最终回答",
+          },
+        },
+      ],
+    },
+    "MiniMax-M4",
+    undefined,
+    { extractThinkTags: true }
+  );
+  assert.deepEqual(turn.thoughts, ["内部推理"]);
+  assert.equal(turn.text, "最终回答");
+});
+
+test("minimax pricing uses CNY rates with cache-read pricing and 1M context", () => {
+  const m4 = getModelPricing("MiniMax-M4");
+  assert.equal(m4.currency, "CNY");
+  assert.equal(m4.inputPer1M, 5.0);
+  assert.equal(m4.cachedInputPer1M, 0.3);
+  assert.equal(m4.outputPer1M, 20.0);
+  assert.equal(getModelPricing("MiniMax-M3.1-Flash").inputPer1M, 1.0);
+  assert.equal(getModelPricing("minimax-m3").outputPer1M, 8.4);
+
+  const est = estimateModelCost(
+    "MiniMax-M4",
+    { input: 1_000_000, output: 100_000, cached: 900_000 },
+    { providerCurrency: "CNY" }
+  );
+  assert.ok(Math.abs(est.costNative - 2.77) < 1e-6, `costNative=${est.costNative}`);
+  assert.ok(Math.abs(est.costCny - 2.77) < 1e-6, `costCny=${est.costCny}`);
+
+  assert.equal(getModelContextWindow("MiniMax-M4"), 1_000_000);
+  assert.equal(getModelContextWindow("mm::MiniMax-M3.1-Flash"), 1_000_000);
+
+  const providers = [
+    { id: "mm-1", type: "minimax", name: "MiniMax", apiKey: "", baseUrl: "", models: ["MiniMax-M4"], imageModels: [], enabled: true },
+  ] as any;
+  assert.equal(getProviderBillingCurrency(providers[0]), "CNY");
+  assert.equal(inferProviderForModel("MiniMax-M4", providers).providerId, "mm-1");
+});

@@ -283,7 +283,7 @@ export function resolveCompressionCacheState(opts: {
     if (sepIdx !== -1) {
       cleanModel = cleanModel.slice(sepIdx + 2).trim();
     }
-    const prefixSensitiveThinking = /(?:^|\/)(?:deepseek|gemini)(?:-|$)/i.test(cleanModel);
+    const prefixSensitiveThinking = /(?:^|\/)(?:deepseek|gemini|minimax)(?:-|$)/i.test(cleanModel);
     if (
       prefixSensitiveThinking &&
       opts.hotCacheThinkingLevel &&

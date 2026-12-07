@@ -30,6 +30,7 @@ test("normalizeProvidersConfig & sanitizeProvidersForClient mask secrets and nor
     "gemini",
     "openai",
     "deepseek",
+    "minimax",
     "openai-compatible",
   ]);
 

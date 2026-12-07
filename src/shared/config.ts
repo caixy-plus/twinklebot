@@ -5,6 +5,7 @@ export type ProviderType =
   | "gemini"
   | "openai"
   | "deepseek"
+  | "minimax"
   | "anthropic"
   | "openai-compatible";
 

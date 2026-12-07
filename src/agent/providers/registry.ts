@@ -18,6 +18,7 @@ export const PROVIDER_TYPES: ProviderType[] = [
   "gemini",
   "openai",
   "deepseek",
+  "minimax",
   "openai-compatible",
 ];
 
@@ -59,6 +60,14 @@ export const DEFAULT_PROVIDER_PRESETS: Record<string, ProviderPreset> = Object.f
     models: ["deepseek-flash", "deepseek-v4-pro"],
     imageModels: [],
   }),
+  minimax: Object.freeze({
+    type: "minimax",
+    name: "MiniMax",
+    baseUrl: "https://api.minimax.cn/v1",
+    billingCurrency: "CNY",
+    models: ["MiniMax-M4", "MiniMax-M3.1-Flash"],
+    imageModels: [],
+  }),
   "openai-compatible": Object.freeze({
     type: "openai-compatible",
     name: "自定义 OpenAI 兼容",
@@ -70,7 +79,7 @@ export const DEFAULT_PROVIDER_PRESETS: Record<string, ProviderPreset> = Object.f
 });
 
 export function defaultBillingCurrencyForType(type: ProviderType): BillingCurrency {
-  return type === "deepseek" ? "CNY" : "USD";
+  return type === "deepseek" || type === "minimax" ? "CNY" : "USD";
 }
 
 export function normalizeBillingCurrency(
@@ -533,6 +542,59 @@ function filterAndSortDeepSeekModels(rawList: any[]): string[] {
   return picked.slice(0, 24);
 }
 
+function rankMiniMaxModel(id: string): number {
+  const s = id.toLowerCase();
+  if (s === "minimax-m4") return 1;
+  if (s === "minimax-m3.1-flash") return 2;
+  if (s === "minimax-m3") return 3;
+  const verMatch = /^minimax-m(\d+)(?:\.(\d+))?(.*)$/.exec(s);
+  if (verMatch) {
+    const major = Number(verMatch[1] || 0);
+    const minor = Number(verMatch[2] || 0);
+    const tail = verMatch[3] || "";
+    const fastBoost = /flash|highspeed|lightning/.test(tail) ? 0 : 1;
+    return 1_000 - major * 100 - minor * 10 + fastBoost;
+  }
+  return 5_000;
+}
+
+function filterAndSortMiniMaxModels(rawList: any[]): string[] {
+  // Only language models are usable through the OpenAI-compatible chat endpoint;
+  // image / video / speech / embedding models use different protocols.
+  const TEXT_MODEL = /^minimax-m\d/i;
+  const seen = new Set<string>();
+  const picked: string[] = [];
+  for (const item of rawList) {
+    const id = typeof item === "string" ? item.trim() : String(item?.id || item?.slug || "").trim();
+    if (!id || seen.has(id)) continue;
+    if (!TEXT_MODEL.test(id)) continue;
+    seen.add(id);
+    picked.push(id);
+  }
+  picked.sort((a, b) => rankMiniMaxModel(a) - rankMiniMaxModel(b) || a.localeCompare(b));
+  return picked.slice(0, 24);
+}
+
+/**
+ * MiniMax documents no guaranteed `/models` listing endpoint, so fall back to the
+ * curated in-app model list instead of failing the refresh outright.
+ */
+function minimaxPresetFallback(
+  provider: ProviderEntry,
+  extra: { upstreamStatus?: number; error?: string } = {}
+): FetchProviderModelsResult | null {
+  if (provider.type !== "minimax") return null;
+  return {
+    ok: true,
+    models: [...DEFAULT_PROVIDER_PRESETS.minimax.models],
+    source: "fallback",
+    ...(extra.upstreamStatus ? { upstreamStatus: extra.upstreamStatus } : {}),
+    ...(extra.error
+      ? { warning: `模型列表接口不可用，已回退到内置模型（${extra.error}）` }
+      : {}),
+  };
+}
+
 function filterGenericCompatModels(rawList: any[]): string[] {
   const EXCLUDE_COMPAT = /(?:embed|embedding|whisper|tts|moderation|rerank)/i;
   const seen = new Set<string>();
@@ -741,18 +803,25 @@ export async function fetchProviderModels(
       } catch {
         parsed = null;
       }
+      const upstreamError = String(
+        parsed?.error?.message ||
+          parsed?.detail ||
+          parsed?.message ||
+          parsed?.base_resp?.status_msg ||
+          bodyText.slice(0, 180) ||
+          `HTTP ${res.status}`
+      );
+      const presetFallback = minimaxPresetFallback(provider, {
+        upstreamStatus: res.status,
+        error: upstreamError,
+      });
+      if (presetFallback) return presetFallback;
       return {
         ok: false,
         models: [],
         source: "fallback",
         upstreamStatus: res.status,
-        error: String(
-          parsed?.error?.message ||
-            parsed?.detail ||
-            parsed?.message ||
-            bodyText.slice(0, 180) ||
-            `HTTP ${res.status}`
-        ),
+        error: upstreamError,
       };
     }
     const json: any = await res.json();
@@ -766,7 +835,9 @@ export async function fetchProviderModels(
         ? filterAndSortChatGptModels(rawList)
         : provider.type === "deepseek"
           ? filterAndSortDeepSeekModels(rawList)
-          : filterGenericCompatModels(rawList);
+          : provider.type === "minimax"
+            ? filterAndSortMiniMaxModels(rawList)
+            : filterGenericCompatModels(rawList);
     const imageModels = provider.type === "openai"
       ? [...new Set<string>(rawList
           .map((item: any) => String(typeof item === "string" ? item : item?.id || item?.slug || "").trim())
@@ -774,12 +845,20 @@ export async function fetchProviderModels(
             !/-\d{4}-\d{2}-\d{2}$/.test(id)))].sort()
       : [];
     if (models.length === 0 && imageModels.length === 0) {
+      const upstreamError = Number(json?.base_resp?.status_code)
+        ? String(json?.base_resp?.status_msg || "接口返回业务错误")
+        : "接口未返回可用模型";
+      const presetFallback = minimaxPresetFallback(provider, {
+        upstreamStatus: res.status,
+        error: upstreamError,
+      });
+      if (presetFallback) return presetFallback;
       return {
         ok: false,
         models: [],
         source: "fallback",
         upstreamStatus: res.status,
-        error: "接口未返回可用模型",
+        error: upstreamError,
       };
     }
     return {
@@ -790,11 +869,14 @@ export async function fetchProviderModels(
       upstreamStatus: res.status,
     };
   } catch (err: any) {
+    const upstreamError = String(err?.message || err || "获取模型列表失败");
+    const presetFallback = minimaxPresetFallback(provider, { error: upstreamError });
+    if (presetFallback) return presetFallback;
     return {
       ok: false,
       models: [],
       source: "fallback",
-      error: String(err?.message || err || "获取模型列表失败"),
+      error: upstreamError,
     };
   } finally {
     clearTimeout(timer);
@@ -808,9 +890,9 @@ function pickTierCandidate(
   if (!candidates.length) return null;
   if (candidates.length === 1) return candidates[0];
   const patterns: Record<"fast" | "medium" | "advanced", RegExp[]> = {
-    fast: [/hydrogen/i, /flash/i, /\bluna\b|gpt-6(?:\.\d+)?-luna/i, /gpt-5[^a-z0-9]*(mini|nano)/i, /mini/i, /nano/i, /lite/i, /haiku/i, /fast/i],
-    medium: [/argon/i, /chat/i, /sonnet/i, /\bsol\b|gpt-6(?:\.\d+)?-sol/i, /\bterra\b|gpt-6(?:\.\d+)?-terra/i, /gpt-5(?!.*(mini|nano|pro|codex))/i, /gpt-4o(?!-mini)/i, /pro(?!-image)/i],
-    advanced: [/carbon/i, /reasoner/i, /\bastra\b|gpt-6(?:\.\d+)?-astra/i, /gpt-5.*(?:pro|codex)/i, /\bo[134]-/i, /opus/i, /ultra/i, /thinking/i, /pro/i],
+    fast: [/hydrogen/i, /^minimax-m3\.1-flash/i, /flash/i, /\bluna\b|gpt-6(?:\.\d+)?-luna/i, /gpt-5[^a-z0-9]*(mini|nano)/i, /mini/i, /nano/i, /lite/i, /haiku/i, /fast/i],
+    medium: [/argon/i, /^minimax-m3$/i, /chat/i, /sonnet/i, /\bsol\b|gpt-6(?:\.\d+)?-sol/i, /\bterra\b|gpt-6(?:\.\d+)?-terra/i, /gpt-5(?!.*(mini|nano|pro|codex))/i, /gpt-4o(?!-mini)/i, /pro(?!-image)/i],
+    advanced: [/carbon/i, /^minimax-m4/i, /reasoner/i, /\bastra\b|gpt-6(?:\.\d+)?-astra/i, /gpt-5.*(?:pro|codex)/i, /\bo[134]-/i, /opus/i, /ultra/i, /thinking/i, /pro/i],
   };
   for (const re of patterns[tierKey] || []) {
     const hit = candidates.find((c) => re.test(c.model));

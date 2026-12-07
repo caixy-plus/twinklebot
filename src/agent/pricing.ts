@@ -298,6 +298,47 @@ export const MODEL_PRICING_CATALOG: Record<string, ModelPricingEntry> = {
     standardInputPer1M: 4.0,
     standardOutputPer1M: 16.0,
   },
+  // MiniMax 按量计费（人民币/百万 tokens），缓存命中按「缓存读取」单价计费。
+  "minimax-m4": {
+    model: "MiniMax-M4",
+    label: "MiniMax M4",
+    shortLabel: "MM-M4",
+    role: "MiniMax 旗舰",
+    accent: "violet",
+    currency: "CNY",
+    inputPer1M: 5.0,
+    cachedInputPer1M: 0.3,
+    outputPer1M: 20.0,
+    standardInputPer1M: 5.0,
+    standardOutputPer1M: 20.0,
+  },
+  "minimax-m3.1-flash": {
+    model: "MiniMax-M3.1-Flash",
+    label: "MiniMax M3.1 Flash",
+    shortLabel: "MM-M3.1-Flash",
+    role: "MiniMax 极速",
+    accent: "emerald",
+    currency: "CNY",
+    inputPer1M: 1.0,
+    cachedInputPer1M: 0.1,
+    outputPer1M: 4.0,
+    standardInputPer1M: 1.0,
+    standardOutputPer1M: 4.0,
+  },
+  // M3 超过 512k 输入 tokens 时官方单价翻倍，此处按 ≤512k 档计价。
+  "minimax-m3": {
+    model: "MiniMax-M3",
+    label: "MiniMax M3",
+    shortLabel: "MM-M3",
+    role: "MiniMax 均衡",
+    accent: "blue",
+    currency: "CNY",
+    inputPer1M: 2.1,
+    cachedInputPer1M: 0.42,
+    outputPer1M: 8.4,
+    standardInputPer1M: 2.1,
+    standardOutputPer1M: 8.4,
+  },
 };
 
 /**
@@ -404,6 +445,21 @@ export function getModelPricing(modelName = ""): ModelPricingEntry {
       ...MODEL_PRICING_CATALOG["deepseek-chat"],
       model: lower.startsWith("deepseek-chat") ? "deepseek-chat" : id,
       label: lower.startsWith("deepseek-chat") ? "DeepSeek Chat" : id,
+    };
+  }
+  if (lower.startsWith("minimax")) {
+    const canonical = /m4/.test(lower)
+      ? "minimax-m4"
+      : /m3\.1|flash|highspeed/.test(lower)
+        ? "minimax-m3.1-flash"
+        : /m3/.test(lower)
+          ? "minimax-m3"
+          : "minimax-m3.1-flash";
+    const entry = MODEL_PRICING_CATALOG[canonical];
+    return {
+      ...entry,
+      model: id,
+      label: lower === canonical ? entry.label : id,
     };
   }
   if (lower.includes("image") || lower.includes("imagen")) {
@@ -814,6 +870,10 @@ export function inferProviderForModel(
     const ds = findByType(["deepseek"]);
     return { providerId: ds?.id || "deepseek", provider: ds };
   }
+  if (lower.startsWith("minimax")) {
+    const mm = findByType(["minimax"]);
+    return { providerId: mm?.id || "minimax", provider: mm };
+  }
   if (lower.startsWith("gemini") || lower.startsWith("imagen")) {
     const gem = findByType(["vertex", "gemini"]);
     return { providerId: gem?.id || "gemini", provider: gem };
@@ -833,12 +893,13 @@ export function getProviderBillingCurrency(
   if (provider?.billingCurrency === "CNY" || provider?.billingCurrency === "USD") {
     return provider.billingCurrency;
   }
-  if (provider?.type === "deepseek") return "CNY";
+  if (provider?.type === "deepseek" || provider?.type === "minimax") return "CNY";
   if (provider) return "USD";
   if (modelId) {
     const pricing = getModelPricing(modelId);
     if (pricing.currency) return pricing.currency;
-    if (normalizeModelId(modelId).toLowerCase().startsWith("deepseek")) return "CNY";
+    const lowerModel = normalizeModelId(modelId).toLowerCase();
+    if (lowerModel.startsWith("deepseek") || lowerModel.startsWith("minimax")) return "CNY";
   }
   return "USD";
 }

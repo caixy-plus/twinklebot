@@ -97,6 +97,8 @@ export function getModelContextWindow(modelName = ""): number {
   clean = clean.replace(/^models\//i, "").toLowerCase();
   if (!clean) return DEFAULT_MODEL_CONTEXT_WINDOW;
 
+  // MiniMax M3 / M3.1-Flash / M4 均提供 1M 上下文窗口。
+  if (clean.startsWith("minimax")) return 1_000_000;
   if (clean.includes("gemini")) return 200_000;
   if (clean.includes("claude")) return 200_000;
   if (/(?:^|\/)gpt-[6-9](?:\b|[.\-_])/.test(clean)) return 1_050_000;
