@@ -1021,12 +1021,13 @@ test("P1 Suite 5: Skills Store, Custom SKILL.md, Multi-Account Mail (IMAP/POP3/S
       await chrome!.waitFor(`document.querySelector('#account-usage-pct')?.textContent?.includes('tok')`, 8000);
       await chrome!.click("#connect-apps-btn");
       await chrome!.waitFor(`!document.querySelector('#apps-modal-backdrop')?.hidden`);
-      await chrome!.evalJs(`(() => {
-        const rows = Array.from(document.querySelectorAll('#skills-store-sections .skill-row'));
-        const kc = rows.find(r => r.textContent?.includes('KimiCU'));
-        kc?.querySelector('button')?.click();
-      })()`);
-      await chrome!.waitFor(`Boolean(document.querySelector('#mcp-skill-config-panel'))`, 6000);
+      const configureKimiCu = '#skills-store-sections [data-skill-id="kimi-cu"] button:not(:disabled)';
+      await chrome!.waitFor(
+        `document.querySelector(${JSON.stringify(configureKimiCu)})?.textContent?.trim() === '配置'`,
+        8000
+      );
+      await chrome!.click(configureKimiCu);
+      await chrome!.waitFor(`document.querySelector('#mcp-skill-config-panel')?.hidden === false`, 6000);
       await chrome!.waitFor(
         `/未安装|连接异常|不可用/.test(document.querySelector('#mcp-status-badge')?.textContent || '')`,
         6000
