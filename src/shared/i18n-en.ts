@@ -949,7 +949,7 @@ export const EN_MESSAGES: Record<I18nKey, string> = {
   "settings.provEnabledToast": "Enabled provider \"{name}\"",
   "settings.provGcpVertexNotice": "Vertex AI service account auth is enabled on this GCP server ({project} · {location}); API Key can be left blank.",
   "settings.providersEmpty": "No model providers configured yet. Click \"+ Add Provider\" above.",
-  "settings.providersGroupTitle": "Connected Model Providers (Gemini / OpenAI / DeepSeek / Custom)",
+  "settings.providersGroupTitle": "Connected Model Providers (Gemini / OpenAI / DeepSeek / MiniMax / Custom)",
   "settings.provImageModelsAria": "Image models list",
   "settings.provOAuthImageHint": "To generate or edit images with OpenAI, add a separate API Key provider and select its image model.",
   "settings.provImageModelsLabel": "Image Models (Optional, comma or newline separated)",

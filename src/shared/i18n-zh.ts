@@ -947,7 +947,7 @@ export const ZH_CN_MESSAGES = {
   "settings.provEnabledToast": "已启用供应商「{name}」",
   "settings.provGcpVertexNotice": "当前 GCP 云服务器已通过环境变量启用 Vertex AI 服务账号认证（{project} · {location}），API Key 可留空。",
   "settings.providersEmpty": "暂未配置模型供应商，请点击右上角「+ 添加供应商」。",
-  "settings.providersGroupTitle": "已接入模型供应商（Google Gemini / OpenAI / DeepSeek / 自定义兼容）",
+  "settings.providersGroupTitle": "已接入模型供应商（Google Gemini / OpenAI / DeepSeek / MiniMax / 自定义兼容）",
   "settings.provImageModelsAria": "生图模型列表",
   "settings.provOAuthImageHint": "使用 OpenAI 生成或编辑图片时，请另外添加 API Key 供应商并选择生图模型。",
   "settings.provImageModelsLabel": "生图模型列表（可选，逗号或换行分隔）",

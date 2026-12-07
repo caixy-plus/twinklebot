@@ -135,6 +135,7 @@ const SETTINGS_PROVIDER_KEYS = [
   "gemini",
   "openai",
   "deepseek",
+  "minimax",
   "openai-compatible",
 ] as const;
 
@@ -1804,7 +1805,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
     if (!keepCustomEdits) {
       setProvName(preset.name);
       setProvCurrency(
-        preset.billingCurrency || (nextType === "deepseek" ? "CNY" : "USD")
+        preset.billingCurrency || (nextType === "deepseek" || nextType === "minimax" ? "CNY" : "USD")
       );
       setProvBaseUrl(preset.baseUrl);
       setProvModels(preset.models);
@@ -1829,7 +1830,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
     setProvAuthMode(tKey === "openai" && p?.authMode === "chatgpt-oauth" ? "chatgpt-oauth" : "api-key");
     setProvName(p?.name || preset.name);
     setProvCurrency(
-      p?.billingCurrency || preset.billingCurrency || (tKey === "deepseek" ? "CNY" : "USD")
+      p?.billingCurrency || preset.billingCurrency || (tKey === "deepseek" || tKey === "minimax" ? "CNY" : "USD")
     );
     setProvApiKey("");
     setProvShowKey(false);
@@ -5048,7 +5049,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                 providers.map((p: any) => {
                   const isEditingThisProv = provFormOpen && provId === p.id;
                   const billingCurr =
-                    p.billingCurrency || (p.type === "deepseek" ? "CNY" : "USD");
+                    p.billingCurrency || (p.type === "deepseek" || p.type === "minimax" ? "CNY" : "USD");
                   const modelsText = (p.models || []).join(" · ") || t("settings.provNoLlm");
                   const imgText =
                     Array.isArray(p.imageModels) && p.imageModels.length > 0

@@ -513,6 +513,21 @@ export function getClientModelMeta(
       label: isCanon ? "DeepSeek Chat" : id,
     });
   }
+  if (lower.startsWith("minimax")) {
+    const canonical = /m4/.test(lower)
+      ? "minimax-m4"
+      : /m3\.1|flash|highspeed/.test(lower)
+        ? "minimax-m3.1-flash"
+        : /m3/.test(lower)
+          ? "minimax-m3"
+          : "minimax-m3.1-flash";
+    const entry = CLIENT_MODEL_RATES[canonical];
+    return localize({
+      ...entry,
+      model: id,
+      label: lower === canonical ? entry.label : id,
+    });
+  }
   if (lower.includes("image") || lower.includes("imagen")) {
     if (lower.includes("pro")) {
       return localize({ ...CLIENT_MODEL_RATES["gemini-3-pro-image"], model: id, label: id });
@@ -607,6 +622,7 @@ export function resolveClientProviderForModel(
     null;
   let matched: any = null;
   if (lower.startsWith("deepseek")) matched = byType(["deepseek"]);
+  else if (lower.startsWith("minimax")) matched = byType(["minimax"]);
   else if (lower.startsWith("gemini") || lower.startsWith("imagen")) matched = byType(["gemini"]);
   else if (/^(gpt-|o[134]-|dall-e|tts-)/.test(lower)) matched = byType(["openai", "openai-compatible"]);
   if (matched) {
@@ -653,7 +669,7 @@ export function estimateClientTurnCost(
   const provCurr =
     provInfo.provider?.billingCurrency === "CNY" || provInfo.provider?.billingCurrency === "USD"
       ? provInfo.provider.billingCurrency
-      : provInfo.provider?.type === "deepseek"
+      : provInfo.provider?.type === "deepseek" || provInfo.provider?.type === "minimax"
         ? "CNY"
         : catalogCurr;
   const scale =
@@ -717,7 +733,7 @@ export function computeClientSessionSummary(params: {
     const provCurr =
       provInfo.provider?.billingCurrency === "CNY" || provInfo.provider?.billingCurrency === "USD"
         ? provInfo.provider.billingCurrency
-        : provInfo.provider?.type === "deepseek"
+        : provInfo.provider?.type === "deepseek" || provInfo.provider?.type === "minimax"
           ? "CNY"
           : catalogCurr;
     const scale =

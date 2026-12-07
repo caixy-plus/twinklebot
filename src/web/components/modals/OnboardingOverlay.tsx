@@ -18,6 +18,7 @@ const ONBOARDING_PROVIDER_KEYS = [
   "gemini",
   "openai",
   "deepseek",
+  "minimax",
   "openai-compatible",
 ] as const;
 
