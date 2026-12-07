@@ -81,6 +81,12 @@ test("P0 Suite 1: Onboarding, Gemini Interactions, Streaming Chat, Steering, Sto
       await chrome!.waitFor(`!document.querySelector('#onboarding-overlay')?.hidden`);
       await chrome!.waitFor(`Boolean(document.querySelector('#pinned-primary-bot'))`);
 
+      const bootstrapDeadline = Date.now() + 10_000;
+      while (Date.now() < bootstrapDeadline) {
+        if (ws.store.listSessions().some((s: any) => s.isAdmin === true)) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
       const sessions = ws.store.listSessions();
       const admins = sessions.filter((s: any) => s.isAdmin === true);
       setEvidence("sessionsCount", sessions.length);
