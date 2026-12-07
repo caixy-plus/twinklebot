@@ -1,4 +1,5 @@
 import { compactThinkingSummary } from "../../shared/thinking-summary.js";
+import { getMiniMaxM3RequestRateMultiplier, isMiniMaxM3Model } from "../../shared/model-pricing.js";
 import type { ResolvedLocale } from "./constants.js";
 import {
   CLIENT_CN_HOLIDAYS,
@@ -676,11 +677,12 @@ export function estimateClientTurnCost(
     provCurr === catalogCurr ? 1 : provCurr === "CNY" ? CLIENT_USD_TO_CNY : 1 / CLIENT_USD_TO_CNY;
   const mult =
     meta.supportsOffPeakDiscount && timestamp ? (isClientDeepSeekOffPeak(timestamp) ? 0.5 : 1) : 1;
+  const contextRateMultiplier = getMiniMaxM3RequestRateMultiplier(meta.model, inp);
   const mNative =
     ((uncached / 1_000_000) * meta.inputPer1M * scale +
       (cached / 1_000_000) * meta.cachedInputPer1M * scale +
       (out / 1_000_000) * meta.outputPer1M * scale) *
-    mult;
+    mult * contextRateMultiplier;
   const costCny = provCurr === "CNY" ? mNative : mNative * CLIENT_USD_TO_CNY;
   const costUsd = provCurr === "USD" ? mNative : mNative / CLIENT_USD_TO_CNY;
   return { costNative: mNative, costCny, costUsd, currency: provCurr };
@@ -753,16 +755,19 @@ export function computeClientSessionSummary(params: {
     } else if (
       (b as any)?.costVersion === 2 &&
       typeof (b as any)?.costNative === "number" &&
-      (!(b as any)?.costCurrency || (b as any).costCurrency === provCurr)
+      (!(b as any)?.costCurrency || (b as any).costCurrency === provCurr || isMiniMaxM3Model(meta.model))
     ) {
       const mNative = Math.max(0, Number((b as any).costNative) || 0);
-      mCny = provCurr === "CNY" ? mNative : mNative * CLIENT_USD_TO_CNY;
-      mUsd = provCurr === "USD" ? mNative : mNative / CLIENT_USD_TO_CNY;
+      const savedCurrency = (b as any).costCurrency || provCurr;
+      mCny = savedCurrency === "CNY" ? mNative : mNative * CLIENT_USD_TO_CNY;
+      mUsd = savedCurrency === "USD" ? mNative : mNative / CLIENT_USD_TO_CNY;
     } else {
+      const requestInput = Number((b as any)?.calls) === 1 ? inp : 0;
+      const contextRateMultiplier = getMiniMaxM3RequestRateMultiplier(meta.model, requestInput);
       const mNative =
-        (uncached / 1_000_000) * inRate +
-        (cached / 1_000_000) * cachedRate +
-        (out / 1_000_000) * outRate;
+        ((uncached / 1_000_000) * inRate +
+          (cached / 1_000_000) * cachedRate +
+          (out / 1_000_000) * outRate) * contextRateMultiplier;
       mCny = provCurr === "CNY" ? mNative : mNative * CLIENT_USD_TO_CNY;
       mUsd = provCurr === "USD" ? mNative : mNative / CLIENT_USD_TO_CNY;
     }

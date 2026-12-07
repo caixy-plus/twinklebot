@@ -11,6 +11,8 @@ import {
   openAiResponseToTurn,
 } from "../src/agent/providers/openai-compat-driver.js";
 import {
+  accumulateSessionUsagePatch,
+  buildSessionCostSummary,
   estimateModelCost,
   getModelPricing,
   getProviderBillingCurrency,
@@ -19,6 +21,7 @@ import {
 import { getModelContextWindow } from "../src/shared/context-compression.js";
 import { isContextOverflowError } from "../src/agent/context.js";
 import { isModelUnavailableError } from "../src/agent/router.js";
+import { computeClientSessionSummary, estimateClientTurnCost } from "../src/web/state/helpers.js";
 
 const TOOLS = [
   {
@@ -31,6 +34,77 @@ const TOOLS = [
     },
   },
 ];
+
+test("MiniMax M3 prices each request by its total input, including cache hits", () => {
+  const cases = [
+    { model: "MiniMax-M3", input: 512_000, cached: 500_000, costCny: 0.3192 },
+    { model: "mm::models/MiniMax-M3", input: 512_001, cached: 500_001, costCny: 0.63840084 },
+    { model: "MiniMax-M3", input: 600_000, cached: 500_000, costCny: 1.008 },
+    { model: "MiniMax-M3.1-Flash", input: 600_000, cached: 500_000, costCny: 0.19 },
+  ];
+  for (const { model, input, cached, costCny } of cases) {
+    const usage = { input, cached, output: 10_000 };
+    assert.equal(estimateModelCost(model, usage).costCny, Number(costCny.toFixed(4)), model);
+    assert.ok(Math.abs(estimateClientTurnCost([], model, usage).costCny - costCny) < 1e-9, model);
+  }
+});
+
+test("MiniMax M3 session totals sum request costs without applying the tier to aggregate input", () => {
+  const model = "MiniMax-M3";
+  let session = { model };
+  for (const input of [400_000, 400_000, 600_000]) {
+    session = { ...session, ...accumulateSessionUsagePatch(session, { model, input }) };
+  }
+  assert.equal(buildSessionCostSummary(session).estimatedCostCny, 4.2);
+  assert.equal(buildSessionCostSummary({
+    model,
+    usage: { input: 800_000, output: 0 },
+    usageByModel: { [model]: { input: 800_000, output: 0, calls: 2 } },
+  }).estimatedCostCny, 1.68);
+});
+
+test("MiniMax M3 keeps a known request's charge when older aggregate usage has no request boundaries", () => {
+  const model = "MiniMax-M3";
+  const cases = [
+    { knownInput: 400_000, totalInput: 600_000, costCny: 1.26 },
+    { knownInput: 600_000, totalInput: 800_000, costCny: 2.94 },
+  ];
+  for (const { knownInput, totalInput, costCny } of cases) {
+    const usagePatch = accumulateSessionUsagePatch({ model }, { model, input: knownInput });
+    const session = { model, ...usagePatch, usage: { input: totalInput, output: 0 } };
+    assert.equal(buildSessionCostSummary(session).estimatedCostCny, costCny);
+  }
+});
+
+test("MiniMax M3 keeps a new long-context charge when appending to a legacy session", () => {
+  const model = "MiniMax-M3";
+  const legacyUsage = { input: 200_000, output: 0, calls: 1 };
+  const session = { model, usage: legacyUsage, usageByModel: { [model]: legacyUsage } };
+  const patch = accumulateSessionUsagePatch(session, { model, input: 600_000 });
+  assert.equal(buildSessionCostSummary({ ...session, ...patch }).estimatedCostCny, 2.94);
+});
+
+test("MiniMax M3 preserves per-request charges when the provider billing currency changes", () => {
+  const model = "MiniMax-M3";
+  const providerId = "minimax";
+  const cnyProviders = normalizeProvidersConfig([{ id: providerId, type: "minimax", models: [model] }], "");
+  const usdProviders = cnyProviders.map((provider) => ({ ...provider, billingCurrency: "USD" as const }));
+  let session = { model };
+  for (const input of [600_000, 200_000]) {
+    session = { ...session, ...accumulateSessionUsagePatch(session, { providerId, model, input }, { providers: cnyProviders }) };
+  }
+  assert.equal(buildSessionCostSummary(session, { providers: usdProviders }).estimatedCostCny, 2.94);
+  const snapshot = session as { usageByProviderModel?: Record<string, unknown> };
+  assert.equal(computeClientSessionSummary({
+    providers: usdProviders,
+    sessionUsageByProviderModel: snapshot.usageByProviderModel || {},
+    sessionUsageByModel: {},
+    usage: { input: 800_000, output: 0 },
+    lastObservedModel: model,
+  }).costCny, 2.94);
+  const patch = accumulateSessionUsagePatch(session, { providerId, model, input: 600_000 }, { providers: usdProviders });
+  assert.equal(buildSessionCostSummary({ ...session, ...patch }, { providers: usdProviders }).estimatedCostCny, 5.46);
+});
 
 const INPUT = [{ type: "user_input", content: [{ type: "text", text: "hi" }] }];
 

@@ -4,6 +4,7 @@
  * and are converted uniformly to RMB (¥) via `USD_TO_CNY` for display & cross-provider totals.
  */
 import type { BillingCurrency, ProviderEntry, TokenUsage } from "../shared/config.js";
+import { getMiniMaxM3RequestRateMultiplier, isMiniMaxM3Model } from "../shared/model-pricing.js";
 
 export const USD_TO_CNY = 7.25;
 
@@ -325,7 +326,7 @@ export const MODEL_PRICING_CATALOG: Record<string, ModelPricingEntry> = {
     standardInputPer1M: 1.0,
     standardOutputPer1M: 4.0,
   },
-  // M3 超过 512k 输入 tokens 时官方单价翻倍，此处按 ≤512k 档计价。
+  // M3 基础费率。单次请求超过 512k 输入 tokens 时费率翻倍。
   "minimax-m3": {
     model: "MiniMax-M3",
     label: "MiniMax M3",
@@ -554,21 +555,26 @@ export function estimateModelCost(
     providerCurrency,
     timestamp,
     exactCostNative,
+    aggregateUsage = false,
   }: {
     providerCurrency?: BillingCurrency;
     timestamp?: number | string | Date | null;
     exactCostNative?: number | null;
+    aggregateUsage?: boolean;
   } = {}
 ) {
   const pricing = getModelPricing(modelName);
   const catalogCurrency: BillingCurrency = pricing.currency || "USD";
   const nativeCurrency: BillingCurrency = providerCurrency || catalogCurrency;
-  const rateScale =
+  const inputTokens = Math.max(0, Number(input) || 0);
+  const currencyScale =
     nativeCurrency === catalogCurrency
       ? 1
       : nativeCurrency === "CNY"
         ? USD_TO_CNY
         : 1 / USD_TO_CNY;
+  const rateScale = currencyScale *
+    getMiniMaxM3RequestRateMultiplier(pricing.model, aggregateUsage ? 0 : inputTokens);
 
   const inputPer1MNative = pricing.inputPer1M * rateScale;
   const cachedInputPer1MNative = pricing.cachedInputPer1M * rateScale;
@@ -576,7 +582,6 @@ export function estimateModelCost(
   const standardInputPer1MNative = pricing.standardInputPer1M * rateScale;
   const standardOutputPer1MNative = pricing.standardOutputPer1M * rateScale;
 
-  const inputTokens = Math.max(0, Number(input) || 0);
   const cachedTokens = Math.min(inputTokens, Math.max(0, Number(cached) || 0));
   const uncachedInput = Math.max(0, inputTokens - cachedTokens);
   const outputTokens = Math.max(0, Number(output) || 0);
@@ -678,6 +683,22 @@ export interface ProviderUsageBucket extends UsageBucket {
   model: string;
 }
 
+function getMiniMaxM3BucketCost(
+  model: string,
+  usage: Partial<UsageBucket>,
+  providerCurrency: BillingCurrency
+): number {
+  if (usage.costVersion === 2 && typeof usage.costNative === "number" && Number.isFinite(usage.costNative)) {
+    const savedCurrency = usage.costCurrency || providerCurrency;
+    return fromCny(toCny(usage.costNative, savedCurrency), providerCurrency);
+  }
+  // A legacy bucket with multiple or unknown requests cannot be assigned a long-context tier.
+  return estimateModelCost(model, usage, {
+    providerCurrency,
+    aggregateUsage: Number(usage.calls) !== 1,
+  }).costNative;
+}
+
 export function buildProviderModelKey(providerId = "", model = ""): string {
   const m = normalizeModelId(model);
   const p = String(providerId || "").trim() || "default";
@@ -750,42 +771,42 @@ export function accumulateSessionUsagePatch(
         }
       );
 
+      const isMiniMaxM3 = isMiniMaxM3Model(parsed.model);
+      const accumulateBucket = (previous: Partial<UsageBucket> = {}): UsageBucket => {
+        const wasEmpty = (Number(previous.input) || 0) === 0 && (Number(previous.output) || 0) === 0;
+        let previousCost: number | undefined;
+        if (wasEmpty) {
+          previousCost = 0;
+        } else if (isMiniMaxM3) {
+          previousCost = getMiniMaxM3BucketCost(parsed.model, previous, providerCurrency);
+        } else if (
+          previous.costVersion === 2 &&
+          typeof previous.costNative === "number" &&
+          (!previous.costCurrency || previous.costCurrency === turnEst.nativeCurrency)
+        ) {
+          previousCost = Number(previous.costNative) || 0;
+        }
+        return {
+          input: (previous.input || 0) + inp,
+          output: (previous.output || 0) + out,
+          cached: (previous.cached || 0) + cached,
+          thoughts: (previous.thoughts || 0) + thoughts,
+          calls: (previous.calls || 0) + 1,
+          ...(previousCost !== undefined
+            ? {
+                costNative: roundCurrency(previousCost + turnEst.costNative, 8),
+                costCurrency: turnEst.nativeCurrency,
+                costVersion: 2,
+              }
+            : {}),
+        };
+      };
+
       const prevByModel =
         session?.usageByModel && typeof session.usageByModel === "object"
           ? { ...session.usageByModel }
           : {};
-      const prevBucket = prevByModel[mKey] || {
-        input: 0,
-        output: 0,
-        cached: 0,
-        thoughts: 0,
-        calls: 0,
-      };
-      const prevModelWasEmpty =
-        (Number(prevBucket.input) || 0) === 0 && (Number(prevBucket.output) || 0) === 0;
-      const canTrackModelExactCost =
-        prevModelWasEmpty ||
-        (prevBucket.costVersion === 2 &&
-          typeof prevBucket.costNative === "number" &&
-          (!prevBucket.costCurrency || prevBucket.costCurrency === turnEst.nativeCurrency));
-      prevByModel[mKey] = {
-        input: (prevBucket.input || 0) + inp,
-        output: (prevBucket.output || 0) + out,
-        cached: (prevBucket.cached || 0) + cached,
-        thoughts: (prevBucket.thoughts || 0) + thoughts,
-        calls: (prevBucket.calls || 0) + 1,
-        ...(canTrackModelExactCost
-          ? {
-              costNative: roundCurrency(
-                (prevModelWasEmpty ? 0 : Number(prevBucket.costNative) || 0) +
-                  turnEst.costNative,
-                8
-              ),
-              costCurrency: turnEst.nativeCurrency,
-              costVersion: 2,
-            }
-          : {}),
-      };
+      prevByModel[mKey] = accumulateBucket(prevByModel[mKey] || undefined);
       patch.usageByModel = prevByModel;
 
       if (rawProv) {
@@ -794,38 +815,7 @@ export function accumulateSessionUsagePatch(
           session?.usageByProviderModel && typeof session.usageByProviderModel === "object"
             ? { ...session.usageByProviderModel }
             : {};
-        const prevPmBucket = prevByPm[pmKey] || {
-          input: 0,
-          output: 0,
-          cached: 0,
-          thoughts: 0,
-          calls: 0,
-        };
-        const prevPmWasEmpty =
-          (Number(prevPmBucket.input) || 0) === 0 && (Number(prevPmBucket.output) || 0) === 0;
-        const canTrackPmExactCost =
-          prevPmWasEmpty ||
-          (prevPmBucket.costVersion === 2 &&
-            typeof prevPmBucket.costNative === "number" &&
-            (!prevPmBucket.costCurrency || prevPmBucket.costCurrency === turnEst.nativeCurrency));
-        prevByPm[pmKey] = {
-          input: (prevPmBucket.input || 0) + inp,
-          output: (prevPmBucket.output || 0) + out,
-          cached: (prevPmBucket.cached || 0) + cached,
-          thoughts: (prevPmBucket.thoughts || 0) + thoughts,
-          calls: (prevPmBucket.calls || 0) + 1,
-          ...(canTrackPmExactCost
-            ? {
-                costNative: roundCurrency(
-                  (prevPmWasEmpty ? 0 : Number(prevPmBucket.costNative) || 0) +
-                    turnEst.costNative,
-                  8
-                ),
-                costCurrency: turnEst.nativeCurrency,
-                costVersion: 2,
-              }
-            : {}),
-        };
+        prevByPm[pmKey] = accumulateBucket(prevByPm[pmKey] || undefined);
         patch.usageByProviderModel = prevByPm;
       }
     }
@@ -1030,7 +1020,7 @@ export function resolveSessionUsageByProviderModel(
       preferredProviderId || parsed.providerId
     );
     const key = buildProviderModelKey(provInfo.providerId, parsed.model);
-    const cur = map.get(key) || {
+    const cur: ProviderUsageBucket = map.get(key) || {
       providerId: provInfo.providerId,
       model: parsed.model,
       input: 0,
@@ -1048,7 +1038,13 @@ export function resolveSessionUsageByProviderModel(
       Number.isFinite(stats.costNative);
 
     if (sIn > 0 || sOut > 0) {
-      if (curWasEmpty) {
+      if (isMiniMaxM3Model(cur.model)) {
+        const providerCurrency = getProviderBillingCurrency(provInfo.provider, cur.model);
+        const statsCost = getMiniMaxM3BucketCost(cur.model, stats, providerCurrency);
+        cur.costNative = roundCurrency((cur.costNative || 0) + statsCost, 8);
+        cur.costCurrency = providerCurrency;
+        cur.costVersion = 2;
+      } else if (curWasEmpty) {
         if (statsHasExact) {
           cur.costNative = stats.costNative;
           cur.costCurrency = stats.costCurrency;
@@ -1376,6 +1372,7 @@ export function buildSessionCostSummary(
         : undefined;
     const est = estimateModelCost(bucket.model, bucket, {
       providerCurrency,
+      aggregateUsage: true,
       ...(exactCostNative !== undefined ? { exactCostNative } : {}),
     });
 

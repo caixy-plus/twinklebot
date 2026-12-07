@@ -643,6 +643,7 @@
         "src/agent/route-signals.ts",
         "src/agent/route-stats.ts",
         "src/agent/pricing.ts",
+        "src/shared/model-pricing.ts",
         "src/agent/context.ts",
         "src/agent/image-fallback.ts",
         "src/agent/providers/*.ts",
