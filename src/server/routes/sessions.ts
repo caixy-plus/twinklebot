@@ -274,6 +274,14 @@ export async function handleSessionRoutes(
             if (!existing.isAdmin && existing.type !== "group" && ctx.executor?.call) {
               Promise.resolve(ctx.executor.call("/displays/release", { bot_id: id })).catch(() => {});
             }
+            try {
+              ctx.runner?.broadcastGlobal?.({
+                type: "session_deleted",
+                sessionId: id,
+              });
+            } catch {
+              // ignore
+            }
             return sendJson(res, 200, { ok: true });
           }
         }

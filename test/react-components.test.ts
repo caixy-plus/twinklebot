@@ -1027,3 +1027,91 @@ test("SettingsModal and SkillsStoreModal lazy-mount in browser while keeping ful
   assert.ok(webSrc.includes("SkillsStoreModalBody"), "SkillsStoreModal must split body for browser lazy mount");
   assert.ok(webSrc.includes("prevTabForFlushRef"), "SettingsModalBody must flush dirty drafts when switching tabs");
 });
+
+test("Cross-client session deletion: session_deleted WS sync, 404 selectSession recovery, and 404 delete cleanup", async () => {
+  const admin = { id: "bot-admin", title: "Twinkle", isAdmin: true, pinned: true, status: "idle" };
+  const ghost1 = { id: "bot-ghost-1", title: "老婆", isAdmin: false, status: "done", unreadCount: 2 };
+  const ghost2 = { id: "bot-ghost-2", title: "阿里云管理员", isAdmin: false, status: "done", unreadCount: 1 };
+
+  const origFetch = globalThis.fetch;
+  const origDocument = (globalThis as any).document;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    const method = String(init?.method || "GET").toUpperCase();
+    if (url.endsWith(`/api/sessions/${admin.id}`) && method === "GET") {
+      return new Response(JSON.stringify({ session: admin, events: [], queueLength: 0 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url.includes(`/api/sessions/${ghost1.id}`) || url.includes(`/api/sessions/${ghost2.id}`)) {
+      return new Response(JSON.stringify({ error: "session not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as any;
+
+  try {
+    // 1. Live session_deleted removes ghost session, activeMap, group speaker, context menu, and switches back to admin
+    ssr.resetStoreForTest({
+      activeBaseUrl: "http://127.0.0.1:3230",
+      sessions: [admin, ghost1, ghost2],
+      activeSessionId: ghost1.id,
+      activeMap: { [ghost1.id]: "running", [ghost2.id]: "idle" },
+      groupActiveSpeakerBySession: { [ghost1.id]: "bot-x" },
+      sidebarContextMenu: { x: 10, y: 20, sessionId: ghost1.id },
+    });
+
+    ssr.handleRealtimePayload({ type: "session_deleted", sessionId: ghost1.id });
+    await new Promise((r) => setTimeout(r, 30));
+
+    let st = ssr.getState();
+    assert.deepEqual(st.sessions.map((s: any) => s.id), [admin.id, ghost2.id]);
+    assert.equal(st.activeMap[ghost1.id], undefined);
+    assert.equal(st.groupActiveSpeakerBySession[ghost1.id], undefined);
+    assert.equal(st.sidebarContextMenu.sessionId, null);
+    assert.equal(st.activeSessionId, admin.id);
+
+    // Idempotent replay of the same session_deleted event does nothing / does not throw
+    ssr.handleRealtimePayload({ type: "session_deleted", sessionId: ghost1.id });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(ssr.getState().activeSessionId, admin.id);
+
+    // 2. Selecting a stale ghost session that returns 404 cleans it up and falls back to admin
+    await assert.doesNotReject(() => ssr.selectSession(ghost2.id));
+    st = ssr.getState();
+    assert.deepEqual(st.sessions.map((s: any) => s.id), [admin.id]);
+    assert.equal(st.activeSessionId, admin.id);
+    assert.equal(st.sessionLoading, false);
+
+    // 3. Confirming deletion of a stale ghost session returning 404 self-heals instead of leaving ghost
+    (globalThis as any).document = {
+      getElementById: () => null,
+      querySelector: () => null,
+      documentElement: { dataset: {}, style: { setProperty: () => {} } },
+    };
+    ssr.resetStoreForTest({
+      activeBaseUrl: "http://127.0.0.1:3230",
+      sessions: [admin, ghost2],
+      activeSessionId: admin.id,
+    });
+    const delPromise = ssr.deleteSessionWithConfirm(ghost2.id);
+    await new Promise((r) => setTimeout(r, 10));
+    ssr.runtimeRefs.confirmResolve?.(true);
+    const deleted = await delPromise;
+    assert.equal(deleted, true);
+    assert.deepEqual(ssr.getState().sessions.map((s: any) => s.id), [admin.id]);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origDocument === undefined) {
+      delete (globalThis as any).document;
+    } else {
+      (globalThis as any).document = origDocument;
+    }
+  }
+});

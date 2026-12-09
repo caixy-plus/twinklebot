@@ -17,6 +17,7 @@ import {
 } from "./network-monitor.js";
 import {
   applySessionClearedUI,
+  applySessionDeletedUI,
   applySessionRedactedUI,
   applySessionRewoundUI,
   refreshComputerDisplays,
@@ -248,6 +249,11 @@ export function handleRealtimePayload(payload: any) {
 
   if (payload.type === "session_updated" && payload.session) {
     upsertLocalSession(payload.session);
+    return;
+  }
+
+  if (payload.type === "session_deleted" && payload.sessionId) {
+    void applySessionDeletedUI(payload.sessionId);
     return;
   }
 
@@ -591,8 +597,12 @@ export async function syncSessionsAndActiveOnReconnect(epoch = getState().accoun
       }
       const activeSid = getState().activeSessionId;
       if (activeSid) {
-        runtimeRefs.nextSelectOpts = { preserveScrollIfUnpinned: true };
-        await selectSession(activeSid);
+        if (Array.isArray(data.sessions) && !data.sessions.some((item: any) => item?.id === activeSid)) {
+          await applySessionDeletedUI(activeSid);
+        } else {
+          runtimeRefs.nextSelectOpts = { preserveScrollIfUnpinned: true };
+          await selectSession(activeSid);
+        }
       }
     } catch {
       // Ignore transient reconnect sync errors

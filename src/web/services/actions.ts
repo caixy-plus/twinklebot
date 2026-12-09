@@ -903,6 +903,10 @@ export async function selectSession(sessionId: string) {
   } catch (err) {
     if (selectSeq === runtimeRefs.selectSessionSeq && getState().activeSessionId === sessionId) {
       setState({ sessionLoading: false });
+      if (isSessionNotFoundError(err)) {
+        await applySessionDeletedUI(sessionId);
+        return;
+      }
     }
     throw err;
   }
@@ -1197,6 +1201,62 @@ export async function clearSessionHistory(sessionId: string, { skipConfirm = fal
   return true;
 }
 
+function isSessionNotFoundError(err: any): boolean {
+  const status = Number(err?.status ?? err?.statusCode ?? 0);
+  if (status === 404) return true;
+  return /session not found/i.test(String(err?.message || err || ""));
+}
+
+export async function applySessionDeletedUI(sessionId: string) {
+  if (!sessionId) return;
+  const before = getState();
+  const hadSession = before.sessions.some((s) => s.id === sessionId);
+  const wasActive = before.activeSessionId === sessionId;
+  const hasActiveMap = Object.prototype.hasOwnProperty.call(before.activeMap || {}, sessionId);
+  const hasGroupSpeaker = Object.prototype.hasOwnProperty.call(
+    before.groupActiveSpeakerBySession || {},
+    sessionId
+  );
+  const hasContextMenu = before.sidebarContextMenu?.sessionId === sessionId;
+
+  if (!hadSession && !wasActive && !hasActiveMap && !hasGroupSpeaker && !hasContextMenu) {
+    return;
+  }
+
+  let nextSessionsSnapshot: any[] = [];
+  setState((prev) => {
+    const nextSessions = prev.sessions.filter((s) => s.id !== sessionId);
+    nextSessionsSnapshot = nextSessions;
+    const nextActiveMap = { ...prev.activeMap };
+    delete nextActiveMap[sessionId];
+    const nextSpeakers = { ...prev.groupActiveSpeakerBySession };
+    delete nextSpeakers[sessionId];
+    return {
+      sessions: nextSessions,
+      activeMap: nextActiveMap,
+      groupActiveSpeakerBySession: nextSpeakers,
+      ...(prev.sidebarContextMenu?.sessionId === sessionId
+        ? { sidebarContextMenu: { ...prev.sidebarContextMenu, sessionId: null } }
+        : {}),
+    };
+  });
+
+  if (wasActive) {
+    const fallback = getPrimarySessionFromState(getState()) || nextSessionsSnapshot[0];
+    if (fallback && fallback.id !== sessionId) {
+      await selectSession(fallback.id);
+    } else {
+      runtimeRefs.selectSessionSeq++;
+      setState({ activeSessionId: null, sessionLoading: false });
+      renderEmptyState();
+    }
+  }
+
+  if (hadSession || wasActive) {
+    syncDerivedAccent();
+  }
+}
+
 export async function deleteSessionWithConfirm(sessionId: string) {
   if (!sessionId) return false;
   const target = getState().sessions.find((s) => s.id === sessionId);
@@ -1222,20 +1282,15 @@ export async function deleteSessionWithConfirm(sessionId: string) {
   if (!ok) return false;
   try {
     await apiJson(`/api/sessions/${sessionId}`, { method: "DELETE" });
-    const nextSessions = getState().sessions.filter((s) => s.id !== sessionId);
-    setState({ sessions: nextSessions });
-    if (getState().activeSessionId === sessionId) {
-      if (nextSessions[0]) {
-        await selectSession(nextSessions[0].id);
-      } else {
-        setState({ activeSessionId: null });
-        renderEmptyState();
-      }
-    }
-    syncDerivedAccent();
+    await applySessionDeletedUI(sessionId);
     showToast(tr("actions.deletedToast", { label }));
     return true;
   } catch (err: any) {
+    if (isSessionNotFoundError(err)) {
+      await applySessionDeletedUI(sessionId);
+      showToast(tr("actions.deletedToast", { label }));
+      return true;
+    }
     showToast(tr("actions.deleteFailedToast", { error: err?.message || err }));
     return false;
   }

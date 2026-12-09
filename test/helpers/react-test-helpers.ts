@@ -24,6 +24,12 @@ export interface SsrTestModule {
   handleRealtimePayload: (payload: any) => void;
   applySessionRedactedToState: (prev: any, sessionId: string, payload?: any) => any;
   applySessionRedactedUI: (sessionId: string, payload?: any) => Promise<void>;
+  applySessionDeletedUI: (sessionId: string) => Promise<void>;
+  deleteSessionWithConfirm: (sessionId: string) => Promise<boolean>;
+  runtimeRefs: {
+    confirmResolve: ((ok: boolean) => void) | null;
+    [key: string]: any;
+  };
   handleGlobalShortcutKeyDown: (e: any, actions: any) => boolean;
   handleComposerEscapeKey: (e?: { preventDefault?: () => void; stopPropagation?: () => void }) => boolean;
   shouldSubmitComposerVaultOnEnter: (

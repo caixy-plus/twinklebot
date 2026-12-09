@@ -249,6 +249,79 @@ test("HTTP POST /api/settings persists contextCompression and POST /api/sessions
   }
 });
 
+test("DELETE /api/sessions/:id broadcasts session_deleted and returns 404 on repeat delete", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "delete-session-http-"));
+  const store = createStore(tmpDir);
+  const admin = store.ensureAdminBot();
+  const bot = store.createSession({ title: "待删除 Bot" });
+  const broadcasts: any[] = [];
+  const stopped: string[] = [];
+
+  const srv = createServer({
+    store,
+    runner: {
+      status: () => ({ sessionId: null, state: "idle" }),
+      activeSessions: () => ({}),
+      stop: (id: string) => {
+        stopped.push(id);
+      },
+      broadcastGlobal: (msg: any) => {
+        broadcasts.push(msg);
+      },
+    } as any,
+    config: {
+      host: "127.0.0.1",
+      port: 0,
+      geminiApiKey: "fake-key",
+      executorUrl: "http://127.0.0.1:7300",
+      executorToken: "fake-token",
+      novncUrl: "",
+      defaultModel: "gemini-4-argon",
+      deepModel: "gemini-4-carbon",
+      fastModel: "gemini-4-hydrogen",
+      models: ["gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen"],
+      maxSteps: 60,
+      keepScreenshots: 3,
+      shellTimeoutSec: 120,
+      screen: { width: 1440, height: 900 },
+      writeRoots: [tmpDir],
+      dataDir: tmpDir,
+    },
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+  const addr = srv.address() as any;
+  const port = addr.port;
+  try {
+    const delRes = await fetch(`http://127.0.0.1:${port}/api/sessions/${bot.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(delRes.status, 200);
+    const delJson = await delRes.json();
+    assert.equal(delJson.ok, true);
+    assert.equal(store.getSession(bot.id), null);
+    assert.ok(stopped.includes(bot.id));
+    assert.ok(
+      broadcasts.some((e) => e.type === "session_deleted" && e.sessionId === bot.id),
+      "DELETE /api/sessions/:id must emit global session_deleted broadcast"
+    );
+
+    const repeatRes = await fetch(`http://127.0.0.1:${port}/api/sessions/${bot.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(repeatRes.status, 404);
+    const repeatJson = await repeatRes.json();
+    assert.equal(repeatJson.error, "session not found");
+
+    const adminRes = await fetch(`http://127.0.0.1:${port}/api/sessions/${admin.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(adminRes.status, 403);
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
+
 test("POST /api/sessions/:id/edit-message truncates subsequent events/history and re-sends edited text", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "edit-message-http-"));
   const store = createStore(tmpDir);
@@ -333,6 +406,79 @@ test("POST /api/sessions/:id/edit-message truncates subsequent events/history an
     assert.equal(enqueued[0].text, "修改后的第二句");
     assert.deepEqual(enqueued[0].meta?.quotes, ["引用片段"]);
     assert.ok(broadcasts.some((b) => b.type === "session_rewound" && b.sessionId === session.id));
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
+
+test("DELETE /api/sessions/:id broadcasts session_deleted and returns 404 on repeat delete", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "delete-session-http-"));
+  const store = createStore(tmpDir);
+  const admin = store.ensureAdminBot();
+  const bot = store.createSession({ title: "待删除 Bot" });
+  const broadcasts: any[] = [];
+  const stopped: string[] = [];
+
+  const srv = createServer({
+    store,
+    runner: {
+      status: () => ({ sessionId: null, state: "idle" }),
+      activeSessions: () => ({}),
+      stop: (id: string) => {
+        stopped.push(id);
+      },
+      broadcastGlobal: (msg: any) => {
+        broadcasts.push(msg);
+      },
+    } as any,
+    config: {
+      host: "127.0.0.1",
+      port: 0,
+      geminiApiKey: "fake-key",
+      executorUrl: "http://127.0.0.1:7300",
+      executorToken: "fake-token",
+      novncUrl: "",
+      defaultModel: "gemini-4-argon",
+      deepModel: "gemini-4-carbon",
+      fastModel: "gemini-4-hydrogen",
+      models: ["gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen"],
+      maxSteps: 60,
+      keepScreenshots: 3,
+      shellTimeoutSec: 120,
+      screen: { width: 1440, height: 900 },
+      writeRoots: [tmpDir],
+      dataDir: tmpDir,
+    },
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+  const addr = srv.address() as any;
+  const port = addr.port;
+  try {
+    const delRes = await fetch(`http://127.0.0.1:${port}/api/sessions/${bot.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(delRes.status, 200);
+    const delJson = await delRes.json();
+    assert.equal(delJson.ok, true);
+    assert.equal(store.getSession(bot.id), null);
+    assert.ok(stopped.includes(bot.id));
+    assert.ok(
+      broadcasts.some((e) => e.type === "session_deleted" && e.sessionId === bot.id),
+      "DELETE /api/sessions/:id must emit global session_deleted broadcast"
+    );
+
+    const repeatRes = await fetch(`http://127.0.0.1:${port}/api/sessions/${bot.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(repeatRes.status, 404);
+    const repeatJson = await repeatRes.json();
+    assert.equal(repeatJson.error, "session not found");
+
+    const adminRes = await fetch(`http://127.0.0.1:${port}/api/sessions/${admin.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(adminRes.status, 403);
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }

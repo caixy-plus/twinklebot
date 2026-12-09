@@ -21,9 +21,11 @@ import {
 } from "./avatars.js";
 import { formatErrorNotice } from "./state/helpers.js";
 import {
+  applySessionDeletedUI,
   applySessionRedactedUI,
   clearStagingVaultItems,
   createActiveVaultItemFromComposer,
+  deleteSessionWithConfirm,
   dismissSessionErrorCard,
   insertTextAtComposerCursor,
   openVaultItemInSettings,
@@ -94,6 +96,7 @@ import {
 
 export {
   apiFetch,
+  applySessionDeletedUI,
   applySessionRedactedToState,
   applySessionRedactedUI,
   clearNetworkMonitorTimers,
@@ -103,6 +106,7 @@ export {
   connectRealtimeTransport,
   createActiveVaultItemFromComposer,
   createInitialState,
+  deleteSessionWithConfirm,
   disconnectRealtimeTransport,
   dismissLanOfflineModal,
   dismissSessionErrorCard,
