@@ -4,6 +4,7 @@ import {
   TOOL_DECLARATIONS,
   SCREEN_CHANGING,
   clearEphemeralSecrets,
+  normalizeSandboxFilePath,
   registerEphemeralSecret,
   runTool,
   hashScreenshot,
@@ -407,4 +408,57 @@ test("read_file declares optional start_line/end_line and edit_file dispatches t
   assert.equal(editRes.result.ok, true);
   assert.equal(client.calls[0].route, "/edit");
   assert.equal(client.calls[0].body.target, "old");
+});
+
+test("normalizeSandboxFilePath & runTool translate Windows drive paths to WSL mounts on win32 only", async () => {
+  assert.equal(
+    normalizeSandboxFilePath("C:\\Users\\volun\\TwinkleBot\\workspace\\a.html", "win32"),
+    "/mnt/c/Users/volun/TwinkleBot/workspace/a.html"
+  );
+  assert.equal(
+    normalizeSandboxFilePath("D:/projects/demo/index.html", "win32"),
+    "/mnt/d/projects/demo/index.html"
+  );
+  assert.equal(
+    normalizeSandboxFilePath("/mnt/c/Users/volun/a.html", "win32"),
+    "/mnt/c/Users/volun/a.html"
+  );
+  assert.equal(
+    normalizeSandboxFilePath("C:\\Users\\volun\\a.html", "darwin"),
+    "C:\\Users\\volun\\a.html"
+  );
+
+  const client = fakeClient({
+    "/write": { ok: true },
+    "/read": { ok: true, content: "ok" },
+    "/edit": { ok: true, mode: "replace", replacements: 1 },
+  });
+
+  await runTool(
+    "write_file",
+    { path: "C:\\Users\\volun\\TwinkleBot\\workspace\\kitten.html", content: "<html/>" },
+    client,
+    { settleMs: 0, hostPlatform: "win32" }
+  );
+  await runTool(
+    "read_file",
+    { path: "C:\\Users\\volun\\TwinkleBot\\workspace\\kitten.html" },
+    client,
+    { settleMs: 0, hostPlatform: "win32" }
+  );
+  await runTool(
+    "edit_file",
+    { path: "C:\\Users\\volun\\TwinkleBot\\workspace\\kitten.html", target: "a", replacement: "b" },
+    client,
+    { settleMs: 0, hostPlatform: "win32" }
+  );
+
+  assert.deepEqual(
+    client.calls.map((c: any) => ({ route: c.route, path: c.body.path })),
+    [
+      { route: "/write", path: "/mnt/c/Users/volun/TwinkleBot/workspace/kitten.html" },
+      { route: "/read", path: "/mnt/c/Users/volun/TwinkleBot/workspace/kitten.html" },
+      { route: "/edit", path: "/mnt/c/Users/volun/TwinkleBot/workspace/kitten.html" },
+    ]
+  );
 });

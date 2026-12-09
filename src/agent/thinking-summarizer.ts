@@ -1,4 +1,4 @@
-import type { ModelAdapter, TokenUsage } from "../shared/config.js";
+import type { ModelAdapter, ModelStreamProgress, TokenUsage } from "../shared/config.js";
 import { resolveProgressSummaryModel } from "./router.js";
 import { resolveSummaryThinkingLevel } from "./route-stats.js";
 import { compactThinkingSummary } from "../shared/thinking-summary.js";
@@ -246,8 +246,44 @@ export async function summarizeThinkingProgress({
   }
 }
 
+function formatElapsedZh(elapsedMs: number): string {
+  const sec = Math.max(1, Math.floor(elapsedMs / 1000));
+  if (sec < 60) return `${sec}秒`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem > 0 ? `${mins}分${rem}秒` : `${mins}分`;
+}
+
+/**
+ * Formats an SSE streaming progress update into an 8–15 char Chinese status label
+ * that complies with `compactThinkingSummary` without leaking tool names or paths.
+ */
+export function formatStreamProgressSummary(progress: ModelStreamProgress): string {
+  const showTimer = Number(progress?.elapsedMs) >= 10_000;
+  const elapsed = showTimer ? formatElapsedZh(progress.elapsedMs) : "";
+  let raw = "";
+  if (progress?.phase === "tool_call") {
+    const base = fallbackThinkingSummary(
+      progress.toolName ? [{ name: progress.toolName }] : [],
+      2
+    );
+    if (showTimer) {
+      const candidate = `${base}（${elapsed}）`;
+      raw = Array.from(candidate).length <= 15 ? candidate : `正在准备执行（${elapsed}）`;
+    } else {
+      raw = base;
+    }
+  } else if (progress?.phase === "content") {
+    raw = showTimer ? `正在编写回复（${elapsed}）` : "正在整理生成回复内容";
+  } else {
+    raw = showTimer ? `正在深度思考（${elapsed}）` : "正在深度思考处理方案";
+  }
+  return compactThinkingSummary(raw) || "正在深度思考处理方案";
+}
+
 export default {
   fallbackThinkingSummary,
+  formatStreamProgressSummary,
   sanitizeThinkingSummary,
   summarizeThinkingProgress,
 };

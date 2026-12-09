@@ -1,4 +1,5 @@
 import { isContextOverflowError } from "../context.js";
+import type { ModelStreamPhase, ModelStreamProgress } from "../../shared/config.js";
 
 const MAX_CAUSE_DEPTH = 3;
 
@@ -102,4 +103,67 @@ export function isTransientProviderError(err: any): boolean {
     return true;
   }
   return TRANSIENT_TRANSPORT_RE.test(diag);
+}
+
+/**
+ * Throttles mid-stream SSE progress notifications so long reasoning/code generations
+ * surface live phase and elapsed time without flooding the UI.
+ */
+export function createStreamProgressReporter(
+  onStreamProgress?: (progress: ModelStreamProgress) => void,
+  minDelayMs = 2500,
+  intervalMs = 10_000
+) {
+  const startedAt = Date.now();
+  let lastPhase: ModelStreamPhase | "" = "";
+  let lastToolName = "";
+  let lastEmitAt = 0;
+  let reasoningChars = 0;
+  let contentChars = 0;
+  let toolArgChars = 0;
+
+  return {
+    record(
+      phase: ModelStreamPhase,
+      {
+        deltaChars = 0,
+        toolName = "",
+      }: { deltaChars?: number; toolName?: string } = {}
+    ) {
+      if (phase === "thinking") reasoningChars += Math.max(0, deltaChars);
+      else if (phase === "content") contentChars += Math.max(0, deltaChars);
+      else if (phase === "tool_call") toolArgChars += Math.max(0, deltaChars);
+
+      if (!onStreamProgress) return;
+      const now = Date.now();
+      const elapsedMs = Math.max(0, now - startedAt);
+      if (elapsedMs < minDelayMs) return;
+
+      const phaseChanged =
+        phase !== lastPhase ||
+        (phase === "tool_call" && Boolean(toolName) && toolName !== lastToolName);
+      const due = lastEmitAt === 0 || now - lastEmitAt >= intervalMs;
+      if (!phaseChanged && !due) return;
+
+      lastPhase = phase;
+      if (phase === "tool_call" && toolName) {
+        lastToolName = toolName;
+      } else if (phase !== "tool_call") {
+        lastToolName = "";
+      }
+      lastEmitAt = now;
+      try {
+        onStreamProgress({
+          phase,
+          ...(phase === "tool_call" && lastToolName ? { toolName: lastToolName } : {}),
+          elapsedMs,
+          reasoningChars,
+          contentChars,
+          toolArgChars,
+        });
+      } catch {
+        // Never allow UI progress observers to abort model streaming
+      }
+    },
+  };
 }

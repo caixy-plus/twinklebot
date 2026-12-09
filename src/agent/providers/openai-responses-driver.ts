@@ -1,5 +1,5 @@
 import { isCacheKeyRejection, isOfficialOpenAiEndpoint, resolveContextPolicy, sessionCacheKey } from "./context-policy.js";
-import type { ModelTurnResult, ToolCall } from "../../shared/config.js";
+import type { ModelStreamProgress, ModelTurnResult, ToolCall } from "../../shared/config.js";
 import {
   isModelUnavailableError,
   isPermanentModelError,
@@ -7,7 +7,10 @@ import {
 } from "../router.js";
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
 import { inferImageMimeType, parseToolArguments } from "./gemini-driver.js";
-import { isTransientProviderError } from "./transport-errors.js";
+import {
+  createStreamProgressReporter,
+  isTransientProviderError,
+} from "./transport-errors.js";
 
 function mapThinkingToReasoningEffort(thinkingLevel: string, model: string, official: boolean): string {
   const lvl = String(thinkingLevel || "").trim().toLowerCase();
@@ -396,6 +399,8 @@ export interface CreateOpenAiResponsesDriverOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  streamProgressMinDelayMs?: number;
+  streamProgressIntervalMs?: number;
 }
 
 export function createOpenAiResponsesDriver({
@@ -404,6 +409,8 @@ export function createOpenAiResponsesDriver({
   baseUrl = "https://api.openai.com/v1",
   fetchImpl = fetch,
   timeoutMs = 120_000,
+  streamProgressMinDelayMs = 2500,
+  streamProgressIntervalMs = 10_000,
 }: CreateOpenAiResponsesDriverOptions = {}) {
   const cleanBase = String(baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
 
@@ -482,7 +489,8 @@ export function createOpenAiResponsesDriver({
     res: Response,
     fallbackModelName: string,
     touchIdle: () => void,
-    isSse: boolean
+    isSse: boolean,
+    onStreamProgress?: (progress: ModelStreamProgress) => void
   ): Promise<Record<string, any>> {
     if (!res.body || typeof res.body.getReader !== "function") {
       return parseResponseJson(await res.text());
@@ -490,6 +498,11 @@ export function createOpenAiResponsesDriver({
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
+    const progress = createStreamProgressReporter(
+      onStreamProgress,
+      streamProgressMinDelayMs,
+      streamProgressIntervalMs
+    );
     let buffer = "";
     let currentEvent = "";
     let resolvedModel = fallbackModelName;
@@ -534,6 +547,9 @@ export function createOpenAiResponsesDriver({
 
       if (evType === "response.output_text.delta" && typeof ev.delta === "string") {
         textBuffer += ev.delta;
+        if (ev.delta) {
+          progress.record("content", { deltaChars: ev.delta.length });
+        }
         return;
       }
       if (
@@ -542,6 +558,9 @@ export function createOpenAiResponsesDriver({
         typeof ev.delta === "string"
       ) {
         reasoningBuffer += ev.delta;
+        if (ev.delta) {
+          progress.record("thinking", { deltaChars: ev.delta.length });
+        }
         return;
       }
       if (evType === "response.output_item.added" && ev.item?.type === "function_call") {
@@ -550,11 +569,13 @@ export function createOpenAiResponsesDriver({
           : callByIndex.size;
         const itemId = String(ev.item.id || "");
         if (itemId) callIndexByItemId.set(itemId, idx);
+        const toolName = String(ev.item.name || "");
         callByIndex.set(idx, {
           call_id: String(ev.item.call_id || ev.item.id || `call_${idx + 1}`),
-          name: String(ev.item.name || ""),
+          name: toolName,
           arguments: typeof ev.item.arguments === "string" ? ev.item.arguments : "",
         });
+        progress.record("tool_call", { toolName });
         return;
       }
       if (evType === "response.function_call_arguments.delta" && typeof ev.delta === "string") {
@@ -563,7 +584,13 @@ export function createOpenAiResponsesDriver({
           : callIndexByItemId.get(String(ev.item_id || ""));
         if (idx !== undefined) {
           const entry = callByIndex.get(idx);
-          if (entry) entry.arguments += ev.delta;
+          if (entry) {
+            entry.arguments += ev.delta;
+            progress.record("tool_call", {
+              deltaChars: ev.delta.length,
+              toolName: entry.name,
+            });
+          }
         }
         return;
       }
@@ -679,7 +706,8 @@ export function createOpenAiResponsesDriver({
     body: Record<string, any>,
     signal?: AbortSignal,
     callTimeoutMs?: number,
-    forceRefresh = false
+    forceRefresh = false,
+    onStreamProgress?: (progress: ModelStreamProgress) => void
   ): Promise<Record<string, any>> {
     const token = await resolveToken(forceRefresh);
     const effectiveTimeout =
@@ -728,7 +756,7 @@ export function createOpenAiResponsesDriver({
       });
 
       if (res.status === 401 && !forceRefresh && typeof getAccessToken === "function") {
-        return await postResponsesJson(body, signal, callTimeoutMs, true);
+        return await postResponsesJson(body, signal, callTimeoutMs, true, onStreamProgress);
       }
       if (!res.ok) {
         await parseErrorResponse(res);
@@ -741,7 +769,8 @@ export function createOpenAiResponsesDriver({
           res,
           String(body?.model || ""),
           resetIdleTimer,
-          contentType.includes("text/event-stream")
+          contentType.includes("text/event-stream"),
+          onStreamProgress
         );
       }
 
@@ -765,6 +794,7 @@ export function createOpenAiResponsesDriver({
       tools,
       input,
       signal,
+      onStreamProgress,
     }: {
       model: string;
       fallbackModel?: string;
@@ -776,6 +806,7 @@ export function createOpenAiResponsesDriver({
       tools?: any[];
       input: any;
       signal?: AbortSignal;
+      onStreamProgress?: (progress: ModelStreamProgress) => void;
     }): Promise<ModelTurnResult> {
       const respTools = convertToolsToResponses(tools);
       const cleanInstructions =
@@ -801,13 +832,25 @@ export function createOpenAiResponsesDriver({
         };
 
         try {
-          const json = await postResponsesJson(payload, signal, perCallTimeoutMs);
+          const json = await postResponsesJson(
+            payload,
+            signal,
+            perCallTimeoutMs,
+            false,
+            onStreamProgress
+          );
           return responsesObjectToTurn(json, targetModel);
         } catch (err: any) {
           if (signal?.aborted || !err?.httpRequestRejected) throw err;
           if (payload.prompt_cache_key && err.rejectedCacheKey) {
             delete payload.prompt_cache_key;
-            const json = await postResponsesJson(payload, signal, perCallTimeoutMs);
+            const json = await postResponsesJson(
+              payload,
+              signal,
+              perCallTimeoutMs,
+              false,
+              onStreamProgress
+            );
             return responsesObjectToTurn(json, targetModel);
           }
           if (
@@ -817,7 +860,13 @@ export function createOpenAiResponsesDriver({
           ) {
             const retryPayload = { ...payload };
             delete retryPayload.reasoning;
-            const json = await postResponsesJson(retryPayload, signal, perCallTimeoutMs);
+            const json = await postResponsesJson(
+              retryPayload,
+              signal,
+              perCallTimeoutMs,
+              false,
+              onStreamProgress
+            );
             return responsesObjectToTurn(json, targetModel);
           }
           throw err;

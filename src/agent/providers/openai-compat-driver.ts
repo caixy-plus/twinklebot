@@ -2,6 +2,7 @@ import { OPENAI_IMAGE_MODEL_PRESETS } from "../../shared/openai-image-models.js"
 import { isCacheKeyRejection, resolveContextPolicy, sessionCacheKey } from "./context-policy.js";
 import type {
   ImageGenerationResult,
+  ModelStreamProgress,
   ModelTurnResult,
   ToolCall,
 } from "../../shared/config.js";
@@ -12,7 +13,10 @@ import {
 } from "../router.js";
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
 import { inferImageMimeType, parseToolArguments } from "./gemini-driver.js";
-import { isTransientProviderError } from "./transport-errors.js";
+import {
+  createStreamProgressReporter,
+  isTransientProviderError,
+} from "./transport-errors.js";
 
 export class OpenAiImageReferenceError extends Error {}
 
@@ -589,6 +593,8 @@ export interface CreateOpenAiCompatDriverOptions {
   providerId?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  streamProgressMinDelayMs?: number;
+  streamProgressIntervalMs?: number;
 }
 
 export function createOpenAiCompatDriver({
@@ -598,6 +604,8 @@ export function createOpenAiCompatDriver({
   providerId,
   fetchImpl = fetch,
   timeoutMs = 45_000,
+  streamProgressMinDelayMs = 2500,
+  streamProgressIntervalMs = 10_000,
 }: CreateOpenAiCompatDriverOptions = {}) {
   const cleanBase = String(baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
 
@@ -670,7 +678,8 @@ export function createOpenAiCompatDriver({
   async function readSseChatCompletion(
     res: Response,
     fallbackModelName: string,
-    touchIdle: () => void
+    touchIdle: () => void,
+    onStreamProgress?: (progress: ModelStreamProgress) => void
   ): Promise<Record<string, any>> {
     if (!res.body || typeof res.body.getReader !== "function") {
       const rawText = await res.text();
@@ -679,6 +688,11 @@ export function createOpenAiCompatDriver({
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
+    const progress = createStreamProgressReporter(
+      onStreamProgress,
+      streamProgressMinDelayMs,
+      streamProgressIntervalMs
+    );
     let buffer = "";
     let resolvedModel = fallbackModelName;
     let reasoning = "";
@@ -736,11 +750,20 @@ export function createOpenAiCompatDriver({
       }
       if (typeof delta.reasoning_content === "string") {
         reasoning += delta.reasoning_content;
+        if (delta.reasoning_content) {
+          progress.record("thinking", { deltaChars: delta.reasoning_content.length });
+        }
       } else if (typeof delta.reasoning === "string") {
         reasoning += delta.reasoning;
+        if (delta.reasoning) {
+          progress.record("thinking", { deltaChars: delta.reasoning.length });
+        }
       }
       if (typeof delta.content === "string") {
         content += delta.content;
+        if (delta.content) {
+          progress.record("content", { deltaChars: delta.content.length });
+        }
       }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
@@ -760,9 +783,15 @@ export function createOpenAiCompatDriver({
           if (tc.id) entry.id = String(tc.id);
           if (tc.type) entry.type = String(tc.type);
           if (tc.function?.name) entry.function.name += String(tc.function.name);
+          let argDeltaChars = 0;
           if (typeof tc.function?.arguments === "string") {
             entry.function.arguments += tc.function.arguments;
+            argDeltaChars = tc.function.arguments.length;
           }
+          progress.record("tool_call", {
+            deltaChars: argDeltaChars,
+            toolName: entry.function.name,
+          });
         }
       }
     };
@@ -820,7 +849,8 @@ export function createOpenAiCompatDriver({
     endpointPath: string,
     body: Record<string, any> | FormData,
     signal?: AbortSignal,
-    callTimeoutMs?: number
+    callTimeoutMs?: number,
+    onStreamProgress?: (progress: ModelStreamProgress) => void
   ) {
     const effectiveTimeout =
       typeof callTimeoutMs === "number" && callTimeoutMs > 0
@@ -875,7 +905,12 @@ export function createOpenAiCompatDriver({
       const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
       if (streamEnabled && contentType.includes("text/event-stream")) {
         resetIdleTimer();
-        return await readSseChatCompletion(res, String(jsonBody?.model || ""), resetIdleTimer);
+        return await readSseChatCompletion(
+          res,
+          String(jsonBody?.model || ""),
+          resetIdleTimer,
+          onStreamProgress
+        );
       }
 
       const rawText = await res.text();
@@ -887,7 +922,8 @@ export function createOpenAiCompatDriver({
         return await readSseChatCompletion(
           fakeStreamRes,
           String(jsonBody?.model || ""),
-          resetIdleTimer
+          resetIdleTimer,
+          onStreamProgress
         );
       }
 
@@ -926,6 +962,7 @@ export function createOpenAiCompatDriver({
       tools,
       input,
       signal,
+      onStreamProgress,
     }: {
       model: string;
       fallbackModel?: string;
@@ -937,6 +974,7 @@ export function createOpenAiCompatDriver({
       tools?: any[];
       input: any;
       signal?: AbortSignal;
+      onStreamProgress?: (progress: ModelStreamProgress) => void;
     }): Promise<ModelTurnResult> {
       const openAiTools = convertToolsToOpenAi(tools);
       const mappedEffort = mapThinkingToReasoningEffort(thinkingLevel);
@@ -1000,7 +1038,13 @@ export function createOpenAiCompatDriver({
         };
 
         try {
-          const json = await post("/chat/completions", payload, signal, perCallTimeoutMs);
+          const json = await post(
+            "/chat/completions",
+            payload,
+            signal,
+            perCallTimeoutMs,
+            onStreamProgress
+          );
           return openAiResponseToTurn(json, targetModel, replayRoute, {
             extractThinkTags: isMiniMaxEndpoint,
           });
@@ -1008,7 +1052,13 @@ export function createOpenAiCompatDriver({
           if (signal?.aborted || !err?.httpRequestRejected) throw err;
           if (payload.prompt_cache_key && err.rejectedCacheKey) {
             delete payload.prompt_cache_key;
-            const json = await post("/chat/completions", payload, signal, perCallTimeoutMs);
+            const json = await post(
+              "/chat/completions",
+              payload,
+              signal,
+              perCallTimeoutMs,
+              onStreamProgress
+            );
             return openAiResponseToTurn(json, targetModel, replayRoute, {
               extractThinkTags: isMiniMaxEndpoint,
             });
@@ -1027,7 +1077,8 @@ export function createOpenAiCompatDriver({
                   "/chat/completions",
                   payload,
                   signal,
-                  perCallTimeoutMs
+                  perCallTimeoutMs,
+                  onStreamProgress
                 );
                 return openAiResponseToTurn(json, targetModel, replayRoute, {
             extractThinkTags: isMiniMaxEndpoint,
@@ -1051,7 +1102,8 @@ export function createOpenAiCompatDriver({
                 "/chat/completions",
                 payload,
                 signal,
-                perCallTimeoutMs
+                perCallTimeoutMs,
+                onStreamProgress
               );
               return openAiResponseToTurn(json, targetModel, replayRoute, {
             extractThinkTags: isMiniMaxEndpoint,
@@ -1071,7 +1123,8 @@ export function createOpenAiCompatDriver({
               "/chat/completions",
               retryPayload,
               signal,
-              perCallTimeoutMs
+              perCallTimeoutMs,
+              onStreamProgress
             );
             return openAiResponseToTurn(json, targetModel, replayRoute, {
             extractThinkTags: isMiniMaxEndpoint,
@@ -1092,7 +1145,8 @@ export function createOpenAiCompatDriver({
               "/chat/completions",
               retryPayload,
               signal,
-              perCallTimeoutMs
+              perCallTimeoutMs,
+              onStreamProgress
             );
             return openAiResponseToTurn(json, targetModel, replayRoute, {
               extractThinkTags: isMiniMaxEndpoint,

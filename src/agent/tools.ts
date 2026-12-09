@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { ExecutorClient } from "../shared/config.js";
 import { isBrowserAutomationTool } from "../shared/browser-automation.js";
+import { windowsPathToWsl } from "../lib/wsl-ubuntu.js";
 import {
   LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR,
   SECRET_HANDLE_RE,
@@ -572,11 +573,30 @@ export interface RunToolOptions {
   store?: any;
   readVault?: () => any[];
   vaultItems?: any[];
+  hostPlatform?: string;
   localBrowserExecutor?: (
     name: string,
     args: Record<string, any>,
     signal?: AbortSignal
   ) => Promise<any>;
+}
+
+const SANDBOX_FILE_TOOLS = new Set(["read_file", "write_file", "edit_file"]);
+
+/**
+ * Translates Windows drive paths (e.g. `C:\Users\...`) to WSL `/mnt/c/...`
+ * when the Windows host dispatches file tools into the Ubuntu sandbox.
+ */
+export function normalizeSandboxFilePath(
+  rawPath: unknown,
+  platform: string = process.platform
+): unknown {
+  if (platform !== "win32" || typeof rawPath !== "string") return rawPath;
+  const trimmed = rawPath.trim();
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return windowsPathToWsl(trimmed);
+  }
+  return rawPath;
 }
 
 export async function runTool(
@@ -590,6 +610,7 @@ export async function runTool(
     store,
     readVault,
     vaultItems,
+    hostPlatform = process.platform,
     localBrowserExecutor,
   }: RunToolOptions = {}
 ): Promise<{ result: any; screenshot: Buffer | null }> {
@@ -781,6 +802,9 @@ export async function runTool(
         screenshot: null,
       };
     }
+  }
+  if (SANDBOX_FILE_TOOLS.has(name) && typeof execArgs.path === "string") {
+    execArgs.path = normalizeSandboxFilePath(execArgs.path, hostPlatform);
   }
   const callOptions = signal ? { signal } : undefined;
 

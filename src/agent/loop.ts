@@ -117,6 +117,7 @@ import { normalizeMailAuthStore } from "../lib/mail-client.js";
 import { OFFICE_SKILLS, getSkillMeta, resolveInstalledSkillIds } from "../shared/skills-catalog.js";
 import {
   fallbackThinkingSummary,
+  formatStreamProgressSummary,
   summarizeThinkingProgress,
   progressCandidate,
   openingProgressText,
@@ -2450,6 +2451,7 @@ async function runTaskInner({
       };
       const invokeStepModel = () => {
         requireRouteCapacity(attemptModel);
+        let lastStreamLabel = "";
         return model.nextTurn({
           sessionId,
           model: attemptModel,
@@ -2472,6 +2474,21 @@ async function runTaskInner({
           tools: stepTools,
           input: pruned,
           signal: stepSignal,
+          onStreamProgress: (progress: any) => {
+            if (
+              ctrl.stopped ||
+              stepCtrl.signal.aborted ||
+              runEnded ||
+              ctrl.hasSteeredMessages() ||
+              taskList
+            ) {
+              return;
+            }
+            const label = formatStreamProgressSummary(progress);
+            if (!label || label === lastStreamLabel) return;
+            lastStreamLabel = label;
+            emitTagged({ type: "thinking_summary", text: label, source: "stream" });
+          },
         });
       };
 

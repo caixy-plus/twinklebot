@@ -136,6 +136,17 @@ export interface ToolResult {
   [key: string]: unknown;
 }
 
+export type ModelStreamPhase = "thinking" | "content" | "tool_call";
+
+export interface ModelStreamProgress {
+  phase: ModelStreamPhase;
+  toolName?: string;
+  elapsedMs: number;
+  reasoningChars: number;
+  contentChars: number;
+  toolArgChars: number;
+}
+
 export interface ModelTurnResult {
   thoughts?: string[];
   text?: string;

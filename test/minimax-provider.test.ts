@@ -12,6 +12,8 @@ import {
 } from "../src/agent/providers/openai-compat-driver.js";
 import { createOpenAiResponsesDriver } from "../src/agent/providers/openai-responses-driver.js";
 import { formatErrorWithCause } from "../src/agent/providers/transport-errors.js";
+import { formatStreamProgressSummary } from "../src/agent/thinking-summarizer.js";
+import { compactThinkingSummary, containsInternalProgressDetails } from "../src/shared/thinking-summary.js";
 import {
   accumulateSessionUsagePatch,
   buildSessionCostSummary,
@@ -546,4 +548,121 @@ test("formatErrorWithCause surfaces nested codes/messages, deduplicates, and han
   const cyclicB: any = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET", cause: cyclicA });
   cyclicA.cause = cyclicB;
   assert.equal(formatErrorWithCause(cyclicA), "terminated (UND_ERR_SOCKET: other side closed)");
+});
+
+test("compat driver emits throttled onStreamProgress phases and formats valid Chinese summaries", async () => {
+  const events: any[] = [];
+  const driver = createOpenAiCompatDriver({
+    apiKey: "sk-mm",
+    baseUrl: "https://api.minimax.cn/v1",
+    providerType: "minimax",
+    streamProgressMinDelayMs: 0,
+    streamProgressIntervalMs: 10_000,
+    fetchImpl: async () =>
+      sseResponse([
+        `data: ${JSON.stringify({ model: "MiniMax-M4", choices: [{ delta: { reasoning_content: "thinking step 1" } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "thinking step 2" } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "write_file", arguments: '{"path":"/tmp/a.html"}' } }] } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "已写入文件" } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`,
+        "data: [DONE]\n\n",
+      ]),
+  });
+
+  await driver.nextTurn({
+    model: "MiniMax-M4",
+    thinkingLevel: "high",
+    input: INPUT,
+    onStreamProgress: (p) => events.push(p),
+  });
+
+  assert.deepEqual(
+    events.map((e) => e.phase),
+    ["thinking", "tool_call", "content"]
+  );
+  assert.equal(events[1].toolName, "write_file");
+
+  const samples = [
+    formatStreamProgressSummary({
+      phase: "thinking",
+      elapsedMs: 3_000,
+      reasoningChars: 120,
+      contentChars: 0,
+      toolArgChars: 0,
+    }),
+    formatStreamProgressSummary({
+      phase: "thinking",
+      elapsedMs: 15_000,
+      reasoningChars: 5_000,
+      contentChars: 0,
+      toolArgChars: 0,
+    }),
+    formatStreamProgressSummary({
+      phase: "thinking",
+      elapsedMs: 390_000,
+      reasoningChars: 90_000,
+      contentChars: 0,
+      toolArgChars: 0,
+    }),
+    formatStreamProgressSummary({
+      phase: "tool_call",
+      toolName: "write_file",
+      elapsedMs: 130_000,
+      reasoningChars: 20_000,
+      contentChars: 0,
+      toolArgChars: 40_000,
+    }),
+    formatStreamProgressSummary({
+      phase: "tool_call",
+      toolName: "run_shell",
+      elapsedMs: 130_000,
+      reasoningChars: 20_000,
+      contentChars: 0,
+      toolArgChars: 1_000,
+    }),
+    formatStreamProgressSummary({
+      phase: "content",
+      elapsedMs: 25_000,
+      reasoningChars: 2_000,
+      contentChars: 300,
+      toolArgChars: 0,
+    }),
+  ];
+  for (const label of samples) {
+    const len = Array.from(label).length;
+    assert.ok(len >= 8 && len <= 15, `expected 8..15 chars, got ${len}: "${label}"`);
+    assert.equal(containsInternalProgressDetails(label), false, `leaked internal detail in "${label}"`);
+    assert.equal(compactThinkingSummary(label), label);
+  }
+});
+
+test("openai responses driver emits onStreamProgress phases across SSE deltas", async () => {
+  const events: any[] = [];
+  const driver = createOpenAiResponsesDriver({
+    apiKey: "sk-oa",
+    baseUrl: "https://api.openai.com/v1",
+    streamProgressMinDelayMs: 0,
+    streamProgressIntervalMs: 10_000,
+    fetchImpl: async () =>
+      sseResponse([
+        `data: ${JSON.stringify({ type: "response.reasoning_summary_text.delta", delta: "plan..." })}\n\n`,
+        `data: ${JSON.stringify({ type: "response.output_item.added", output_index: 0, item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "run_shell", arguments: "" } })}\n\n`,
+        `data: ${JSON.stringify({ type: "response.function_call_arguments.delta", output_index: 0, delta: '{"command":"ls"}' })}\n\n`,
+        `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "done" })}\n\n`,
+        "data: [DONE]\n\n",
+      ]),
+  });
+
+  await driver.nextTurn({
+    model: "gpt-6-luna",
+    thinkingLevel: "low",
+    input: INPUT,
+    onStreamProgress: (p) => events.push(p),
+  });
+
+  assert.deepEqual(
+    events.map((e) => e.phase),
+    ["thinking", "tool_call", "content"]
+  );
+  assert.equal(events[1].toolName, "run_shell");
 });

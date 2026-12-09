@@ -365,6 +365,7 @@ export function createModel({
       tools,
       input,
       signal,
+      onStreamProgress,
     }: Record<string, any>): Promise<ModelTurnResult> {
       const primary = resolveTargetDriver(model);
       const hasDistinctFallback = Boolean(fallbackModel && fallbackModel !== model);
@@ -390,6 +391,7 @@ export function createModel({
           tools,
           input,
           signal,
+          onStreamProgress,
         });
         if (res && !res.usedProviderId && primary.provider?.id) {
           res.usedProviderId = primary.provider.id;
@@ -422,6 +424,7 @@ export function createModel({
             tools,
             input: fallbackInput,
             signal,
+            onStreamProgress,
           });
           if (fbRes && !fbRes.usedProviderId && fb.provider?.id) {
             fbRes.usedProviderId = fb.provider.id;
