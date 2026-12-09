@@ -4704,7 +4704,7 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
               </div>
 
               <div className="mail-form-actions">
-                {(mcpServerId === "mobile-mcp" || (mcpServerId === "kimi-cu" && !isNonMacHost)) && (
+                {(mcpServerId === "mobile-mcp" || mcpServerId === "anycu" || (mcpServerId === "kimi-cu" && !isNonMacHost)) && (
                   <button
                     id="mcp-admin-setup-btn"
                     type="button"

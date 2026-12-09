@@ -214,6 +214,15 @@ test("skills store and settings permissions render anyCu and custom MCP tools wi
   assert.ok(detailHtml.includes("anycu mcp"), "anyCu detail view should show anycu hint");
   assert.ok(detailHtml.includes("ANYCU_LOG"), "anyCu JSON editor should preserve env map");
   assert.ok(
+    detailHtml.includes('id="mcp-admin-setup-btn"') &&
+      detailHtml.includes("让主 Bot 安装并配置"),
+    "anyCu detail view should expose the one-click admin setup button across platforms"
+  );
+  assert.ok(
+    appJs.includes('"skills.anycuSetupPrompt"'),
+    "web bundle should wire skills.anycuSetupPrompt"
+  );
+  assert.ok(
     !detailHtml.includes("/Applications/KimiCU.app/Contents/MacOS/kimi-cu"),
     "anyCu detail view must not fall back to KimiCU path"
   );

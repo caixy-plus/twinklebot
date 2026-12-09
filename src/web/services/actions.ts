@@ -594,13 +594,19 @@ export async function handleBotComputerCardActivate() {
   }
 }
 
-export async function requestAdminMcpSetup(serverId: "kimi-cu" | "mobile-mcp") {
+export async function requestAdminMcpSetup(serverId: "kimi-cu" | "anycu" | "mobile-mcp") {
   const admin = getPrimarySessionFromState(getState());
   if (!admin) {
     showToast(tr("actions.adminBotMissing"));
     return;
   }
-  const text = tr(serverId === "kimi-cu" ? "skills.kimiSetupPrompt" : "skills.mobileSetupPrompt");
+  const promptKey =
+    serverId === "kimi-cu"
+      ? "skills.kimiSetupPrompt"
+      : serverId === "anycu"
+        ? "skills.anycuSetupPrompt"
+        : "skills.mobileSetupPrompt";
+  const text = tr(promptKey);
   await apiJson(`/api/sessions/${encodeURIComponent(admin.id)}/messages`, {
     method: "POST",
     body: JSON.stringify({ text }),
