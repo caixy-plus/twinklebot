@@ -12,7 +12,11 @@ import {
   markModelUnavailable,
 } from "../router.js";
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
-import { inferImageMimeType, parseToolArguments } from "./gemini-driver.js";
+import {
+  inferImageMimeType,
+  normalizeInlineImageData,
+  parseToolArguments,
+} from "./gemini-driver.js";
 import {
   createStreamProgressReporter,
   isTransientProviderError,
@@ -366,12 +370,17 @@ export function canonicalToOpenAiMessages(
           if (p?.type === "text") {
             content.push({ type: "text", text: sanitizeSurrogates(String(p.text || "")) });
           } else if (p?.type === "image" && p.data) {
-            const mime = inferImageMimeType(p.data, p.mime_type || p.mimeType);
-            content.push({
-              type: "image_url",
-              image_url: { url: `data:${mime};base64,${p.data}` },
-            });
+            const norm = normalizeInlineImageData(p.data, p.mime_type || p.mimeType);
+            if (norm) {
+              content.push({
+                type: "image_url",
+                image_url: { url: `data:${norm.mimeType};base64,${norm.data}` },
+              });
+            }
           }
+        }
+        if (content.length === 0) {
+          content.push({ type: "text", text: "" });
         }
         messages.push({ role: "user", content });
       }

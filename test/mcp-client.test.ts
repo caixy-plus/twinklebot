@@ -11,6 +11,7 @@ import {
   parseMcpFunctionName,
   isMcpToolName,
   sanitizeMcpSchemaForGemini,
+  decodeMcpImageData,
   createMcpManager,
 } from "../src/lib/mcp-client.js";
 
@@ -782,4 +783,91 @@ rl.on("line", (line) => {
   assert.equal(tabSummary?.readOnly, false);
   assert.deepEqual(tabSummary?.params, ["sub_action", "url", "tab_id"]);
   assert.deepEqual(tabSummary?.required, ["sub_action"]);
+});
+
+test("decodeMcpImageData and callTool strip data-URI prefixes, infer true MIME from magic bytes, and drop corrupt MCP image payloads", async (t) => {
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const jpegB64 = jpegBytes.toString("base64");
+
+  const decoded = decodeMcpImageData(`data:image/jpeg;base64,${jpegB64}`, "image/png");
+  assert.ok(decoded);
+  assert.deepEqual(decoded.buffer, jpegBytes);
+  assert.equal(decoded.mimeType, "image/jpeg");
+  assert.equal(decodeMcpImageData("not-a-valid-image-at-all", "image/png"), null);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-img-test-"));
+  const scriptPath = path.join(dir, "mock-img.mjs");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(
+    scriptPath,
+    `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: "2024-11-05", serverInfo: { name: "img-srv", version: "0.1.0" }, capabilities: { tools: {} } },
+    });
+  } else if (msg.method === "tools/list") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        tools: [
+          { name: "data_uri_shot", description: "shot", inputSchema: { type: "object", properties: {} } },
+          { name: "corrupt_shot", description: "bad", inputSchema: { type: "object", properties: {} } },
+        ],
+      },
+    });
+  } else if (msg.method === "tools/call") {
+    const tool = msg.params?.name;
+    if (tool === "data_uri_shot") {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          content: [
+            { type: "text", text: "ok" },
+            { type: "image", data: "data:image/jpeg;base64,${jpegB64}", mimeType: "image/png" },
+          ],
+        },
+      });
+    } else {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          content: [
+            { type: "text", text: "ok" },
+            { type: "image", data: "not-a-valid-image-at-all", mimeType: "image/png" },
+          ],
+        },
+      });
+    }
+  }
+});
+`,
+    "utf8"
+  );
+
+  const mgr = createMcpManager({
+    getServersConfig: () => ({
+      img: { type: "stdio", command: process.execPath, args: [scriptPath] },
+    }),
+  });
+  t.after(() => mgr.closeAll());
+
+  const okRes = await mgr.callTool("mcp__img__data_uri_shot", {});
+  assert.ok(okRes.screenshot);
+  assert.deepEqual(okRes.screenshot.subarray(0, 3), Buffer.from([0xff, 0xd8, 0xff]));
+  assert.equal(okRes.mimeType, "image/jpeg");
+
+  const badRes = await mgr.callTool("mcp__img__corrupt_shot", {});
+  assert.equal(badRes.screenshot, null);
 });

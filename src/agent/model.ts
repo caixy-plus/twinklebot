@@ -22,6 +22,7 @@ import type { OpenAiOAuthManager } from "../lib/openai-oauth.js";
 import {
   createGeminiDriver,
   inferImageMimeType,
+  normalizeInlineImageData,
 } from "./providers/gemini-driver.js";
 
 export { inferImageMimeType };
@@ -54,10 +55,12 @@ export function userStep(text: string, png?: unknown): { type: "user_input"; con
     const explicitMime = isDescriptor
       ? (item as any).mimeType || (item as any).mime_type || ""
       : "";
+    const norm = normalizeInlineImageData(data, explicitMime);
+    if (!norm) continue;
     content.push({
       type: "image",
-      data,
-      mime_type: inferImageMimeType(data, explicitMime),
+      data: norm.data,
+      mime_type: norm.mimeType,
     });
   }
   return {

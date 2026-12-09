@@ -6,7 +6,11 @@ import {
   markModelUnavailable,
 } from "../router.js";
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
-import { inferImageMimeType, parseToolArguments } from "./gemini-driver.js";
+import {
+  inferImageMimeType,
+  normalizeInlineImageData,
+  parseToolArguments,
+} from "./gemini-driver.js";
 import {
   createStreamProgressReporter,
   isTransientProviderError,
@@ -57,10 +61,10 @@ function extractInlineToolImages(result: unknown): {
     const kept: any[] = [];
     for (const img of obj.images) {
       if (img && typeof img === "object" && typeof img.data === "string" && img.data.length > 0) {
-        images.push({
-          data: img.data,
-          mimeType: inferImageMimeType(img.data, img.mime_type || img.mimeType),
-        });
+        const norm = normalizeInlineImageData(img.data, img.mime_type || img.mimeType);
+        if (norm) {
+          images.push(norm);
+        }
       } else {
         kept.push(img);
       }
@@ -70,10 +74,10 @@ function extractInlineToolImages(result: unknown): {
     }
   }
   if (typeof obj.image === "string" && obj.image.length > 128) {
-    images.push({
-      data: obj.image,
-      mimeType: inferImageMimeType(obj.image, obj.mimeType || obj.mime_type),
-    });
+    const norm = normalizeInlineImageData(obj.image, obj.mimeType || obj.mime_type);
+    if (norm) {
+      images.push(norm);
+    }
     cloned = { ...(cloned || obj), image: "[image attached]" };
   }
 
@@ -220,11 +224,13 @@ export function canonicalToResponsesInput(inputSteps: any[] = []): any[] {
             content.push({ type: "input_text", text: sanitizeSurrogates(txt) });
           }
         } else if (p?.type === "image" && p.data) {
-          const mime = inferImageMimeType(p.data, p.mime_type || p.mimeType);
-          content.push({
-            type: "input_image",
-            image_url: `data:${mime};base64,${p.data}`,
-          });
+          const norm = normalizeInlineImageData(p.data, p.mime_type || p.mimeType);
+          if (norm) {
+            content.push({
+              type: "input_image",
+              image_url: `data:${norm.mimeType};base64,${norm.data}`,
+            });
+          }
         }
       }
       if (content.length > 0) {

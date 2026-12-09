@@ -9,7 +9,9 @@ import {
 } from "../src/agent/providers/registry.js";
 import {
   createGeminiDriver,
+  inferImageMimeType,
   normalizeGeminiApiError,
+  normalizeInlineImageData,
   sanitizeInputForGemini,
 } from "../src/agent/providers/gemini-driver.js";
 import {
@@ -1396,4 +1398,37 @@ test("Gemini native sends supported levels while preserving stateless prompt con
   assert.equal(payloads[2].generation_config.thinking_summaries, "none");
   assert.deepEqual(payloads[0], payloads[1]);
   assert.ok(payloads.every(p => p.store === false));
+});
+
+test("inferImageMimeType and normalizeInlineImageData strip data-URIs, self-heal recoverable poisoned prefixes, and drop unrecoverable corrupt images", () => {
+  const jpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]).toString("base64");
+  assert.equal(inferImageMimeType(jpegB64, "image/png"), "image/jpeg");
+  assert.equal(inferImageMimeType("AAAA", "image/webp"), "image/webp");
+
+  assert.deepEqual(
+    normalizeInlineImageData(`data:image/jpeg;base64,${jpegB64}`, "image/png"),
+    { data: jpegB64, mimeType: "image/jpeg" }
+  );
+  assert.deepEqual(
+    normalizeInlineImageData(`dataimage/jpegbase64${jpegB64}`, "image/png"),
+    { data: jpegB64, mimeType: "image/jpeg" }
+  );
+  assert.equal(normalizeInlineImageData("dataimage/pngbase64AAAA", "image/png"), null);
+
+  const history = [
+    {
+      type: "user_input",
+      content: [
+        { type: "text", text: "Current screen:" },
+        { type: "image", data: `dataimage/jpegbase64${jpegB64}`, mime_type: "image/png" },
+        { type: "image", data: "dataimage/pngbase64AAAA", mime_type: "image/png" },
+      ],
+    },
+  ];
+  const msgs = canonicalToOpenAiMessages("sys", history);
+  assert.equal(msgs[1].role, "user");
+  assert.deepEqual(msgs[1].content, [
+    { type: "text", text: "Current screen:" },
+    { type: "image_url", image_url: { url: `data:image/jpeg;base64,${jpegB64}` } },
+  ]);
 });

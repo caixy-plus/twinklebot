@@ -432,6 +432,61 @@ export function sanitizeMcpSchemaForGemini(rawSchema: any): Record<string, any> 
   return sanitizeMcpSchemaNode(rawSchema, {}, new Set());
 }
 
+export function decodeMcpImageData(
+  rawData: unknown,
+  declaredMime?: unknown
+): { buffer: Buffer; mimeType: string } | null {
+  let str = String(rawData || "").trim();
+  if (!str) return null;
+  let dataUriMime = "";
+  const dataUriMatch = str.match(/^data:([^;,\s]+)?(?:;charset=[^;,\s]+)?;base64,/i);
+  if (dataUriMatch) {
+    dataUriMime = String(dataUriMatch[1] || "").trim().toLowerCase();
+    str = str.slice(dataUriMatch[0].length);
+  }
+  const cleaned = str.replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const buffer = Buffer.from(cleaned, "base64");
+  if (buffer.length === 0) return null;
+
+  let detectedMime = "";
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    detectedMime = "image/png";
+  } else if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    detectedMime = "image/jpeg";
+  } else if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    detectedMime = "image/webp";
+  } else if (
+    buffer.length >= 6 &&
+    (buffer.subarray(0, 6).toString("ascii") === "GIF87a" ||
+      buffer.subarray(0, 6).toString("ascii") === "GIF89a")
+  ) {
+    detectedMime = "image/gif";
+  } else if (buffer.length >= 2 && buffer[0] === 0x42 && buffer[1] === 0x4d) {
+    detectedMime = "image/bmp";
+  }
+
+  if (detectedMime) {
+    return { buffer, mimeType: detectedMime };
+  }
+
+  const declared = String(declaredMime || dataUriMime || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (declared === "image/svg+xml") {
+    const headText = buffer.subarray(0, 256).toString("utf8").trimStart().toLowerCase();
+    if (headText.startsWith("<svg") || headText.startsWith("<?xml")) {
+      return { buffer, mimeType: "image/svg+xml" };
+    }
+  }
+  return null;
+}
+
 export function buildScrubbedEnv(extraEnv: Record<string, unknown> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of SCRUBBED_ENV_KEYS) {
@@ -810,8 +865,11 @@ function createStdioSession(
           textParts.push(item.text);
         } else if (item.type === "image" && typeof item.data === "string" && item.data) {
           if (!screenshot) {
-            screenshot = Buffer.from(item.data, "base64");
-            mimeType = item.mimeType || item.mime_type || "image/png";
+            const decoded = decodeMcpImageData(item.data, item.mimeType || item.mime_type);
+            if (decoded) {
+              screenshot = decoded.buffer;
+              mimeType = decoded.mimeType;
+            }
           }
         }
       }

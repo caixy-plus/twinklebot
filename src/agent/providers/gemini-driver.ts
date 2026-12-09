@@ -55,12 +55,29 @@ export function parseToolArguments(rawArgs: unknown): {
   };
 }
 
+const DATA_URI_BASE64_PREFIX_RE = /^data:([^;,\s]+)?(?:;charset=[^;,\s]+)?;base64,/i;
+const POISONED_DATA_URI_RE = /^dataimage\/[a-z0-9.+-]+base64([A-Za-z0-9+/=]*)$/i;
+
+function hasKnownImageMagicBase64Head(cleaned: string): boolean {
+  const head = cleaned.slice(0, 24);
+  return (
+    head.startsWith("/9j/") ||
+    head.startsWith("iVBOR") ||
+    head.startsWith("UklGR") ||
+    head.startsWith("R0lGOD") ||
+    head.startsWith("Qk")
+  );
+}
+
 export function inferImageMimeType(base64Data = "", explicitMime = ""): string {
-  const cleanMime = String(explicitMime || "").split(";")[0].trim().toLowerCase();
-  if (cleanMime.startsWith("image/") || cleanMime === "application/pdf") {
-    return cleanMime;
+  let cleaned = String(base64Data || "").trim();
+  let dataUriMime = "";
+  const dataUriMatch = cleaned.match(DATA_URI_BASE64_PREFIX_RE);
+  if (dataUriMatch) {
+    dataUriMime = String(dataUriMatch[1] || "").trim().toLowerCase();
+    cleaned = cleaned.slice(dataUriMatch[0].length);
   }
-  const head = String(base64Data || "").trim().slice(0, 24);
+  const head = cleaned.trim().slice(0, 24);
   if (head.startsWith("/9j/")) return "image/jpeg";
   if (head.startsWith("iVBOR")) return "image/png";
   if (head.startsWith("UklGR")) return "image/webp";
@@ -68,7 +85,42 @@ export function inferImageMimeType(base64Data = "", explicitMime = ""): string {
   if (head.startsWith("Qk")) return "image/bmp";
   if (head.startsWith("JVBERi")) return "application/pdf";
   if (head.startsWith("PHN2Zw") || head.startsWith("PD94bWw")) return "image/svg+xml";
+
+  const cleanMime = String(explicitMime || dataUriMime || "").split(";")[0].trim().toLowerCase();
+  if (cleanMime.startsWith("image/") || cleanMime === "application/pdf") {
+    return cleanMime;
+  }
   return "image/png";
+}
+
+export function normalizeInlineImageData(
+  rawData: unknown,
+  explicitMime = ""
+): { data: string; mimeType: string } | null {
+  let str = String(rawData || "").trim();
+  if (!str) return null;
+  let dataUriMime = "";
+  const dataUriMatch = str.match(DATA_URI_BASE64_PREFIX_RE);
+  if (dataUriMatch) {
+    dataUriMime = String(dataUriMatch[1] || "").trim().toLowerCase();
+    str = str.slice(dataUriMatch[0].length);
+  }
+  let cleaned = str.replace(/\s+/g, "");
+  if (!cleaned) return null;
+
+  const poisonedMatch = cleaned.match(POISONED_DATA_URI_RE);
+  if (poisonedMatch) {
+    const rest = poisonedMatch[1] || "";
+    if (!rest || !hasKnownImageMagicBase64Head(rest)) {
+      return null;
+    }
+    cleaned = rest;
+  }
+
+  return {
+    data: cleaned,
+    mimeType: inferImageMimeType(cleaned, explicitMime || dataUriMime),
+  };
 }
 
 export function extractGeminiUsage(res: any): TokenUsage {
@@ -272,6 +324,13 @@ function normalizeTextParts(content: any): any[] {
       }
       continue;
     }
+    if (part.type === "image") {
+      const norm = normalizeInlineImageData(part.data, part.mime_type || part.mimeType || "");
+      if (norm) {
+        out.push({ ...part, data: norm.data, mime_type: norm.mimeType });
+      }
+      continue;
+    }
     out.push(part);
   }
   return out;
@@ -334,7 +393,10 @@ function extractFunctionResultParts(fr: any): any[] {
       if (item.type === "text" && typeof item.text === "string") {
         textChunks.push(item.text);
       } else if (item.type === "image" && item.data) {
-        parts.push(item);
+        const norm = normalizeInlineImageData(item.data, item.mime_type || item.mimeType || "");
+        if (norm) {
+          parts.push({ ...item, data: norm.data, mime_type: norm.mimeType });
+        }
       }
     }
     const joined = textChunks.join("\n");
