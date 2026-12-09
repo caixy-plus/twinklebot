@@ -11,7 +11,7 @@ const DESKTOP_INTENT_RE =
   /(点击|双击|右击|拖动|拖拽|滚动|截图|截屏|看.*屏幕|看.*桌面|打开.*浏览器|打开.*应用|打开.*软件|打开.*网页|桌面.*窗口|关闭.*窗口|关掉.*窗口|登录.*页|界面|按钮|click|scroll|drag|screenshot|open_url|firefox|chromium|xfce)/i;
 
 const MAC_HOST_GUI_INTENT_RE =
-  /(kimi-?cu|访达|finder|微信|wechat|飞书|lark|钉钉|企业微信|safari|备忘录|系统设置|mac\s*上|宿主机.*(窗口|应用|软件)|你的电脑.*(窗口|应用|软件)|我的电脑.*(窗口|应用|软件)|本机.*(窗口|应用|软件))/i;
+  /(kimi-?cu|any-?cu|访达|finder|微信|wechat|飞书|lark|钉钉|企业微信|safari|备忘录|系统设置|mac\s*上|宿主机.*(窗口|应用|软件)|你的电脑.*(窗口|应用|软件)|我的电脑.*(窗口|应用|软件)|本机.*(窗口|应用|软件))/i;
 
 // Heavy engineering work that merits Argon directly in heuristic v1 fallback (routine single-step shell/log checks stay on Hydrogen).
 const STANDARD_WORK_RE =

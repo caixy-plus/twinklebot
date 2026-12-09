@@ -966,23 +966,35 @@ export function formatMcpServersJson(
   serverId = "kimi-cu",
   hostPlatform?: string | null
 ): string {
-  const fallback = serverId === "mobile-mcp"
-    ? { command: "mcp-server-mobile", args: ["--stdio"] }
-    : getDefaultKimiCuConfig(hostPlatform);
+  const fallback =
+    serverId === "mobile-mcp"
+      ? { command: "mcp-server-mobile", args: ["--stdio"] }
+      : serverId === "anycu"
+        ? { command: "anycu", args: ["mcp"] }
+        : serverId === "kimi-cu"
+          ? getDefaultKimiCuConfig(hostPlatform)
+          : { command: "", args: [] as string[] };
   const cfg = mcpServers?.[serverId] || fallback;
   const rawCmd = String(cfg.command || "").trim();
   const cmd =
-    fallback.command === "" && rawCmd === DEFAULT_KIMI_CU_MCP_CONFIG.command
+    serverId === "kimi-cu" && fallback.command === "" && rawCmd === DEFAULT_KIMI_CU_MCP_CONFIG.command
       ? ""
       : rawCmd || fallback.command;
+  const entry: Record<string, any> = {
+    type: cfg.type || "stdio",
+    command: cmd,
+    args: Array.isArray(cfg.args) ? cfg.args : fallback.args,
+  };
+  if (typeof cfg.enabled === "boolean") {
+    entry.enabled = cfg.enabled;
+  }
+  if (cfg.env && typeof cfg.env === "object" && !Array.isArray(cfg.env) && Object.keys(cfg.env).length > 0) {
+    entry.env = cfg.env;
+  }
   return JSON.stringify(
     {
       mcpServers: {
-        [serverId]: {
-          type: cfg.type || "stdio",
-          command: cmd,
-          args: Array.isArray(cfg.args) ? cfg.args : fallback.args,
-        },
+        [serverId]: entry,
       },
     },
     null,
@@ -1022,12 +1034,21 @@ export function parseMcpConfigJsonInput(
     );
   }
   const args = Array.isArray(target.args) ? target.args.map((x: any) => String(x)) : [];
+  let cleanEnv: Record<string, string> | undefined;
+  if (target.env && typeof target.env === "object" && !Array.isArray(target.env)) {
+    const envEntries = Object.entries(target.env)
+      .filter(([k, v]) => typeof k === "string" && k.trim().length > 0 && v != null)
+      .map(([k, v]) => [k.trim(), String(v)] as const);
+    if (envEntries.length > 0) cleanEnv = Object.fromEntries(envEntries);
+  }
   return {
     ...(prevMcpServers || {}),
     [serverId]: {
       type: "stdio",
       command,
       args,
+      ...(typeof target.enabled === "boolean" ? { enabled: target.enabled } : {}),
+      ...(cleanEnv ? { env: cleanEnv } : {}),
     },
   };
 }

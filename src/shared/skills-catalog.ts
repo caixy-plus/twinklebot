@@ -127,6 +127,18 @@ export const PLATFORM_SKILLS: SkillMeta[] = [
     mcpServerId: "kimi-cu",
   },
   {
+    id: "anycu",
+    name: "anyCu 桌面与浏览器操控",
+    nameEn: "anyCu Computer Use",
+    desc: "通过本地 anyCu MCP 零抢占操控桌面软件与后台 Stealth 浏览器（不移动物理鼠标、不抢窗口焦点，支持 UI 控件树、SoM 标注与 QuickJS 批处理脚本）",
+    descEn: "Zero-hijack desktop & stealth browser automation via local anyCu MCP (never moves cursor or steals focus; UI tree, SoM badges, and QuickJS batch scripting)",
+    icon: "🧭",
+    category: "platform",
+    builtin: false,
+    removable: true,
+    mcpServerId: "anycu",
+  },
+  {
     id: "mobile-mcp",
     name: "Mobile MCP 安卓手机操控",
     nameEn: "Mobile MCP Android Control",
@@ -301,6 +313,56 @@ export function resolveInstalledSkillIds(settings: any): string[] {
   for (const id of raw) {
     if (isInstallableSkill(id) && !out.includes(id)) out.push(id);
   }
+  return out;
+}
+
+export const CATALOG_MCP_SERVER_IDS: readonly string[] = PLATFORM_SKILLS
+  .map((s) => s.mcpServerId)
+  .filter((id): id is string => typeof id === "string" && id.length > 0);
+
+const CATALOG_MCP_SERVER_ID_SET = new Set(CATALOG_MCP_SERVER_IDS);
+
+export function isCatalogMcpServerId(serverId: unknown): boolean {
+  return CATALOG_MCP_SERVER_ID_SET.has(String(serverId || "").trim());
+}
+
+/**
+ * Resolves all MCP server IDs that should be active for agent turns:
+ * 1. Catalog MCP skills (`kimi-cu`, `anycu`, `mobile-mcp`) ONLY when added in Skills Store (`installedSkills`) and not `enabled: false`.
+ * 2. Any non-catalog custom `mcpServers` entries configured with a non-empty `command` and not `enabled: false`.
+ */
+export function resolveActiveMcpServerIds(settings: any): string[] {
+  const installedSkills = resolveInstalledSkillIds(settings);
+  const rawServers =
+    settings &&
+    typeof settings === "object" &&
+    settings.mcpServers &&
+    typeof settings.mcpServers === "object" &&
+    !Array.isArray(settings.mcpServers)
+      ? (settings.mcpServers as Record<string, any>)
+      : {};
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  for (const skillId of installedSkills) {
+    const serverId = getSkillMeta(skillId)?.mcpServerId;
+    if (!serverId || seen.has(serverId)) continue;
+    const cfg = rawServers[serverId];
+    if (cfg && typeof cfg === "object" && cfg.enabled === false) continue;
+    seen.add(serverId);
+    out.push(serverId);
+  }
+
+  for (const [rawId, cfg] of Object.entries(rawServers)) {
+    const serverId = String(rawId || "").trim();
+    if (!serverId || seen.has(serverId) || CATALOG_MCP_SERVER_ID_SET.has(serverId)) continue;
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) continue;
+    if (cfg.enabled === false) continue;
+    if (!String(cfg.command || "").trim()) continue;
+    seen.add(serverId);
+    out.push(serverId);
+  }
+
   return out;
 }
 

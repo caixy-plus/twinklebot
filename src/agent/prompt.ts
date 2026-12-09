@@ -39,6 +39,33 @@ export function buildKimiCuPromptSection(
   return lines.join("\n");
 }
 
+export function buildActiveMcpServersPromptSection(
+  profiles: Array<McpRuntimeProfile | Record<string, any>> = []
+): string {
+  const blocks: string[] = [];
+  for (const profile of profiles) {
+    if (!profile || typeof profile !== "object") continue;
+    const serverId = String(profile.serverId || "").trim();
+    if (!serverId) continue;
+    const serverName = String(profile.serverInfo?.name || serverId).trim();
+    const serverVer = String(profile.serverInfo?.version || "").trim();
+    const header = `- ${serverName}${serverVer ? ` v${serverVer}` : ""} (server: \`${serverId}\`)`;
+    const subLines = [header];
+    const tools = Array.isArray(profile.tools) ? profile.tools : [];
+    if (tools.length > 0) {
+      subLines.push(
+        `  Live tools: ${tools.map((t: any) => t.fullName || `mcp__${serverId.replace(/[^a-zA-Z0-9_]/g, "_")}__${t.name}`).join(", ")}`
+      );
+    }
+    const instructions = String(profile.instructions || "").trim();
+    if (instructions) {
+      subLines.push(`  Server instructions: ${instructions.slice(0, 1200)}`);
+    }
+    blocks.push(subLines.join("\n"));
+  }
+  return blocks.join("\n");
+}
+
 const MEMORY_CATEGORY_LABELS: Record<string, string> = {
   identity: "身份",
   preference: "偏好",
@@ -342,6 +369,20 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
 
     if (config.mobileMcpActive && hostExecutionMode !== "off") {
       sections.push(renderPromptSection("system/capabilities-mcp.md", "mobile_mcp_active"));
+    }
+
+    const activeMcpProfiles = Array.isArray(config.activeMcpProfiles)
+      ? config.activeMcpProfiles
+      : [];
+    if (activeMcpProfiles.length > 0 && hostExecutionMode !== "off") {
+      const activeMcpServersSection = buildActiveMcpServersPromptSection(activeMcpProfiles);
+      if (activeMcpServersSection) {
+        sections.push(
+          renderPromptSection("system/capabilities-mcp.md", "custom_mcp_active", {
+            activeMcpServersSection,
+          })
+        );
+      }
     }
   }
 

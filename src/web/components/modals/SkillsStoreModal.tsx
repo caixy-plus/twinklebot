@@ -4595,7 +4595,13 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
                       : t("skills.mcpCheckingCmd", {
                           cmd:
                             settings?.mcpServers?.[mcpServerId]?.command ||
-                            (mcpServerId === "mobile-mcp" ? "mcp-server-mobile" : defaultKimiConfig.command) ||
+                            (mcpServerId === "mobile-mcp"
+                              ? "mcp-server-mobile"
+                              : mcpServerId === "anycu"
+                                ? "anycu"
+                                : mcpServerId === "kimi-cu"
+                                  ? defaultKimiConfig.command
+                                  : "") ||
                             t("skills.mcpLocalFallback"),
                         })
                     : srv.connected
@@ -4652,14 +4658,22 @@ const SkillsStoreModalBody = memo(function SkillsStoreModalBody({
               <div className="mail-field mcp-json-block">
                 <label htmlFor="mcp-config-json-input">{t("skills.mcpJsonLabel")}</label>
                 <span className="mail-field-hint">
-                  {mcpServerId === "mobile-mcp" ? t("skills.mobileMcpHint") : isNonMacHost ? (
-                    <>{t("skills.mcpNonMacHint")}</>
+                  {mcpServerId === "mobile-mcp" ? (
+                    t("skills.mobileMcpHint")
+                  ) : mcpServerId === "anycu" ? (
+                    t("skills.anycuMcpHint")
+                  ) : mcpServerId === "kimi-cu" ? (
+                    isNonMacHost ? (
+                      <>{t("skills.mcpNonMacHint")}</>
+                    ) : (
+                      <>
+                        {t("skills.mcpMacHintBefore")}{" "}
+                        <code>/Applications/KimiCU.app/Contents/MacOS/kimi-cu mcp -s user</code>
+                        {t("skills.mcpMacHintAfter")}
+                      </>
+                    )
                   ) : (
-                    <>
-                      {t("skills.mcpMacHintBefore")}{" "}
-                      <code>/Applications/KimiCU.app/Contents/MacOS/kimi-cu mcp -s user</code>
-                      {t("skills.mcpMacHintAfter")}
-                    </>
+                    t("skills.genericMcpHint")
                   )}
                 </span>
                 <textarea

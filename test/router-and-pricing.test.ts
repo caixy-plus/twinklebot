@@ -93,6 +93,14 @@ test("3-tier router selects Hydrogen 4-gear (Low/Med/High/XHigh) for chat/deskto
   assert.equal(macGui.thinkingLevel, "medium");
   assert.equal(macGui.captureInitialScreen, false);
 
+  const anycuGui = selectRoute({
+    rawUserText: "用 anycu 看看后台窗口状态",
+    config: BASE_CONFIG,
+  });
+  assert.equal(anycuGui.tier, "standard");
+  assert.equal(anycuGui.model, "gemini-4-argon");
+  assert.equal(anycuGui.captureInitialScreen, false);
+
   const customStandard = selectRoute({
     rawUserText: "用 kimi-cu 看看我 Mac 上微信和访达窗口现在是什么状态",
     config: BASE_CONFIG,

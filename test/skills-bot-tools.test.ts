@@ -110,12 +110,12 @@ test("redactToolArgsForDisplay masks secrets", () => {
   assert.equal(redactToolArgsForDisplay("type_text", other), other);
 });
 
-test("skill_list reports platform (7 builtin + 4 optional platform skills) and office categories without custom skills", async (t) => {
+test("skill_list reports platform (7 builtin + 5 optional platform skills) and office categories without custom skills", async (t) => {
   const { ctx, store } = setup(t, ["custom-mail"]);
   const r = await runBotCollabTool("skill_list", {}, ctx());
   assert.equal(r.ok, true);
-  assert.equal(r.platform.length, 11);
-  for (const optId of ["kimi-cu", "mobile-mcp", "feishu-bot", "telegram-bot"]) {
+  assert.equal(r.platform.length, 12);
+  for (const optId of ["kimi-cu", "anycu", "mobile-mcp", "feishu-bot", "telegram-bot"]) {
     const row = r.platform.find((s: any) => s.id === optId);
     assert.ok(row, `missing optional platform skill ${optId}`);
     assert.equal(row.removable, true);

@@ -185,6 +185,11 @@ test("DEFAULT_MCP_SERVERS contains exact kimi-cu stdio definition", () => {
     command: "",
     args: ["mcp", "-s", "user"],
   });
+  assert.deepEqual(DEFAULT_MCP_SERVERS["anycu"], {
+    type: "stdio",
+    command: "anycu",
+    args: ["mcp"],
+  });
 });
 
 test("MCP tool namespacing maps serverId and toolName losslessly for known servers", () => {
@@ -525,4 +530,256 @@ rl.on("line", (line) => {
   await mgr.callTool("mcp__kimi_cu__paste", { app: "Notes", text: "hi" });
   const toolsV3 = await mgr.listGeminiTools(["kimi-cu"]);
   assert.ok(toolsV3.some((x) => x.name === "mcp__kimi_cu__inspect_displays"));
+});
+
+test("sanitizeMcpSchemaForGemini resolves Draft 2020-12 $defs/$ref, nullable anyOf, const, top-level oneOf, and cyclic refs", () => {
+  const observeSchema = {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    $defs: {
+      ObservationMode: { type: "string", enum: ["tree", "image", "full"] },
+      TargetId: {
+        oneOf: [
+          {
+            type: "object",
+            properties: {
+              kind: { type: "string", const: "desktop_window" },
+              app_id: { type: "string" },
+              pid: { type: "integer", minimum: 0 },
+              window_id: { type: "integer", minimum: 0 },
+            },
+            required: ["kind", "app_id", "pid", "window_id"],
+          },
+          {
+            type: "object",
+            properties: {
+              kind: { type: "string", const: "browser_tab" },
+              browser_id: { type: "string" },
+              tab_id: { type: "string" },
+            },
+            required: ["kind", "browser_id", "tab_id"],
+          },
+        ],
+      },
+      RecursiveNode: {
+        type: "object",
+        properties: {
+          label: { type: "string" },
+          child: { $ref: "#/$defs/RecursiveNode" },
+        },
+      },
+    },
+    properties: {
+      target: { $ref: "#/$defs/TargetId" },
+      mode: {
+        anyOf: [{ $ref: "#/$defs/ObservationMode" }, { type: "null" }],
+        description: "Observation mode",
+      },
+      fast_jpeg: {
+        type: ["boolean", "null"],
+        description: "Fast JPEG Q80",
+      },
+      node: { $ref: "#/$defs/RecursiveNode" },
+    },
+    required: ["target"],
+  };
+
+  const cleanObserve = sanitizeMcpSchemaForGemini(observeSchema);
+  assert.deepEqual(cleanObserve, {
+    type: "object",
+    properties: {
+      target: {
+        type: "object",
+        properties: {
+          kind: { type: "string", enum: ["desktop_window", "browser_tab"] },
+          app_id: { type: "string" },
+          pid: { type: "integer" },
+          window_id: { type: "integer" },
+          browser_id: { type: "string" },
+          tab_id: { type: "string" },
+        },
+        required: ["kind"],
+      },
+      mode: {
+        type: "string",
+        enum: ["tree", "image", "full"],
+        description: "Observation mode",
+      },
+      fast_jpeg: {
+        type: "boolean",
+        description: "Fast JPEG Q80",
+      },
+      node: {
+        type: "object",
+        properties: {
+          label: { type: "string" },
+          child: { type: "object", properties: {} },
+        },
+      },
+    },
+    required: ["target"],
+  });
+
+  const browserTabSchema = {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    $defs: {
+      TargetId: observeSchema.$defs.TargetId,
+    },
+    oneOf: [
+      {
+        type: "object",
+        properties: {
+          sub_action: { type: "string", const: "open" },
+          url: { type: "string" },
+        },
+        required: ["sub_action", "url"],
+      },
+      {
+        type: "object",
+        properties: {
+          sub_action: { type: "string", const: "goto" },
+          target: { $ref: "#/$defs/TargetId" },
+          url: { type: "string" },
+        },
+        required: ["sub_action", "target", "url"],
+      },
+      {
+        type: "object",
+        properties: {
+          sub_action: { type: "string", const: "close" },
+          target: { $ref: "#/$defs/TargetId" },
+        },
+        required: ["sub_action", "target"],
+      },
+    ],
+  };
+
+  const cleanBrowserTab = sanitizeMcpSchemaForGemini(browserTabSchema);
+  assert.equal(cleanBrowserTab.type, "object");
+  assert.deepEqual(cleanBrowserTab.required, ["sub_action"]);
+  assert.deepEqual(cleanBrowserTab.properties.sub_action, {
+    type: "string",
+    enum: ["open", "goto", "close"],
+  });
+  assert.deepEqual(cleanBrowserTab.properties.url, { type: "string" });
+  assert.equal(cleanBrowserTab.properties.target.type, "object");
+  assert.deepEqual(cleanBrowserTab.properties.target.required, ["kind"]);
+});
+
+test("listGeminiTools classifies observe and service_info as read-only and extracts oneOf params in runtime profile", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anycu-mcp-test-"));
+  const scriptPath = path.join(dir, "mock-anycu.mjs");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(
+    scriptPath,
+    `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: "2024-11-05",
+        serverInfo: { name: "anycu", version: "0.1.0" },
+        capabilities: { tools: {} },
+        instructions: "anyCu zero-hijack runtime",
+      },
+    });
+  } else if (msg.method === "tools/list") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        tools: [
+          {
+            name: "observe",
+            description: "Observe target",
+            inputSchema: {
+              type: "object",
+              $defs: {
+                TargetId: {
+                  type: "object",
+                  properties: { kind: { type: "string", const: "desktop_window" } },
+                  required: ["kind"],
+                },
+              },
+              properties: { target: { $ref: "#/$defs/TargetId" } },
+              required: ["target"],
+            },
+          },
+          {
+            name: "service_info",
+            description: "Inspect runtime status",
+            inputSchema: { type: "object", properties: {} },
+          },
+          {
+            name: "browser_tab",
+            description: "Manage stealth tabs",
+            inputSchema: {
+              type: "object",
+              oneOf: [
+                {
+                  type: "object",
+                  properties: {
+                    sub_action: { type: "string", const: "open" },
+                    url: { type: "string" },
+                  },
+                  required: ["sub_action", "url"],
+                },
+                {
+                  type: "object",
+                  properties: {
+                    sub_action: { type: "string", const: "attach" },
+                    tab_id: { type: "string" },
+                  },
+                  required: ["sub_action", "tab_id"],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+  }
+});
+`,
+    "utf8"
+  );
+
+  assert.equal(inferMcpToolReadOnly({ name: "observe" }), true);
+  assert.equal(inferMcpToolReadOnly({ name: "service_info" }), true);
+  assert.equal(inferMcpToolReadOnly({ name: "browser_tab" }), false);
+
+  const mgr = createMcpManager({
+    getServersConfig: () => ({
+      anycu: { type: "stdio", command: process.execPath, args: [scriptPath] },
+    }),
+  });
+  t.after(() => mgr.closeAll());
+
+  const decls = await mgr.listGeminiTools(["anycu"]);
+  const observeDecl = decls.find((d) => d.name === "mcp__anycu__observe");
+  const infoDecl = decls.find((d) => d.name === "mcp__anycu__service_info");
+  const tabDecl = decls.find((d) => d.name === "mcp__anycu__browser_tab");
+
+  assert.equal(observeDecl?.parameters?.properties?.risk, undefined);
+  assert.equal(observeDecl?.parameters?.properties?.target?.type, "object");
+  assert.equal(infoDecl?.parameters?.properties?.risk, undefined);
+  assert.ok(tabDecl?.parameters?.properties?.risk);
+  assert.deepEqual(tabDecl?.parameters?.properties?.sub_action?.enum, ["open", "attach"]);
+
+  const profile = mgr.getServerRuntimeProfile("anycu");
+  assert.equal(profile?.tools.find((x) => x.name === "observe")?.readOnly, true);
+  assert.equal(profile?.tools.find((x) => x.name === "service_info")?.readOnly, true);
+  const tabSummary = profile?.tools.find((x) => x.name === "browser_tab");
+  assert.equal(tabSummary?.readOnly, false);
+  assert.deepEqual(tabSummary?.params, ["sub_action", "url", "tab_id"]);
+  assert.deepEqual(tabSummary?.required, ["sub_action"]);
 });

@@ -1280,7 +1280,7 @@ test("Server store-skills API, diagnostics promptOtaStatus, custom_skill_manage(
   const skillsRes = await fetch(`${baseUrl}/api/skills`).then((r) => r.json());
   assert.deepEqual(skillsRes.installedSkills, ["qqmail", "custom-mail"]);
   assert.deepEqual(skillsRes.installedPromptSkills, []);
-  assert.equal(skillsRes.skillsCatalog.platform.length, 11);
+  assert.equal(skillsRes.skillsCatalog.platform.length, 12);
   assert.equal(skillsRes.skillsCatalog.office.length, 2);
   assert.equal(skillsRes.promptStoreSkills.length, 3);
   assert.equal(skillsRes.promptStoreSkills[0].installed, false);

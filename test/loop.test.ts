@@ -1098,6 +1098,190 @@ test("loop exposes host tools by default, dynamically loads mcp__kimi_cu__* only
   }
 });
 
+test("loop auto-loads enabled custom non-catalog mcpServers alongside installed anycu skill, preserves MCP tools on short prompts, and blocks disabled/uninstalled MCP calls", async () => {
+  const { store, cleanup } = createTestStore();
+  try {
+    const session = store.createSession({ title: "anyCu + custom MCP test" });
+    const executor = createFakeExecutor();
+    const requestedServerIds: string[] = [];
+    const calledTools: string[] = [];
+
+    const fakeMcpManager = {
+      async listGeminiTools(ids: string[]) {
+        requestedServerIds.push(...ids);
+        return ids.map((id) => ({
+          type: "function",
+          name: id === "anycu" ? "mcp__anycu__observe" : `mcp__${id.replace(/-/g, "_")}__status`,
+          description: `[MCP:${id}] inspect`,
+          parameters: { type: "object", properties: {} },
+        }));
+      },
+      getServerRuntimeProfile(serverId: string) {
+        if (serverId === "anycu") {
+          return {
+            serverId: "anycu",
+            serverInfo: { name: "anycu", version: "0.1.0" },
+            capabilities: {},
+            runtimeCapabilities: null,
+            instructions: "Call list_targets then observe before click.",
+            tools: [
+              {
+                name: "observe",
+                fullName: "mcp__anycu__observe",
+                description: "Observe target",
+                params: ["target"],
+                required: ["target"],
+                readOnly: true,
+              },
+            ],
+          };
+        }
+        if (serverId === "custom-git") {
+          return {
+            serverId: "custom-git",
+            serverInfo: { name: "git-mcp", version: "1.2.0" },
+            capabilities: {},
+            runtimeCapabilities: null,
+            instructions: "Use read-only git queries first.",
+            tools: [
+              {
+                name: "status",
+                fullName: "mcp__custom_git__status",
+                description: "Git status",
+                params: [],
+                required: [],
+                readOnly: true,
+              },
+            ],
+          };
+        }
+        return null;
+      },
+      async callTool(name: string) {
+        calledTools.push(name);
+        return { result: { ok: true, text: `ok:${name}` }, screenshot: null };
+      },
+    };
+
+    // 1. anycu is configured in mcpServers but NOT yet installed in Skills Store;
+    // custom-git IS auto-loaded, disabled-mcp is skipped, and calling uninstalled mcp__anycu__* is blocked.
+    store.writeSettings({
+      installedSkills: ["qqmail"],
+      mcpServers: {
+        anycu: { type: "stdio", command: "/opt/bin/anycu", args: ["mcp"] },
+        "custom-git": { type: "stdio", command: "/opt/bin/git-mcp", args: [] },
+        "disabled-mcp": { type: "stdio", command: "/opt/bin/disabled", args: [], enabled: false },
+      },
+    });
+
+    const model1 = createFakeModel([
+      {
+        thoughts: [],
+        text: "",
+        calls: [
+          { id: "c_uninstalled", name: "mcp__anycu__observe", args: {} },
+          { id: "c_disabled_custom", name: "mcp__disabled_mcp__status", args: {} },
+        ],
+        outputSteps: [
+          { id: "c_uninstalled", type: "function_call", name: "mcp__anycu__observe", arguments: {} },
+          { id: "c_disabled_custom", type: "function_call", name: "mcp__disabled_mcp__status", arguments: {} },
+        ],
+      },
+      {
+        thoughts: [],
+        text: "anycu not enabled yet",
+        calls: [],
+        outputSteps: [{ type: "model_output", text: "anycu not enabled yet" }],
+      },
+    ]);
+
+    const events1: any[] = [];
+    await runTask({
+      sessionId: session.id,
+      userText: "Check custom git MCP",
+      deps: {
+        model: model1,
+        executor,
+        store,
+        mcpManager: fakeMcpManager,
+        enableBotTools: true,
+        autoRoute: true,
+        config: { maxSteps: 3, settleMs: 0 },
+        emit: (e: any) => events1.push(e),
+      },
+    });
+
+    const step1Tools = model1.historyCalls[0].tools.map((t: any) => t.name);
+    assert.ok(step1Tools.includes("mcp__custom_git__status"));
+    assert.ok(!step1Tools.includes("mcp__anycu__observe"));
+    assert.ok(!step1Tools.includes("mcp__disabled_mcp__status"));
+    assert.equal(calledTools.length, 0);
+    const blockedRes = events1.find((e) => e.type === "result" && e.callId === "c_uninstalled");
+    assert.equal(blockedRes?.result?.ok, false);
+    assert.match(String(blockedRes?.result?.error || ""), /not enabled/i);
+    const blockedCustomRes = events1.find(
+      (e) => e.type === "result" && e.callId === "c_disabled_custom"
+    );
+    assert.equal(blockedCustomRes?.result?.ok, false);
+    assert.match(String(blockedCustomRes?.result?.error || ""), /not enabled/i);
+    assert.ok(model1.historyCalls[0].systemInstruction.includes("git-mcp v1.2.0"));
+
+    // 2. Install anycu in Skills Store and send a short (<=12 char) prompt "试试 anycu":
+    // tools must NOT be trimmed by trivial-chat filter, and anycu instructions appear in system prompt.
+    requestedServerIds.length = 0;
+    store.writeSettings({
+      installedSkills: ["qqmail", "anycu"],
+      mcpServers: {
+        anycu: { type: "stdio", command: "/opt/bin/anycu", args: ["mcp"] },
+        "custom-git": { type: "stdio", command: "/opt/bin/git-mcp", args: [] },
+      },
+    });
+
+    const model2 = createFakeModel([
+      {
+        thoughts: [],
+        text: "",
+        calls: [{ id: "c_anycu", name: "mcp__anycu__observe", args: {} }],
+        outputSteps: [
+          { id: "c_anycu", type: "function_call", name: "mcp__anycu__observe", arguments: {} },
+        ],
+      },
+      {
+        thoughts: [],
+        text: "anycu observed",
+        calls: [],
+        outputSteps: [{ type: "model_output", text: "anycu observed" }],
+      },
+    ]);
+
+    const res2 = await runTask({
+      sessionId: session.id,
+      userText: "试试 anycu",
+      deps: {
+        model: model2,
+        executor,
+        store,
+        mcpManager: fakeMcpManager,
+        enableBotTools: true,
+        autoRoute: true,
+        config: { maxSteps: 3, settleMs: 0 },
+        emit: () => {},
+      },
+    });
+    assert.equal(res2.status, "done");
+    const step2Tools = model2.historyCalls[0].tools.map((t: any) => t.name);
+    assert.ok(step2Tools.includes("mcp__anycu__observe"), "short prompt must not trim MCP tools");
+    assert.ok(step2Tools.includes("mcp__custom_git__status"));
+    assert.deepEqual(calledTools, ["mcp__anycu__observe"]);
+    assert.ok(model2.historyCalls[0].systemInstruction.includes("anycu v0.1.0"));
+    assert.ok(
+      model2.historyCalls[0].systemInstruction.includes("Call list_targets then observe before click.")
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test("runTask feeds uploaded visual image attachments directly into userStep for the model", async () => {
   const { store, dir, cleanup } = createTestStore();
   try {

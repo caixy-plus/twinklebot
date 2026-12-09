@@ -1255,9 +1255,23 @@ const SettingsModalBody = memo(function SettingsModalBody({
   ];
   const permissionRuleTools: [string, string][] = [...basePermissionRuleTools];
   const seenRuleTools = new Set(basePermissionRuleTools.map(([tool]) => tool));
-  for (const [serverId, label] of [["kimi-cu", "KimiCU"], ["mobile-mcp", "Mobile MCP"]]) {
+  const knownMcpLabels: Record<string, string> = {
+    "kimi-cu": "KimiCU",
+    anycu: "anyCu",
+    "mobile-mcp": "Mobile MCP",
+  };
+  const ruleServerIds = [
+    ...new Set([
+      "kimi-cu",
+      "anycu",
+      "mobile-mcp",
+      ...Object.keys(mcpStatusByServer || {}),
+    ]),
+  ];
+  for (const serverId of ruleServerIds) {
+    const label = knownMcpLabels[serverId] || serverId;
     for (const rawTool of mcpStatusByServer?.[serverId]?.tools || []) {
-      const fnName = `mcp__${serverId.replace(/-/g, "_")}__${String(rawTool).trim()}`;
+      const fnName = `mcp__${serverId.replace(/[^a-zA-Z0-9_]/g, "_")}__${String(rawTool).trim()}`;
       if (!rawTool || seenRuleTools.has(fnName)) continue;
       seenRuleTools.add(fnName);
       permissionRuleTools.push([fnName, `${fnName} (${label})`]);

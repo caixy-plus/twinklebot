@@ -24,7 +24,7 @@ import {
   isHostTool,
   runHostTool,
 } from "./host-tools.js";
-import { isMcpToolName } from "../lib/mcp-client.js";
+import { isMcpToolName, parseMcpFunctionName } from "../lib/mcp-client.js";
 import { createMobileAutomationAdb } from "../lib/mobile-automation-adb.js";
 import { createMobileAutomationActivity, readMobileMcpDevices } from "../lib/mobile-automation-activity.js";
 import { normalizeTaskProgressSteps, taskProgressLabel, type TaskProgressStep } from "../shared/task-progress.js";
@@ -114,7 +114,13 @@ import {
   recordRouteOutcome,
 } from "./route-stats.js";
 import { normalizeMailAuthStore } from "../lib/mail-client.js";
-import { OFFICE_SKILLS, getSkillMeta, resolveInstalledSkillIds } from "../shared/skills-catalog.js";
+import {
+  OFFICE_SKILLS,
+  CATALOG_MCP_SERVER_IDS,
+  isCatalogMcpServerId,
+  resolveActiveMcpServerIds,
+  resolveInstalledSkillIds,
+} from "../shared/skills-catalog.js";
 import {
   fallbackThinkingSummary,
   formatStreamProgressSummary,
@@ -2233,16 +2239,16 @@ async function runTaskInner({
         config?.hostExecutionMode ||
         "always";
       const installedSkills = resolveInstalledSkillIds(settings);
+      const activeMcpServerIds = resolveActiveMcpServerIds(settings);
       const activeMcpTools: any[] = [];
+      const activeMcpProfiles: any[] = [];
       const mcpReadOnlyTools = new Set<string>();
       let kimiCuActive = false;
       let kimiCuRuntimeProfile: any = null;
       let mobileMcpActive = false;
       let mcpStatusNote = "";
       if (enableBotTools && hostExecutionMode !== "off" && mcpManager) {
-        for (const skillId of installedSkills) {
-          const serverId = getSkillMeta(skillId)?.mcpServerId;
-          if (!serverId) continue;
+        for (const serverId of activeMcpServerIds) {
           try {
             const tools = await mcpManager.listGeminiTools([serverId]);
             activeMcpTools.push(...tools);
@@ -2253,8 +2259,20 @@ async function runTaskInner({
             if (serverId === "kimi-cu") {
               kimiCuActive = tools.length > 0;
               kimiCuRuntimeProfile = profile;
+            } else if (serverId === "mobile-mcp") {
+              mobileMcpActive = tools.length > 0;
+            } else if (tools.length > 0) {
+              activeMcpProfiles.push(
+                profile || {
+                  serverId,
+                  serverInfo: { name: serverId },
+                  capabilities: {},
+                  runtimeCapabilities: null,
+                  instructions: "",
+                  tools: [],
+                }
+              );
             }
-            if (serverId === "mobile-mcp") mobileMcpActive = tools.length > 0;
           } catch (err: any) {
             if (serverId === "kimi-cu") mcpStatusNote = err?.message || String(err);
           }
@@ -2308,6 +2326,7 @@ async function runTaskInner({
         mobileMcpActive,
         kimiCuActive,
         kimiCuRuntimeProfile,
+        activeMcpProfiles,
         mcpStatusNote,
         globalMemories:
           settings.globalMemories ||
@@ -3599,9 +3618,32 @@ async function runTaskInner({
             }
           }
           if (isMcpToolName(call.name)) {
-            if (call.name.startsWith("mcp__mobile_mcp__") &&
-                !resolveInstalledSkillIds(store?.readSettings?.() || settings).includes("mobile-mcp")) {
-              return { result: { ok: false, error: "Mobile MCP skill is not enabled" }, screenshot: null };
+            const liveSettings = store?.readSettings?.() || settings;
+            const liveActiveServers = resolveActiveMcpServerIds(liveSettings);
+            const liveMcpServers =
+              liveSettings?.mcpServers &&
+              typeof liveSettings.mcpServers === "object" &&
+              !Array.isArray(liveSettings.mcpServers)
+                ? (liveSettings.mcpServers as Record<string, any>)
+                : {};
+            const knownServerIds = [
+              ...new Set([
+                ...CATALOG_MCP_SERVER_IDS,
+                ...liveActiveServers,
+                ...Object.keys(liveMcpServers),
+              ]),
+            ];
+            const parsedMcp = parseMcpFunctionName(call.name, knownServerIds);
+            const isManagedServer =
+              Boolean(parsedMcp) &&
+              (isCatalogMcpServerId(parsedMcp!.serverId) ||
+                Object.prototype.hasOwnProperty.call(liveMcpServers, parsedMcp!.serverId));
+            if (parsedMcp && isManagedServer && !liveActiveServers.includes(parsedMcp.serverId)) {
+              const errMsg =
+                parsedMcp.serverId === "mobile-mcp"
+                  ? "Mobile MCP skill is not enabled"
+                  : `MCP server "${parsedMcp.serverId}" is not enabled`;
+              return { result: { ok: false, error: errMsg }, screenshot: null };
             }
             const mcpHandleGuard = validateToolCallSecretHandles(call.name, call.args || {});
             if (!mcpHandleGuard.ok) {

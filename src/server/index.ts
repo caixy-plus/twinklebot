@@ -488,11 +488,22 @@ export function createServer({
     };
     const clean: Record<string, any> = {};
     for (const [id, cfg] of Object.entries(merged)) {
-      if (!cfg || typeof cfg !== "object") continue;
+      if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) continue;
+      let cleanEnv: Record<string, string> | undefined;
+      if (cfg.env && typeof cfg.env === "object" && !Array.isArray(cfg.env)) {
+        const envEntries = Object.entries(cfg.env)
+          .filter(([k, v]) => typeof k === "string" && k.trim().length > 0 && v != null)
+          .map(([k, v]) => [k.trim(), String(v)] as const);
+        if (envEntries.length > 0) {
+          cleanEnv = Object.fromEntries(envEntries);
+        }
+      }
       clean[id] = {
         type: cfg.type === "stdio" || !cfg.type ? "stdio" : String(cfg.type),
         command: String(cfg.command || ""),
         args: Array.isArray(cfg.args) ? cfg.args.map((a: any) => String(a)) : [],
+        ...(typeof cfg.enabled === "boolean" ? { enabled: cfg.enabled } : {}),
+        ...(cleanEnv ? { env: cleanEnv } : {}),
       };
     }
     return clean;

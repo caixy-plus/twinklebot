@@ -12,6 +12,7 @@ export interface McpServerConfig {
   command: string;
   args?: readonly string[];
   env?: Record<string, string>;
+  enabled?: boolean;
 }
 
 export interface McpDiscoveredToolSummary {
@@ -59,6 +60,8 @@ const KNOWN_READONLY_MCP_TOOLS = new Set([
   "subscribe_system_state",
   "get_system_state",
   "unsubscribe_system_state",
+  "observe",
+  "service_info",
 ]);
 
 const MUTATING_MCP_TOOL_WORDS_RE =
@@ -137,6 +140,11 @@ export function getDefaultMcpServers(
 ): Readonly<Record<string, McpServerConfig>> {
   return Object.freeze({
     "mobile-mcp": { type: "stdio", command: "mcp-server-mobile", args: ["--stdio"] },
+    anycu: Object.freeze({
+      type: "stdio",
+      command: "anycu",
+      args: Object.freeze(["mcp"]),
+    }),
     "kimi-cu": Object.freeze({
       type: "stdio",
       command: isKimiCuSupportedPlatform(platform)
@@ -199,9 +207,158 @@ export function parseMcpFunctionName(
   };
 }
 
-export function sanitizeMcpSchemaForGemini(rawSchema: any): Record<string, any> {
+function collectJsonSchemaDefs(
+  rawSchema: any,
+  inheritedDefs: Record<string, any>
+): Record<string, any> {
+  const next: Record<string, any> = { ...inheritedDefs };
+  for (const key of ["definitions", "$defs"] as const) {
+    const map = rawSchema?.[key];
+    if (map && typeof map === "object" && !Array.isArray(map)) {
+      for (const [k, v] of Object.entries(map)) {
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          next[k] = v;
+        }
+      }
+    }
+  }
+  return next;
+}
+
+function mergeSanitizedProperty(existing: Record<string, any>, incoming: Record<string, any>): Record<string, any> {
+  const merged = { ...existing };
+  if (!merged.description && incoming.description) {
+    merged.description = incoming.description;
+  }
+  if (
+    merged.type === incoming.type &&
+    Array.isArray(merged.enum) &&
+    Array.isArray(incoming.enum)
+  ) {
+    merged.enum = [...new Set([...merged.enum, ...incoming.enum])];
+  }
+  return merged;
+}
+
+function sanitizeMcpSchemaNode(
+  rawSchema: any,
+  inheritedDefs: Record<string, any>,
+  seenRefs: Set<string>
+): Record<string, any> {
   if (!rawSchema || typeof rawSchema !== "object" || Array.isArray(rawSchema)) {
     return { type: "object", properties: {} };
+  }
+
+  const defs = collectJsonSchemaDefs(rawSchema, inheritedDefs);
+  const outerDesc =
+    typeof rawSchema.description === "string" && rawSchema.description.trim()
+      ? rawSchema.description
+      : undefined;
+
+  if (typeof rawSchema.$ref === "string" && rawSchema.$ref.trim()) {
+    const refStr = rawSchema.$ref.trim();
+    const refMatch = refStr.match(/^#\/(?:\$defs|definitions)\/([^/]+)$/);
+    const defName = refMatch ? decodeURIComponent(refMatch[1]) : "";
+    if (!defName || !defs[defName] || seenRefs.has(refStr)) {
+      return {
+        type: "object",
+        ...(outerDesc ? { description: outerDesc } : {}),
+        properties: {},
+      };
+    }
+    const nextSeen = new Set(seenRefs);
+    nextSeen.add(refStr);
+    const resolved = sanitizeMcpSchemaNode(defs[defName], defs, nextSeen);
+    return outerDesc ? { ...resolved, description: outerDesc } : resolved;
+  }
+
+  const rawVariants = Array.isArray(rawSchema.oneOf)
+    ? rawSchema.oneOf
+    : Array.isArray(rawSchema.anyOf)
+      ? rawSchema.anyOf
+      : null;
+
+  if (rawVariants && rawVariants.length > 0) {
+    const nonNullVariants = rawVariants.filter(
+      (v: any) => v && typeof v === "object" && !Array.isArray(v) && v.type !== "null"
+    );
+    if (nonNullVariants.length === 0) {
+      return {
+        type: "string",
+        ...(outerDesc ? { description: outerDesc } : {}),
+      };
+    }
+    const branches = nonNullVariants.map((v: any) =>
+      sanitizeMcpSchemaNode(v, defs, seenRefs)
+    );
+    const hasOuterProps =
+      rawSchema.properties &&
+      typeof rawSchema.properties === "object" &&
+      !Array.isArray(rawSchema.properties);
+
+    if (branches.length === 1 && !hasOuterProps) {
+      return outerDesc ? { ...branches[0], description: outerDesc } : branches[0];
+    }
+
+    const allObjects = branches.every(
+      (b: Record<string, any>) => b.type === "object" || Boolean(b.properties)
+    );
+    if (allObjects) {
+      const mergedProps: Record<string, any> = {};
+      if (hasOuterProps) {
+        for (const [key, propSchema] of Object.entries(rawSchema.properties)) {
+          if (!propSchema || typeof propSchema !== "object") continue;
+          mergedProps[key] = sanitizeMcpSchemaNode(propSchema, defs, seenRefs);
+        }
+      }
+      for (const b of branches) {
+        for (const [key, propSchema] of Object.entries(b.properties || {})) {
+          if (!propSchema || typeof propSchema !== "object") continue;
+          mergedProps[key] = mergedProps[key]
+            ? mergeSanitizedProperty(mergedProps[key], propSchema as Record<string, any>)
+            : { ...(propSchema as Record<string, any>) };
+        }
+      }
+      const firstBranchReq: string[] = Array.isArray(branches[0]?.required)
+        ? branches[0].required
+        : [];
+      const commonBranchReq = firstBranchReq.filter((key) =>
+        branches.every(
+          (b: Record<string, any>) => Array.isArray(b.required) && b.required.includes(key)
+        )
+      );
+      const outerReq: string[] = Array.isArray(rawSchema.required)
+        ? rawSchema.required.filter((k: unknown): k is string => typeof k === "string")
+        : [];
+      const validRequired = [...new Set([...outerReq, ...commonBranchReq])].filter((k) =>
+        Object.prototype.hasOwnProperty.call(mergedProps, k)
+      );
+      const outObj: Record<string, any> = {
+        type: "object",
+        ...(outerDesc ? { description: outerDesc } : {}),
+        properties: mergedProps,
+      };
+      if (validRequired.length > 0) {
+        outObj.required = validRequired;
+      }
+      return outObj;
+    }
+
+    const firstType = branches[0]?.type;
+    if (
+      firstType &&
+      branches.every(
+        (b: Record<string, any>) => b.type === firstType && Array.isArray(b.enum)
+      )
+    ) {
+      return {
+        type: firstType,
+        ...(outerDesc ? { description: outerDesc } : {}),
+        enum: [...new Set(branches.flatMap((b: Record<string, any>) => b.enum))],
+      };
+    }
+
+    return outerDesc ? { ...branches[0], description: outerDesc } : branches[0];
   }
 
   const out: Record<string, any> = {};
@@ -213,14 +370,23 @@ export function sanitizeMcpSchemaForGemini(rawSchema: any): Record<string, any> 
     out.type = rawSchema.type;
   } else if (rawSchema.properties && typeof rawSchema.properties === "object") {
     out.type = "object";
+  } else if (rawSchema.const !== undefined && rawSchema.const !== null) {
+    out.type =
+      typeof rawSchema.const === "boolean"
+        ? "boolean"
+        : typeof rawSchema.const === "number"
+          ? "number"
+          : "string";
   }
 
-  if (typeof rawSchema.description === "string" && rawSchema.description.trim()) {
-    out.description = rawSchema.description;
+  if (outerDesc) {
+    out.description = outerDesc;
   }
 
   if (Array.isArray(rawSchema.enum) && rawSchema.enum.length > 0) {
     out.enum = [...rawSchema.enum];
+  } else if (rawSchema.const !== undefined && rawSchema.const !== null) {
+    out.enum = [rawSchema.const];
   }
 
   if (
@@ -231,7 +397,7 @@ export function sanitizeMcpSchemaForGemini(rawSchema: any): Record<string, any> 
     const cleanProps: Record<string, any> = {};
     for (const [key, propSchema] of Object.entries(rawSchema.properties)) {
       if (!propSchema || typeof propSchema !== "object") continue;
-      cleanProps[key] = sanitizeMcpSchemaForGemini(propSchema);
+      cleanProps[key] = sanitizeMcpSchemaNode(propSchema, defs, seenRefs);
     }
     out.properties = cleanProps;
   } else if (out.type === "object") {
@@ -251,7 +417,7 @@ export function sanitizeMcpSchemaForGemini(rawSchema: any): Record<string, any> 
   if (out.type === "array") {
     out.items =
       rawSchema.items && typeof rawSchema.items === "object" && !Array.isArray(rawSchema.items)
-        ? sanitizeMcpSchemaForGemini(rawSchema.items)
+        ? sanitizeMcpSchemaNode(rawSchema.items, defs, seenRefs)
         : { type: "string" };
   }
 
@@ -260,6 +426,10 @@ export function sanitizeMcpSchemaForGemini(rawSchema: any): Record<string, any> 
   }
 
   return out;
+}
+
+export function sanitizeMcpSchemaForGemini(rawSchema: any): Record<string, any> {
+  return sanitizeMcpSchemaNode(rawSchema, {}, new Set());
 }
 
 export function buildScrubbedEnv(extraEnv: Record<string, unknown> = {}): NodeJS.ProcessEnv {
@@ -544,12 +714,13 @@ function createStdioSession(
     const tools = (toolsCache || [])
       .filter((t) => Boolean(t?.name))
       .map((t) => {
+        const cleanSchema = sanitizeMcpSchemaForGemini(t?.inputSchema);
         const props =
-          t?.inputSchema?.properties && typeof t.inputSchema.properties === "object"
-            ? Object.keys(t.inputSchema.properties)
+          cleanSchema.properties && typeof cleanSchema.properties === "object"
+            ? Object.keys(cleanSchema.properties)
             : [];
-        const req = Array.isArray(t?.inputSchema?.required)
-          ? t.inputSchema.required.map(String)
+        const req = Array.isArray(cleanSchema.required)
+          ? cleanSchema.required.map(String)
           : [];
         return {
           name: String(t.name),

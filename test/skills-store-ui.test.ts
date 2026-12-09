@@ -173,3 +173,63 @@ test("skills store renders kimi-cu as macOS-only disabled row sorted after suppo
   );
   assert.ok(macKimiSlice.includes(">添加</button>"));
 });
+
+test("skills store and settings permissions render anyCu and custom MCP tools without leaking KimiCU defaults", () => {
+  const detailHtml = renderAppHtml({
+    appsModalOpen: true,
+    skillsView: "detail",
+    detailSkillId: "anycu",
+    settings: {
+      hostPlatform: "win32",
+      hostComputer: { executionMode: "always" },
+      installedSkills: ["qqmail", "anycu"],
+      mcpServers: {
+        anycu: {
+          type: "stdio",
+          command: "C:\\tools\\anycu.exe",
+          args: ["mcp"],
+          env: { ANYCU_LOG: "info" },
+        },
+      },
+      skillsCatalog: {
+        office: [],
+        platform: [
+          {
+            id: "anycu",
+            name: "anyCu 桌面与浏览器操控",
+            desc: "零抢占操控",
+            category: "platform",
+            builtin: false,
+            removable: true,
+            mcpServerId: "anycu",
+            installed: true,
+            supported: true,
+          },
+        ],
+      },
+      mailAccounts: [],
+    },
+  });
+
+  assert.ok(detailHtml.includes("anycu mcp"), "anyCu detail view should show anycu hint");
+  assert.ok(detailHtml.includes("ANYCU_LOG"), "anyCu JSON editor should preserve env map");
+  assert.ok(
+    !detailHtml.includes("/Applications/KimiCU.app/Contents/MacOS/kimi-cu"),
+    "anyCu detail view must not fall back to KimiCU path"
+  );
+
+  const permHtml = renderAppHtml({
+    settingsModal: { open: true, activeTab: "permissions" },
+    mcpStatusByServer: {
+      anycu: { connected: true, tools: ["click"] },
+      "custom-git": { connected: true, tools: ["push"] },
+    },
+    settings: {
+      hostPlatform: "darwin",
+      hostComputer: { executionMode: "always" },
+      policy: { autoAudit: true, askRules: [], allowRules: [] },
+    },
+  });
+  assert.ok(permHtml.includes("mcp__anycu__click (anyCu)"));
+  assert.ok(permHtml.includes("mcp__custom_git__push (custom-git)"));
+});

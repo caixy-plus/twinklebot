@@ -682,6 +682,9 @@ const READ_ONLY_HOST_AND_MCP_TOOLS = new Set([
   "mcp__kimi_cu__subscribe_system_state",
   "mcp__kimi_cu__get_system_state",
   "mcp__kimi_cu__unsubscribe_system_state",
+  "mcp__anycu__list_targets",
+  "mcp__anycu__observe",
+  "mcp__anycu__service_info",
 ]);
 
 function isReadOnlyHostOrMcpTool(name: string, config?: Record<string, any>): boolean {
@@ -782,6 +785,19 @@ function isSelfControlMcpAttempt(name: string, safeArgs: Record<string, any>): b
   const app = String(safeArgs.app || "").trim().toLowerCase();
   if (app === "com.twinklebot.desktop") {
     return true;
+  }
+  const target = safeArgs.target;
+  if (target && typeof target === "object" && !Array.isArray(target)) {
+    const targetKind = String(target.kind || "").trim().toLowerCase();
+    const targetAppId = String(target.app_id || "").trim().toLowerCase();
+    if (
+      targetKind === "desktop_window" &&
+      (targetAppId === "com.twinklebot.desktop" ||
+        targetAppId === "twinklebot" ||
+        targetAppId === "twinklebot.exe")
+    ) {
+      return true;
+    }
   }
   const serialized = JSON.stringify(safeArgs).toLowerCase();
   if (serialized.includes("com.twinklebot.desktop")) {

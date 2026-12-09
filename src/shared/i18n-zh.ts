@@ -1441,6 +1441,8 @@ export const ZH_CN_MESSAGES = {
   "skills.mcpNonMacHint": "填写兼容 stdio 协议的本地 MCP 可执行路径与参数（KimiCU 桌面软件操控目前仅支持 macOS）。",
   "skills.mcpOnDemandBadge": "已就绪（按需拉起）",
   "skills.mcpAdminSetup": "让主 Bot 安装并配置",
+  "skills.anycuMcpHint": "填写本地 anycu 可执行路径与参数（默认 anycu mcp），支持零抢占后台操控桌面窗口与 Stealth 浏览器且不移动物理鼠标。",
+  "skills.genericMcpHint": "填写兼容 stdio 协议的本地 MCP 可执行路径、参数与可选环境变量。",
   "skills.mobileMcpHint": "在连接手机的电脑上独立安装 Mobile MCP 和 Android Platform-Tools。手机开启 USB 调试并允许这台电脑连接。",
   "skills.kimiSetupPrompt": "请在当前账号的宿主 Mac 上帮我安装并配置 KimiCU。先检查已有安装及 MCP 状态，缺失时按 Kimi 官方安装说明 https://www.kimi.com/code/docs/en/kimi-code-cli/customization/plugins.html 获取适合本机架构的 Kimi Computer Use。复用已有配置，必要时引导我完成系统授权。通过 system_diagnostics 的 reconnect_mcp 操作重连 kimi-cu，按实际握手和工具发现结果汇报。",
   "skills.mobileSetupPrompt": "请在连接安卓手机的宿主电脑上安装并配置 Mobile MCP。先检查已有安装、Node/npm 和 adb。缺失时从 Android 官方 Platform-Tools 获取 adb，将 npm 官方包 @mobilenext/mobile-mcp 独立安装到当前用户主目录下的 TwinkleBot/tools/mobile-mcp（npm install --prefix 指定该目录），复用有效配置。用 system_diagnostics 的 reconnect_mcp 重连 mobile-mcp，核实工具列表，列出本机设备。如需手机确认 USB 调试请提示我。分别报告 MCP 连接和手机授权状态。",

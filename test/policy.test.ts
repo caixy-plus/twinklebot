@@ -312,6 +312,48 @@ test("hardcoded guardrails block com.twinklebot.desktop self-control, Keychains/
     ).decision,
     "deny"
   );
+  // Self-control via anycu desktop_window (macOS bundle ID or Windows/Linux binary name) must also be denied,
+  // while opening a browser tab whose URL happens to mention twinklebot remains allowed.
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__click",
+      { target: { kind: "desktop_window", app_id: "com.twinklebot.desktop", pid: 100, window_id: 1 } },
+      permissiveCfg
+    ).decision,
+    "deny"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__click",
+      { target: { kind: "desktop_window", app_id: "TwinkleBot.exe", pid: 100, window_id: 1 } },
+      permissiveCfg
+    ).decision,
+    "deny"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__browser_tab",
+      { sub_action: "open", url: "https://github.com/caixy-plus/twinklebot" },
+      { ...cfg, hostExecutionMode: "always" }
+    ).decision,
+    "allow"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__observe",
+      { target: { kind: "browser_tab", browser_id: "b1", tab_id: "t1" } },
+      { ...cfg, hostExecutionMode: "ask", mcpReadOnlyTools: new Set(["mcp__anycu__observe"]) }
+    ).decision,
+    "allow"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__observe",
+      { target: { kind: "browser_tab", browser_id: "b1", tab_id: "t1" }, risk: "high" },
+      { ...cfg, hostExecutionMode: "always", mcpReadOnlyTools: new Set(["mcp__anycu__observe"]) }
+    ).decision,
+    "allow"
+  );
 
   // Sensitive host directories (including tilde expansion)
   for (const p of [

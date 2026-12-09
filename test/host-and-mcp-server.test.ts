@@ -172,6 +172,44 @@ test("settings persist hostComputer executionMode (without traffic forwarding) a
     hostComputer: { executionMode: "bogus" },
   });
   assert.equal(invalid.status, 400);
+
+  // Custom & anycu mcpServers preserve enabled boolean and env string map, and anycu skill installs/stops cleanly
+  const customSaved = await call("POST", "/api/settings", {
+    mcpServers: {
+      anycu: {
+        type: "stdio",
+        command: "/Users/test/anycu",
+        args: ["mcp"],
+      },
+      "custom-git": {
+        type: "stdio",
+        command: "/usr/local/bin/git-mcp",
+        args: ["--stdio"],
+        enabled: false,
+        env: { GIT_MCP_READONLY: "1" },
+      },
+    },
+  });
+  assert.equal(customSaved.status, 200);
+  assert.deepEqual(customSaved.json.mcpServers.anycu, {
+    type: "stdio",
+    command: "/Users/test/anycu",
+    args: ["mcp"],
+  });
+  assert.deepEqual(customSaved.json.mcpServers["custom-git"], {
+    type: "stdio",
+    command: "/usr/local/bin/git-mcp",
+    args: ["--stdio"],
+    enabled: false,
+    env: { GIT_MCP_READONLY: "1" },
+  });
+
+  const addAnycu = await call("POST", "/api/skills/anycu/install");
+  assert.equal(addAnycu.status, 200);
+  assert.ok(addAnycu.json.installedSkills.includes("anycu"));
+  const rmAnycu = await call("DELETE", "/api/skills/anycu");
+  assert.equal(rmAnycu.status, 200);
+  assert.ok(!rmAnycu.json.installedSkills.includes("anycu"));
 });
 
 test("routing settings persist with validation", async (t) => {

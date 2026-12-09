@@ -78,10 +78,10 @@ test("fresh install exposes catalog with both mail skills added by default and o
   const r = await call("GET", "/api/skills");
   assert.equal(r.status, 200);
   assert.deepEqual(r.json.installedSkills, ["qqmail", "custom-mail"]);
-  assert.equal(r.json.skillsCatalog.platform.length, 11);
+  assert.equal(r.json.skillsCatalog.platform.length, 12);
   assert.ok(r.json.skillsCatalog.platform.some((s: any) => s.id === "custom-skill-manager" && s.builtin && !s.removable));
   assert.ok(r.json.skillsCatalog.platform.some((s: any) => s.id === "websearch" && s.builtin && !s.removable));
-  for (const optId of ["kimi-cu", "mobile-mcp", "feishu-bot", "telegram-bot"]) {
+  for (const optId of ["kimi-cu", "anycu", "mobile-mcp", "feishu-bot", "telegram-bot"]) {
     const skill = r.json.skillsCatalog.platform.find((s: any) => s.id === optId);
     assert.ok(skill, `missing optional platform skill ${optId}`);
     assert.equal(skill.installed, false);

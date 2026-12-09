@@ -15,7 +15,9 @@ import {
   isBuiltinPlatformSkill,
   isHiddenBuiltinSkill,
   isInstallableSkill,
+  isSkillSupportedOnPlatform,
   resolveInstalledSkillIds,
+  resolveActiveMcpServerIds,
   inferMailServerPreset,
 } from "../src/shared/skills-catalog.js";
 
@@ -35,8 +37,8 @@ test("resolveInstalledSkillIds respects explicit lists including optional kimi-c
   );
 });
 
-test("catalog exposes 7 built-in platform skills + 4 optional platform skills (kimi-cu, mobile-mcp, feishu-bot, telegram-bot) and 2 office skills", () => {
-  assert.equal(PLATFORM_SKILLS.length, 11);
+test("catalog exposes 7 built-in platform skills + 5 optional platform skills (kimi-cu, anycu, mobile-mcp, feishu-bot, telegram-bot) and 2 office skills", () => {
+  assert.equal(PLATFORM_SKILLS.length, 12);
   assert.deepEqual(
     PLATFORM_SKILLS.map((s) => s.id),
     [
@@ -48,6 +50,7 @@ test("catalog exposes 7 built-in platform skills + 4 optional platform skills (k
       "custom-skill-manager",
       "websearch",
       "kimi-cu",
+      "anycu",
       "mobile-mcp",
       "feishu-bot",
       "telegram-bot",
@@ -60,6 +63,7 @@ test("catalog exposes 7 built-in platform skills + 4 optional platform skills (k
     "qqmail",
     "custom-mail",
     "kimi-cu",
+    "anycu",
     "mobile-mcp",
     "feishu-bot",
     "telegram-bot",
@@ -70,6 +74,13 @@ test("catalog exposes 7 built-in platform skills + 4 optional platform skills (k
   assert.equal(isPlatformSkill("kimi-cu"), true);
   assert.equal(isBuiltinPlatformSkill("kimi-cu"), false);
   assert.equal(isHiddenBuiltinSkill("kimi-cu"), false);
+  assert.equal(isPlatformSkill("anycu"), true);
+  assert.equal(isBuiltinPlatformSkill("anycu"), false);
+  assert.equal(isHiddenBuiltinSkill("anycu"), false);
+  assert.equal(isInstallableSkill("anycu"), true);
+  assert.equal(isSkillSupportedOnPlatform("anycu", "darwin"), true);
+  assert.equal(isSkillSupportedOnPlatform("anycu", "win32"), true);
+  assert.equal(isSkillSupportedOnPlatform("anycu", "linux"), true);
   assert.equal(isHiddenBuiltinSkill("feishu-bot"), false);
   assert.equal(isHiddenBuiltinSkill("telegram-bot"), false);
   assert.equal(isHiddenBuiltinSkill("desktop-control"), true);
@@ -81,13 +92,45 @@ test("catalog exposes 7 built-in platform skills + 4 optional platform skills (k
   assert.equal(BUILTIN_SKILLS.length, 7);
   assert.deepEqual(
     VISIBLE_PLATFORM_SKILLS.map((s) => s.id),
-    ["kimi-cu", "mobile-mcp", "feishu-bot", "telegram-bot"]
+    ["kimi-cu", "anycu", "mobile-mcp", "feishu-bot", "telegram-bot"]
   );
   assert.equal(isInstallableSkill("kimi-cu"), true);
   assert.equal(isInstallableSkill("feishu-bot"), true);
   assert.equal(isInstallableSkill("telegram-bot"), true);
   assert.equal(isInstallableSkill("qqmail"), true);
   assert.equal(isInstallableSkill("bogus"), false);
+});
+
+test("resolveActiveMcpServerIds gates catalog MCP skills by installedSkills while auto-loading enabled non-catalog mcpServers", () => {
+  // Default settings: catalog MCP servers in mcpServers are NOT loaded until installed in Skills Store,
+  // while custom non-catalog MCP servers with a non-empty command auto-load automatically.
+  assert.deepEqual(
+    resolveActiveMcpServerIds({
+      installedSkills: ["qqmail", "custom-mail"],
+      mcpServers: {
+        "kimi-cu": { type: "stdio", command: "/Applications/KimiCU.app/Contents/MacOS/kimi-cu", args: ["mcp"] },
+        anycu: { type: "stdio", command: "/opt/bin/anycu", args: ["mcp"] },
+        "mobile-mcp": { type: "stdio", command: "mcp-server-mobile", args: ["--stdio"] },
+        "chrome-devtools": { type: "stdio", command: "npx", args: ["-y", "chrome-devtools-mcp"] },
+        "disabled-custom": { type: "stdio", command: "npx", args: ["foo"], enabled: false },
+        "empty-custom": { type: "stdio", command: "   ", args: [] },
+      },
+    }),
+    ["chrome-devtools"]
+  );
+
+  // Installing anycu and kimi-cu enables them alongside custom MCPs; enabled: false on a catalog MCP suppresses it.
+  assert.deepEqual(
+    resolveActiveMcpServerIds({
+      installedSkills: ["qqmail", "kimi-cu", "anycu"],
+      mcpServers: {
+        "kimi-cu": { type: "stdio", command: "/Applications/KimiCU.app/Contents/MacOS/kimi-cu", enabled: false },
+        anycu: { type: "stdio", command: "/Users/test/anycu", args: ["mcp"] },
+        "custom-fs": { type: "stdio", command: "mcp-fs", args: [] },
+      },
+    }),
+    ["anycu", "custom-fs"]
+  );
 });
 
 test("inferMailServerPreset knows 163 IMAP and POP3", () => {
