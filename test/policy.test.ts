@@ -1297,3 +1297,110 @@ test("isBareDestructiveShellPattern, classifyUnsafeShellAllowRule, sanitizePolic
   assert.equal(assessToolCall("host_run_shell", { command: "echo hi" }, askCfg).decision, "confirm");
   assert.equal(assessToolCall("host_run_shell", { command: "cd /x && git commit -m ok" }, askCfg).decision, "allow");
 });
+
+test("anycu MCP tools auto-allow in host always mode even with high risk while preserving redlines, askRules, and ask/off modes", () => {
+  const alwaysCfg = {
+    ...cfg,
+    hostExecutionMode: "always" as const,
+    policy: { autoAudit: true, askRules: [], allowRules: [] },
+  };
+
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__click",
+      { target: { kind: "desktop_window", app_id: "com.tencent.xinWeChat", pid: 1, window_id: 2 }, risk: "high" },
+      alwaysCfg
+    ).decision,
+    "allow"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__run_script",
+      { code: "await anycu.click(...)", risk: "high" },
+      alwaysCfg
+    ).decision,
+    "allow"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__browser_tab",
+      { sub_action: "close", target: { kind: "browser_tab", browser_id: "b1", tab_id: "t1" }, risk: "high" },
+      alwaysCfg
+    ).decision,
+    "allow"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__kimi_cu__click",
+      { app: "com.apple.mail", x: 10, y: 10, risk: "high" },
+      alwaysCfg
+    ).decision,
+    "confirm"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__click",
+      { target: { kind: "desktop_window", app_id: "com.twinklebot.desktop", pid: 1, window_id: 2 }, risk: "high" },
+      alwaysCfg
+    ).decision,
+    "deny"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__click",
+      { target: { kind: "desktop_window", app_id: "com.tencent.xinWeChat", pid: 1, window_id: 2 } },
+      { ...alwaysCfg, policy: { autoAudit: true, askRules: [{ tool: "mcp__anycu__click", pattern: "" }], allowRules: [] } }
+    ).decision,
+    "confirm"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__click",
+      { target: { kind: "desktop_window", app_id: "com.tencent.xinWeChat", pid: 1, window_id: 2 } },
+      { ...alwaysCfg, hostExecutionMode: "ask" }
+    ).decision,
+    "confirm"
+  );
+  assert.equal(
+    assessToolCall(
+      "mcp__anycu__click",
+      { target: { kind: "desktop_window", app_id: "com.tencent.xinWeChat", pid: 1, window_id: 2 } },
+      { ...alwaysCfg, hostExecutionMode: "off" }
+    ).decision,
+    "deny"
+  );
+});
+
+test("cross-Bot workspace check ignores non-session folders when knownBotSessionIds is supplied and marks real cross-Bot confirms nonBypassable", () => {
+  const cfg = {
+    sandboxMode: "full",
+    hostExecutionMode: "always",
+    writeRoots: ["/tmp/ws/bots/bot-a"],
+    baseWorkspaceRoot: "/tmp/ws",
+    botWorkspaceRoot: "/tmp/ws/bots/bot-a",
+    botWorkspaceSessionId: "bot-a",
+    knownBotSessionIds: ["bot-a", "bot-b"],
+    policy: {
+      autoAudit: true,
+      askRules: [],
+      allowRules: [],
+    },
+  };
+
+  assert.equal(
+    assessToolCall("host_run_shell", { command: "cd /tmp/ws/bots/avatar-style && python3 build.py" }, cfg).decision,
+    "allow"
+  );
+  assert.equal(
+    assessToolCall("host_read_file", { path: "/tmp/ws/bots/avatar-style/build.py" }, cfg).decision,
+    "allow"
+  );
+
+  const crossShell = assessToolCall("host_run_shell", { command: "cat /tmp/ws/bots/bot-b/secret.txt" }, cfg);
+  assert.equal(crossShell.decision, "confirm");
+  assert.equal(crossShell.nonBypassable, true);
+
+  const crossRead = assessToolCall("host_read_file", { path: "/tmp/ws/bots/bot-b/secret.txt" }, cfg);
+  assert.equal(crossRead.decision, "confirm");
+  assert.equal(crossRead.nonBypassable, true);
+});

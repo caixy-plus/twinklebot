@@ -9,7 +9,7 @@ import { handleSystemBotTool } from "./bot-tools/system-tools.js";
 import { userStep, toolResultSteps } from "./model.js";
 import { redactSensitiveTokensInText } from "../lib/channel-integrations.js";
 import { expandUserPath, isSensitiveFilePath } from "../lib/file-attachments.js";
-import { isOtherBotPrivateWorkspacePath } from "../lib/bot-workspace.js";
+import { collectKnownBotSessionIds, isOtherBotPrivateWorkspacePath } from "../lib/bot-workspace.js";
 import { renderPromptSection } from "./prompt-registry.js";
 import { findUnresolvedSecretHandles, LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR } from "./secret-resolver.js";
 
@@ -142,7 +142,12 @@ export async function runSubtask(
       }
       if (
         workspaceSessionId &&
-        isOtherBotPrivateWorkspacePath(expanded, config, workspaceSessionId)
+        isOtherBotPrivateWorkspacePath(
+          expanded,
+          config,
+          workspaceSessionId,
+          collectKnownBotSessionIds(ctx.store) ?? config?.knownBotSessionIds
+        )
       ) {
         return { ok: false, error: "access denied: file belongs to another Bot's private workspace" };
       }

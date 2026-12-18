@@ -22,7 +22,9 @@ export interface ExtractedMemoryCandidate {
 
 export const DEFAULT_MEMORY_EXTRACT_COOLDOWN_MS = 5 * 60 * 1000;
 const MIN_AUTO_EXTRACT_CONFIDENCE = 0.88;
+const MIN_EXPLICIT_EXTRACT_CONFIDENCE = 0.72;
 const MAX_AUTO_MEMORY_CONTENT_CHARS = 220;
+const MAX_EXPLICIT_MEMORY_CONTENT_CHARS = 1200;
 const MAX_EXISTING_MEMORY_INDEX = 80;
 
 const lastMemoryExtractedBySession = new Map<string, number>();
@@ -32,9 +34,9 @@ export function resetMemoryExtractionCooldownForTests(): void {
 }
 
 const EXPLICIT_MEMORY_ZH_RE =
-  /(记住|记一下|帮我记|记下来|存到记忆|存入记忆|加入记忆|加到记忆|写入记忆|更新记忆|修改记忆|保存到记忆|以后都|以后请|以后每次|从现在开始.{0,12}都|别忘了我|请记住)/;
+  /(记住|记一下|帮我记|记牢|记好|记着点|给我记着|记下(?:来|这|条|这条|它)?|帮我记(?:录|下)|记录(?:一下|下来)|留个备注|请记住|别忘了我|别忘(?:记|了)(?:这|那|以后|我|每次|统一|默认)|(?:写进|写到|写入|记进|记到|记入|存进|存到|存入|放进|放到|加进|加到|加入|录进|录入|同步到|补充到|添加到|保存到|更新(?:一下|下)?|修改(?:一下|下)?|改(?:一下|下)?|新增(?:一条)?|添加(?:一条)?|加(?:一条)?).{0,8}(?:全局|长期|专属|bot)?(?:记忆|规则|规范)|(?:设为|作为|定为).{0,4}(?:全局|长期|默认)?(?:记忆|规则|规范|默认)|以后都|以后请|以后每次|(?:以后|今后|往后|下次).{0,6}(?:别|不要|统一|默认|一律|按这个|照这个|都按|全按)|永远(?:不要|别|统一|保持)|(?:不要再|别再).{0,16}(?:了|问|提|用|写|发|改|加|删)|从现在开始.{0,12}都)/;
 const EXPLICIT_MEMORY_EN_RE =
-  /\b(remember\s+(that|to|my|i|this)|save\s+(this\s+)?to\s+(my\s+)?memor(y|ies)|add\s+(this\s+)?to\s+(my\s+)?memor(y|ies)|keep\s+in\s+mind|from\s+now\s+on|always\s+(use|reply|respond|format|send|write))\b/i;
+  /\b(remember\s+(that|to|my|i|this)|don't\s+forget\s+(?:that|to|my|this)|note\s+(?:that|down)\b|(?:save|store|record|log|put|add)\s+(?:this\s+)?(?:in|into|to)\s+(?:(?:my|the|our)\s+)?(?:global\s+|bot\s+|long-term\s+)?memor(?:y|ies)|update\s+(?:(?:my|the|our)\s+)?(?:global\s+|bot\s+|long-term\s+)?memor(?:y|ies)|keep\s+in\s+mind|from\s+now\s+on|make\s+sure\s+to\s+always\b|(?:always|never|stop)\s+(?:reply|respond|format|send|write|use|ask)\b)/i;
 
 const SIGNAL_MEMORY_ZH_RE =
   /(?:我(?:平时|一般|通常|习惯|喜欢|不喜欢|偏好|固定|主要|常用|叫|是做)|叫我|称呼我|别再|不要再|以后(?:都|请|统一|默认|别|不要|.{0,12}(?:改成|换成|用|按))|每次(?:都|请|统一)|默认(?:输出|回复|按|使用.{0,6}(?:格式|风格|模板|语言))|(?:回答|输出|回复|周报|日报|注释|排版).{0,8}(?:默认|统一|一律|都要|请用|改成))/;
@@ -71,19 +73,93 @@ export function hasExplicitMemoryIntent(userText: unknown): boolean {
   return EXPLICIT_MEMORY_ZH_RE.test(text) || EXPLICIT_MEMORY_EN_RE.test(text);
 }
 
+const MEMORY_CONFIRM_REPLY_RE =
+  /^(?:(?:好的|好|行|嗯|嗯嗯|可以|是的|对|对的|没问题|确认)[，,、\s]*)?(?:(?:存|放|保存|写入|加到|存到|放到|记到)?(?:全局(?:记忆|规则)?|当前\s*bot|bot\s*(?:专属)?(?:记忆|规则)?)|好的|好|行|嗯|可以|是的|确认|保存|保存吧|存吧|记吧|存一下|记一下|ok|okay|yes|sure|save|global|confirm)[！!。.\s]*$/i;
+
+const PRIOR_MEMORY_CONTEXT_RE =
+  /(?:记住|记忆|规则|规范|保存|存成|存到|全局记忆|专属记忆|remember|memor(?:y|ies)|save\s+(?:this|that|the|a)?\s*(?:rule|preference|memory))/i;
+
+export function isMemoryConfirmationReply(text: unknown): boolean {
+  const trimmed = String(text || "").trim();
+  if (!trimmed || trimmed.length > 28) return false;
+  return MEMORY_CONFIRM_REPLY_RE.test(trimmed);
+}
+
+export function isExplicitMemoryTurn(
+  userText: unknown,
+  recentContextExcerpt: unknown = ""
+): boolean {
+  if (hasExplicitMemoryIntent(userText)) return true;
+  if (!isMemoryConfirmationReply(userText)) return false;
+  const ctxText = String(recentContextExcerpt || "").trim();
+  if (!ctxText) return false;
+  return hasExplicitMemoryIntent(ctxText) || PRIOR_MEMORY_CONTEXT_RE.test(ctxText);
+}
+
+export async function classifyExplicitMemoryIntentWithModel({
+  model = null,
+  userText,
+  recentContextExcerpt = "",
+  config = {},
+  timeoutMs = 3500,
+}: {
+  model?: ModelAdapter | null;
+  userText: string;
+  recentContextExcerpt?: string;
+  config?: Record<string, any>;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  const text = String(userText || "").trim();
+  if (!text || !model || typeof model.summarizeTurn !== "function") return false;
+  const { fastModel: targetModel, fallbackModel } = resolveUtilityModels(config);
+  const ctxBlock = String(recentContextExcerpt || "").trim()
+    ? `Previous turn context:\n${String(recentContextExcerpt).trim().slice(0, 800)}\n\n`
+    : "";
+  const prompt = `${ctxBlock}Current user message:\n${text.slice(0, 800)}\n\nDid the user explicitly ask or confirm to remember, save, or update a durable preference, rule, or fact (even in colloquial or indirect phrasing)? Reply ONLY JSON: {"explicit": true} or {"explicit": false}.`;
+
+  const timeoutCtrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const turnPromise = model.summarizeTurn({
+      model: targetModel,
+      fallbackModel,
+      thinkingLevel: "low",
+      timeoutMs,
+      systemInstruction:
+        'Classify whether the user explicitly requested or confirmed saving/updating a long-term memory, preference, or standing rule. Return ONLY JSON: {"explicit": true} or {"explicit": false}.',
+      input: [{ type: "user_input", content: [{ type: "text", text: prompt }] }],
+      signal: timeoutCtrl.signal,
+    });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timeoutCtrl.abort();
+        reject(new Error("explicit memory classification timed out"));
+      }, timeoutMs);
+    });
+    turnPromise.catch(() => {});
+    const turn = await Promise.race([turnPromise, timeoutPromise]).finally(() =>
+      clearTimeout(timer)
+    );
+    const parsed = parseJsonPayload(turn?.text || "");
+    return parsed?.explicit === true;
+  } catch {
+    return false;
+  }
+}
+
 export function shouldRunMemoryExtraction(
   userText: unknown,
   assistantText: unknown = "",
   opts: { memorySettings?: unknown } = {}
 ): boolean {
   const text = String(userText || "").trim();
-  if (!text || text.length < 6) return false;
+  const explicit = hasExplicitMemoryIntent(text);
+  if (!text || (explicit ? text.length < 2 : text.length < 6)) return false;
   if (text.startsWith("[例行任务")) return false;
   if (TRIVIAL_UTTERANCE_RE.test(text)) return false;
   // Skip pure URL / command dumps that have no personal preference context
   if (/^https?:\/\/\S+$/i.test(text)) return false;
 
-  const explicit = hasExplicitMemoryIntent(text);
   const autoMode = normalizeMemorySettings(opts?.memorySettings).autoMode;
   if (autoMode === "explicit_only" && !explicit) {
     return false;
@@ -179,6 +255,7 @@ export interface ExtractMemoryCandidatesOptions {
   model?: ModelAdapter | null;
   userText: string;
   assistantText?: string;
+  recentContextExcerpt?: string;
   botName?: string;
   botMemories?: any[];
   globalMemories?: any[];
@@ -192,6 +269,7 @@ export async function extractMemoryCandidates({
   model = null,
   userText,
   assistantText = "",
+  recentContextExcerpt = "",
   botName = "Twinkle",
   botMemories = [],
   globalMemories = [],
@@ -204,6 +282,7 @@ export async function extractMemoryCandidates({
   if (!shouldRunMemoryExtraction(userText, assistantText, { memorySettings: config?.memorySettings })) {
     return [];
   }
+  const explicit = hasExplicitMemoryIntent(userText);
 
   const { fastModel: targetModel, fallbackModel } = resolveUtilityModels(config);
   const existingCombined = [
@@ -234,6 +313,9 @@ export async function extractMemoryCandidates({
     existingBlock,
     userTextSnippet: String(userText).slice(0, 1200),
     assistantReplyExcerpt: assistantText ? String(assistantText).slice(0, 800) : "",
+    explicitIntent: explicit,
+    recentContextExcerpt:
+      explicit && recentContextExcerpt ? String(recentContextExcerpt).slice(0, 800) : "",
   });
 
   const timeoutCtrl = new AbortController();
@@ -288,28 +370,60 @@ export async function extractMemoryCandidates({
     };
     const accepted: ExtractedMemoryCandidate[] = [];
 
+    const minConfidence = explicit
+      ? MIN_EXPLICIT_EXTRACT_CONFIDENCE
+      : MIN_AUTO_EXTRACT_CONFIDENCE;
+    const maxContentChars = explicit
+      ? MAX_EXPLICIT_MEMORY_CONTENT_CHARS
+      : MAX_AUTO_MEMORY_CONTENT_CHARS;
+
     for (const item of rawList) {
       if (accepted.length >= 2) break;
       if (!item || typeof item !== "object") continue;
-      const content = String(item.content || "").trim();
+      let content = String(item.content || "").trim();
+      if (explicit && content.length > maxContentChars) {
+        content = content.slice(0, maxContentChars).trim();
+      }
       const name =
         String(item.name || "").trim().slice(0, 24) ||
         content.replace(/\s+/g, " ").slice(0, 18);
       const scope: "bot" | "global" = item.scope === "global" ? "global" : "bot";
       const category = normalizeMemoryCategory(item.category);
       const confidence = Number(item.confidence);
-      const targetId = typeof item.targetId === "string" ? item.targetId.trim() : "";
+      let targetId = typeof item.targetId === "string" ? item.targetId.trim() : "";
       const isValidUpdate =
         item.op === "update" && Boolean(targetId && existingIdsByScope[scope].has(targetId));
-      const op: "add" | "update" = isValidUpdate ? "update" : "add";
+      let op: "add" | "update" = isValidUpdate ? "update" : "add";
 
-      if (!content || content.length < 4 || content.length > MAX_AUTO_MEMORY_CONTENT_CHARS) continue;
+      if (!content || content.length < 4 || content.length > maxContentChars) continue;
       if (looksLikeSecretMemory(content) || looksLikeSecretMemory(name)) continue;
       if (looksLikePoisonedToolMemory(content) || looksLikePoisonedToolMemory(name)) continue;
-      if (Number.isFinite(confidence) && confidence < MIN_AUTO_EXTRACT_CONFIDENCE) continue;
+      if (Number.isFinite(confidence) && confidence < minConfidence) continue;
       if (op === "add") {
-        if (findDuplicateMemory(dedupPool, content)) continue;
-        dedupPool.push({ content });
+        const dup = findDuplicateMemory(dedupPool, content);
+        if (dup) {
+          const dupId = typeof dup === "object" && dup ? String(dup.id || "").trim() : "";
+          const dupText =
+            typeof dup === "string"
+              ? dup
+              : dup?.instruction || dup?.content || dup?.desc || "";
+          const normCand = normalizeMemoryText(content);
+          const normExist = normalizeMemoryText(dupText);
+          if (
+            explicit &&
+            dupId &&
+            existingIdsByScope[scope].has(dupId) &&
+            normCand.includes(normExist) &&
+            normCand.length >= normExist.length + 8
+          ) {
+            op = "update";
+            targetId = dupId;
+          } else {
+            continue;
+          }
+        } else {
+          dedupPool.push({ content });
+        }
       }
       accepted.push({
         op,
@@ -335,6 +449,7 @@ export async function runPostTurnMemoryExtraction({
   botSession,
   userText,
   assistantText,
+  recentContextExcerpt = "",
   config = {},
   nowMs,
   cooldownMs = DEFAULT_MEMORY_EXTRACT_COOLDOWN_MS,
@@ -348,6 +463,7 @@ export async function runPostTurnMemoryExtraction({
   botSession?: any;
   userText: string;
   assistantText: string;
+  recentContextExcerpt?: string;
   config?: Record<string, any>;
   nowMs?: number;
   cooldownMs?: number;
@@ -394,6 +510,7 @@ export async function runPostTurnMemoryExtraction({
     model,
     userText,
     assistantText,
+    recentContextExcerpt,
     botName: latestSession?.title || "Twinkle",
     botMemories,
     globalMemories,
@@ -461,7 +578,36 @@ export async function runPostTurnMemoryExtraction({
       }
     }
 
-    if (findDuplicateMemory([...nextBotList, ...nextGlobalList], cand.content)) {
+    const dup = findDuplicateMemory([...nextBotList, ...nextGlobalList], cand.content);
+    if (dup) {
+      const dupInTarget = findDuplicateMemory(targetList, cand.content);
+      const dupIdx = dupInTarget ? targetList.indexOf(dupInTarget) : -1;
+      const dupText =
+        typeof dupInTarget === "string"
+          ? dupInTarget
+          : dupInTarget?.instruction || dupInTarget?.content || dupInTarget?.desc || "";
+      const normCand = normalizeMemoryText(cand.content);
+      const normExist = normalizeMemoryText(dupText);
+      if (
+        explicit &&
+        dupIdx >= 0 &&
+        normCand.includes(normExist) &&
+        normCand.length >= normExist.length + 8
+      ) {
+        const prev = targetList[dupIdx];
+        const { desc: _d, instruction: _i, ...restPrev } = prev || {};
+        targetList[dupIdx] = {
+          ...restPrev,
+          name: cand.name || prev.name,
+          content: cand.content,
+          category: cand.category || normalizeMemoryCategory(prev?.category),
+          source: "explicit",
+          updatedAt: nowIso,
+        };
+        if (targetScope === "bot") botChanged = true;
+        else globalChanged = true;
+        saved.push({ ...cand, op: "update", targetId: prev?.id, scope: targetScope });
+      }
       continue;
     }
     const entry = {
@@ -470,7 +616,7 @@ export async function runPostTurnMemoryExtraction({
       content: cand.content,
       category: cand.category || "general",
       enabled: true,
-      source: "auto",
+      source: explicit ? "explicit" : "auto",
       updatedAt: nowIso,
     };
     if (targetScope === "bot") {

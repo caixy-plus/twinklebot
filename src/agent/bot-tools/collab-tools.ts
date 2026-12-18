@@ -17,6 +17,7 @@ import {
   isSensitiveFilePath,
 } from "../../lib/file-attachments.js";
 import {
+  collectKnownBotSessionIds,
   isOtherBotPrivateWorkspacePath,
   resolveBotWorkspaceRoot,
 } from "../../lib/bot-workspace.js";
@@ -328,7 +329,12 @@ export async function handleCollabBotTool(
     }
     if (
       workspaceSessionId &&
-      isOtherBotPrivateWorkspacePath(expanded, config, workspaceSessionId)
+      isOtherBotPrivateWorkspacePath(
+        expanded,
+        config,
+        workspaceSessionId,
+        collectKnownBotSessionIds(store) ?? config?.knownBotSessionIds
+      )
     ) {
       return {
         ok: false,

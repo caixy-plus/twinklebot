@@ -35,7 +35,7 @@
     },
     {
       "path": "auxiliary/memory-extractor.md",
-      "sha256": "da31b973f57fe2df53cdb6ecb0073f599fce5ac410a3827b44ee85b168121d94",
+      "sha256": "0099be75d567439c911e9a3308f5171748582355b9ce8a626f76a5988b13a5c0",
       "kind": "auxiliary"
     },
     {
@@ -90,17 +90,17 @@
     },
     {
       "path": "knowledge/ui-navigation-desktop.md",
-      "sha256": "4d2755d16767085bfc8fed1f6cf0a676987f820feab5f67b7fb1e7cfc1dc8d38",
+      "sha256": "b768f84501d8138c33bc71f2250e8e7097beba7181afe3d1902082ca93da7ce3",
       "kind": "knowledge"
     },
     {
       "path": "knowledge/ui-navigation-mobile.md",
-      "sha256": "c4dabf1ccfb578ab35a7769b62d07efa1c1aa6191823b1d3ef96b292e83b494b",
+      "sha256": "39aa45730701f863f93d2ca0f3d4c23b5ae7a59456c4c98ae9fc239a066a8cac",
       "kind": "knowledge"
     },
     {
       "path": "memory-and-skills.md",
-      "sha256": "fb6c2011c4f1045c83fef453d29b0c4d1d32769ca4969e491128a09e2a4d2bd2",
+      "sha256": "856c2990ef081083a21a9c8b03f323a04e2187156b47240b6430b6053483e600",
       "kind": "system"
     },
     {
@@ -150,7 +150,7 @@
     },
     {
       "path": "system/capabilities-mcp.md",
-      "sha256": "13e246529c6bbdc3c255b11e99a2eb786ee8f3c9388fc12db6cff6618fc989ca",
+      "sha256": "bd42205ec63b4ffbb995e944bad96261ffd3abc31bac76ccb7876ff1d5d36be0",
       "kind": "system"
     },
     {
@@ -170,7 +170,7 @@
     },
     {
       "path": "system/workspace-desktop.md",
-      "sha256": "d27f7019a405df19071afcbb77e09d2d930b6ca4265a98473cbe6716c9a8172b",
+      "sha256": "b59ba0172c815e989b66611bfad3579eed69a891d667ac46ca7d64d919d9767e",
       "kind": "system"
     },
     {

@@ -101,6 +101,7 @@ export type StreamItem =
       name: string;
       args: any;
       reason?: string;
+      nonBypassable?: boolean;
       resolved: boolean;
       receiptText?: string;
     }
@@ -477,8 +478,6 @@ export interface AppState {
   lastGlobalUsagePayload: any | null;
   lastSessionUsagePayloads: Record<string, any>;
   providerBilling: any | null;
-  providerCalibrationModes: Record<string, string>;
-  providerOpenCalibrationIds: Record<string, boolean>;
   providerRefreshingIds: Record<string, boolean>;
   libraryItems: any[];
   libraryFilter: "all" | "media" | "file";
@@ -809,8 +808,6 @@ export function createInitialState(): AppState {
     lastGlobalUsagePayload: null,
     lastSessionUsagePayloads: {},
     providerBilling: null,
-    providerCalibrationModes: {},
-    providerOpenCalibrationIds: {},
     providerRefreshingIds: {},
     libraryItems: [],
     libraryFilter: "all",
@@ -1386,6 +1383,7 @@ export function reduceSessionEvent(
           name: evt.name || "tool",
           args: evt.args || {},
           reason: evt.reason,
+          ...(evt.nonBypassable ? { nonBypassable: true } : {}),
           resolved: false,
         },
       ];

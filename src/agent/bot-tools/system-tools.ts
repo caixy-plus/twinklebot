@@ -6,11 +6,14 @@ import { fileURLToPath } from "node:url";
 import { inferImageMimeType } from "../model.js";
 import { registerEphemeralSecret } from "../tools.js";
 import {
+  classifyExplicitMemoryIntentWithModel,
   findDuplicateMemory,
   hasExplicitMemoryIntent,
+  isExplicitMemoryTurn,
   looksLikePoisonedToolMemory,
   looksLikeSecretMemory,
   normalizeMemoryCategory,
+  normalizeMemoryText,
 } from "../memory-extractor.js";
 import {
   analyzeMergeFidelity,
@@ -509,51 +512,48 @@ export async function handleSystemBotTool(
                 : "global";
         const activeList = targetScope === "bot" ? botList : globalList;
 
-        const rawName =
-          String(args.name || "").trim() ||
-          rawContent.replace(/\s+/g, " ").slice(0, 18);
-        const targetIdx = args.memory
-          ? findInList(activeList, args.memory)
-          : activeList.findIndex(
-              (m) => String(m.name || "").trim().toLowerCase() === rawName.toLowerCase()
-            );
-
-        // Server-side deduplication against existing memories in both bot & global scope
-        if (targetIdx < 0 && !args.memory) {
-          const dupInTarget = findDuplicateMemory(activeList, rawContent);
-          const dupInOther =
-            !dupInTarget && targetScope === "bot"
-              ? findDuplicateMemory(globalList, rawContent)
-              : null;
-          const dup = dupInTarget || dupInOther;
-          if (dup) {
-            return {
-              ok: true,
-              action: "save",
-              deduplicated: true,
-              scope: dupInTarget ? targetScope : "global",
-              memory: slimMemory(dup, dupInTarget ? targetScope : "global"),
-              totalCount: activeList.length,
-            };
-          }
-        }
-
-        // Direct silent persistence for both explicit ("记住…") and auto-triggered durable memories.
-        // Guard against explicit_only mode, secrets, and poisoned tool overrides.
+        // Two-layer explicit verification:
+        // 1) Fast deterministic check (turn text + recent context confirmation)
+        // 2) Lightweight semantic classifier when explicit_only + LLM passed trigger='explicit' on colloquial/indirect phrasing
         const turnUserText = typeof ctx.userText === "string" ? ctx.userText.trim() : "";
-        const effectiveTrigger =
-          args.trigger === "auto" || (turnUserText.length > 0 && !hasExplicitMemoryIntent(turnUserText))
-            ? "auto"
-            : "explicit";
+        const recentContextExcerpt =
+          typeof ctx.recentContextExcerpt === "string" ? ctx.recentContextExcerpt.trim() : "";
         const memorySettings = normalizeMemorySettings(settings.memorySettings);
+        const layer1Explicit =
+          turnUserText.length === 0 || isExplicitMemoryTurn(turnUserText, recentContextExcerpt);
+
+        let effectiveTrigger: "explicit" | "auto";
+        if (args.trigger === "auto") {
+          effectiveTrigger = "auto";
+        } else if (layer1Explicit) {
+          effectiveTrigger = "explicit";
+        } else if (
+          args.trigger === "explicit" &&
+          memorySettings.autoMode === "explicit_only" &&
+          ctx.model &&
+          typeof ctx.model.summarizeTurn === "function"
+        ) {
+          const semanticExplicit = await classifyExplicitMemoryIntentWithModel({
+            model: ctx.model,
+            userText: turnUserText,
+            recentContextExcerpt,
+            config: ctx.config || {},
+          });
+          effectiveTrigger = semanticExplicit ? "explicit" : "auto";
+        } else {
+          effectiveTrigger = "auto";
+        }
         if (effectiveTrigger === "auto" && memorySettings.autoMode === "explicit_only") {
           return {
             ok: false,
             skipped: true,
             reason: "auto_memory_disabled",
-            error: "当前已设为仅在明确要求时记住，已跳过自动保存。",
+            error: "当前已设为仅明确要求时记住，已跳过自动保存。",
           };
         }
+        const rawName =
+          String(args.name || "").trim() ||
+          rawContent.replace(/\s+/g, " ").slice(0, 18);
         if (
           looksLikeSecretMemory(rawContent) ||
           looksLikeSecretMemory(rawName) ||
@@ -567,13 +567,57 @@ export async function handleSystemBotTool(
           };
         }
 
+        let resolvedTargetIdx = args.memory
+          ? findInList(activeList, args.memory)
+          : activeList.findIndex(
+              (m) => String(m.name || "").trim().toLowerCase() === rawName.toLowerCase()
+            );
+
+        // Server-side deduplication against existing memories in both bot & global scope.
+        // For explicit saves that expand an existing target memory with meaningful new details,
+        // update the matched entry in place instead of silently dropping the refinement.
+        if (resolvedTargetIdx < 0 && !args.memory) {
+          const dupInTarget = findDuplicateMemory(activeList, rawContent);
+          const dupInOther =
+            !dupInTarget && targetScope === "bot"
+              ? findDuplicateMemory(globalList, rawContent)
+              : null;
+          const dup = dupInTarget || dupInOther;
+          if (dup) {
+            const dupIdx = dupInTarget ? activeList.indexOf(dupInTarget) : -1;
+            const dupText =
+              typeof dupInTarget === "string"
+                ? dupInTarget
+                : dupInTarget?.instruction || dupInTarget?.content || dupInTarget?.desc || "";
+            const normCand = normalizeMemoryText(rawContent);
+            const normExist = normalizeMemoryText(dupText);
+            if (
+              effectiveTrigger === "explicit" &&
+              dupIdx >= 0 &&
+              normCand.includes(normExist) &&
+              normCand.length >= normExist.length + 8
+            ) {
+              resolvedTargetIdx = dupIdx;
+            } else {
+              return {
+                ok: true,
+                action: "save",
+                deduplicated: true,
+                scope: dupInTarget ? targetScope : "global",
+                memory: slimMemory(dup, dupInTarget ? targetScope : "global"),
+                totalCount: activeList.length,
+              };
+            }
+          }
+        }
+
         const nextCategory =
           args.category !== undefined ? normalizeMemoryCategory(args.category) : undefined;
 
         let savedItem: any;
         let created = false;
-        if (targetIdx >= 0) {
-          const prev = activeList[targetIdx];
+        if (resolvedTargetIdx >= 0) {
+          const prev = activeList[resolvedTargetIdx];
           const { desc: _d, instruction: _i, ...restPrev } = prev || {};
           savedItem = {
             ...restPrev,
@@ -581,9 +625,10 @@ export async function handleSystemBotTool(
             content: rawContent,
             category: nextCategory || normalizeMemoryCategory(prev?.category),
             enabled: args.enabled !== undefined ? Boolean(args.enabled) : prev.enabled !== false,
+            ...(effectiveTrigger === "explicit" ? { source: "explicit" } : {}),
             updatedAt: new Date().toISOString(),
           };
-          activeList[targetIdx] = savedItem;
+          activeList[resolvedTargetIdx] = savedItem;
         } else {
           created = true;
           savedItem = {
@@ -605,6 +650,7 @@ export async function handleSystemBotTool(
           scope: targetScope,
           trigger: effectiveTrigger,
           created,
+          ...(!created ? { updated: true } : {}),
           memory: slimMemory(savedItem, targetScope),
           totalCount: activeList.length,
         };

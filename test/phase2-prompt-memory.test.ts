@@ -363,7 +363,7 @@ test("Auto memory extractor: pre-filter skips chatter, fast-tier post-turn extra
     botWorkspaceRoot: path.join(dir, "bots", bot.id),
     writeRoots: [dir],
   });
-  assert.match(wsPrompt, /Multi-Bot Shared Parent Workspace/);
+  assert.match(wsPrompt, /Per-Bot Workspaces Directory/);
   assert.match(wsPrompt, /\/mnt\/c\//);
   assert.match(wsPrompt, /edit_file/);
 });

@@ -6,7 +6,7 @@ import path from "node:path";
 import { createStore } from "../src/store/index.js";
 import { createServer } from "../src/server/index.js";
 import { runBotCollabTool } from "../src/agent/bot-tools.js";
-import { formatBoundedMemoryLines } from "../src/agent/prompt.js";
+import { buildSystemInstruction, formatBoundedMemoryLines } from "../src/agent/prompt.js";
 import {
   DEFAULT_MEMORY_EXTRACT_COOLDOWN_MS,
   hasExplicitMemoryIntent,
@@ -1160,4 +1160,215 @@ test("another session inherits the saved preference while a draft-only language 
   ]);
   assert.match(visible, /汇报先写结论/);
   assert.doesNotMatch(visible, /英文|草稿/);
+});
+
+test("Explicit memory persistence: natural phrasing, explicit_only confirmation, refinement updates, long rules, and prompt policy", async (t) => {
+  resetMemoryExtractionCooldownForTests();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-mem-explicit-opt-"));
+  t.after(() => {
+    resetMemoryExtractionCooldownForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 1. Expanded explicit intent detection matches everyday natural directives & short anaphoric forms
+  for (const phrase of [
+    "把这个写进全局记忆",
+    "帮我记到记忆里",
+    "记牢：每次输出都带结论",
+    "以后别再问我确认路径",
+    "设为全局规则：统一称呼老大",
+    "记住它",
+    "Please note that I prefer concise replies",
+    "Update my global memory with this rule",
+  ]) {
+    assert.equal(hasExplicitMemoryIntent(phrase), true, `Expected explicit intent for: ${phrase}`);
+    assert.equal(
+      shouldRunMemoryExtraction(phrase, "好的", { memorySettings: { autoMode: "explicit_only" } }),
+      true,
+      `Expected shouldRunMemoryExtraction=true in explicit_only mode for: ${phrase}`
+    );
+  }
+
+  for (const nonExplicit of [
+    "帮我改一下我的周报格式，把这几个数字加进去",
+    "我们公司团队默认用的是飞书文档吗",
+    "帮我查一下上海天气",
+    "我平时习惯用要点列表汇报进度",
+  ]) {
+    assert.equal(hasExplicitMemoryIntent(nonExplicit), false, `Expected false for: ${nonExplicit}`);
+  }
+
+  const store = createStore(dir);
+  store.writeSettings({ memorySettings: { autoMode: "explicit_only" } });
+  const bot = store.createSession({ title: "明确记忆助手" });
+
+  // 2. In explicit_only mode, 2nd-turn confirmation ("存全局") succeeds via Layer 1 context check
+  const savedFollowUp = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      scope: "global",
+      trigger: "explicit",
+      category: "rule",
+      name: "称呼规范",
+      content: "统一称呼用户为老大",
+    },
+    {
+      store,
+      senderSessionId: bot.id,
+      senderBot: bot,
+      userText: "存全局",
+      recentContextExcerpt: "Assistant: 需要我帮你把这条称呼规则存到全局记忆还是当前 Bot 记忆？",
+    }
+  );
+  assert.equal(savedFollowUp.ok, true);
+  assert.equal(savedFollowUp.created, true);
+  assert.equal(savedFollowUp.trigger, "explicit");
+
+  // 2b. Layer 2 semantic verification in explicit_only mode:
+  // Colloquial explicit phrasing succeeds when model classifier confirms explicit=true
+  const colloquialSaved = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      scope: "global",
+      trigger: "explicit",
+      category: "rule",
+      name: "对齐节奏",
+      content: "复杂改动先出方案再动手",
+    },
+    {
+      store,
+      senderSessionId: bot.id,
+      senderBot: bot,
+      userText: "咱俩以后就这么定了",
+      model: {
+        summarizeTurn: async () => ({ text: '{"explicit": true}' }),
+      } as any,
+    }
+  );
+  assert.equal(colloquialSaved.ok, true);
+  assert.equal(colloquialSaved.trigger, "explicit");
+
+  // Unprompted save tagged trigger="explicit" on non-explicit task is blocked when classifier returns explicit=false
+  const hallucinatedExplicit = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      scope: "bot",
+      trigger: "explicit",
+      name: "误判偏好",
+      content: "喜欢读 PDF",
+    },
+    {
+      store,
+      senderSessionId: bot.id,
+      senderBot: bot,
+      userText: "帮我总结一下这份 PDF 的重点",
+      model: {
+        summarizeTurn: async () => ({ text: '{"explicit": false}' }),
+      } as any,
+    }
+  );
+  assert.equal(hallucinatedExplicit.ok, false);
+  assert.equal(hallucinatedExplicit.reason, "auto_memory_disabled");
+
+  // Omitted trigger with implicit userText is still blocked in explicit_only mode
+  const skippedOmitted = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      scope: "bot",
+      name: "风格猜测",
+      content: "喜欢简洁回复",
+    },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "我平时喜欢简洁" }
+  );
+  assert.equal(skippedOmitted.ok, false);
+  assert.equal(skippedOmitted.reason, "auto_memory_disabled");
+
+  // 3. Explicit refinement containing prior memory updates in place; exact/punctuation duplicate deduplicates
+  const refined = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      scope: "global",
+      trigger: "explicit",
+      category: "rule",
+      name: "称呼习惯",
+      content: "统一称呼用户为老大，且每次汇报先给结论再列细节",
+    },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "把这个写进全局记忆" }
+  );
+  assert.equal(refined.ok, true);
+  assert.equal(refined.updated, true);
+  assert.equal(store.readSettings().globalMemories.length, 2);
+  const refinedEntry = store.readSettings().globalMemories.find((m: any) => m.id === savedFollowUp.memory.id);
+  assert.match(refinedEntry?.content || "", /先给结论再列细节/);
+
+  const dupSave = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      scope: "global",
+      trigger: "explicit",
+      content: "统一称呼用户为老大，且每次汇报先给结论再列细节！",
+    },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "记住它" }
+  );
+  assert.equal(dupSave.ok, true);
+  assert.equal(dupSave.deduplicated, true);
+
+  // 4. Post-turn fallback preserves detailed explicit rules > 220 chars and passes recentContextExcerpt
+  const longRule =
+    "创建或修改任何 Bot 头像时，必须套用团队统一风格规范：" +
+    "采用 128x128 圆形徽章、三段式柔和渐变背景、左上角高光光晕、四芒星点缀、" +
+    "柔和彩色描边（禁用纯黑线）、Q 版圆润半身像配粉嫩腮红与专属代表道具，" +
+    "并且不要再去参考或模仿旧款扁平剪影头像，所有角色统一保持高清矢量圆润线条与一致视觉层级；" +
+    "同时补充说明：包括桌面端侧边栏、移动端工作台、群聊组合头像与编辑器选择器缩略图全部遵循此规范，" +
+    "不得随意更改配色对比度、背景光晕方向或裁切比例，也禁止用随机生图替代统一手绘风徽章。";
+  assert.ok(longRule.length > 220);
+  const longRulePad = longRule;
+
+  let capturedPromptText = "";
+  const extracted = await runPostTurnMemoryExtraction({
+    store,
+    sessionId: bot.id,
+    botSession: bot,
+    userText: "把刚才那个规范写进全局记忆",
+    assistantText: "已为您按新规范记录。",
+    recentContextExcerpt: "User: 设计一套团队头像统一风格规范\nAssistant: 已整理完整规范如下。",
+    model: {
+      summarizeTurn: async ({ input }: any) => {
+        capturedPromptText = JSON.stringify(input || "");
+        return {
+          text: JSON.stringify({
+            operations: [
+              {
+                op: "add",
+                scope: "global",
+                category: "rule",
+                name: "团队头像统一风格规范",
+                content: longRulePad,
+                confidence: 0.78,
+              },
+            ],
+          }),
+        };
+      },
+    } as any,
+  });
+  assert.equal(extracted.length, 1);
+  assert.ok(capturedPromptText.includes("Previous turn context:"));
+  assert.ok(capturedPromptText.includes("设计一套团队头像统一风格规范"));
+  assert.equal(store.readSettings().globalMemories[0].source, "explicit");
+  assert.equal(store.readSettings().globalMemories[0].content, longRulePad);
+
+  // 5. System prompt conveys explicit_only policy cleanly
+  const explicitPrompt = buildSystemInstruction({
+    enableBotTools: true,
+    memorySettings: { autoMode: "explicit_only" },
+  });
+  assert.match(explicitPrompt, /EXPLICIT ONLY/);
+  assert.match(explicitPrompt, /trigger: 'explicit'/);
 });

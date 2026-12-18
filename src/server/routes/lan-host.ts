@@ -25,6 +25,7 @@ import { assessToolCall } from "../../agent/policy.js";
 import { probeBotComputerState, provisionBotComputer } from "../../lib/bot-computer-provisioner.js";
 import { probeLocalChromeStatus } from "../../lib/local-chrome-cdp.js";
 import {
+  collectKnownBotSessionIds,
   resolveBaseWorkspaceRoot,
   resolveBotWorkspaceRoot,
   resolveBotWriteRoots,
@@ -287,10 +288,12 @@ export async function handleLanHostRoutes(
             : baseWriteRoots;
           const rawSettings = ctx.store?.readSettings?.() || {};
           const hostExecMode = rawSettings?.hostComputer?.executionMode || "always";
+          const knownBotSessionIds = collectKnownBotSessionIds(ctx.store);
           const policyAssessment = assessToolCall(toolName, toolArgs, {
             hostExecutionMode: hostExecMode,
             policy: rawSettings.policy || DEFAULT_POLICY,
             writeRoots: scopedWriteRoots,
+            ...(knownBotSessionIds ? { knownBotSessionIds } : {}),
             ...(sessionId && baseWriteRoots[0]
               ? {
                   botWorkspaceSessionId: sessionId,

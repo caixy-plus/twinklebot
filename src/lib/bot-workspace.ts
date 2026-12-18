@@ -207,18 +207,68 @@ export function inferSessionIdFromWorkspacePath(
 }
 
 /**
+ * Normalizes an iterable of known Bot/group session IDs into a Set, returning
+ * `null` when no live session list was provided.
+ */
+function normalizeKnownSessionIdSet(
+  knownSessionIds?: Iterable<unknown> | null
+): Set<string> | null {
+  if (knownSessionIds == null) return null;
+  const set = new Set<string>();
+  for (const id of knownSessionIds) {
+    const safe = sanitizeBotWorkspaceId(id);
+    if (safe) set.add(safe);
+  }
+  return set;
+}
+
+/**
+ * Extracts all currently existing Bot/group session IDs from a Store instance.
+ * Returns `undefined` when no readable store is available so callers can fall
+ * back to strict directory-segment matching.
+ */
+export function collectKnownBotSessionIds(store: any): string[] | undefined {
+  if (!store || typeof store.listSessions !== "function") return undefined;
+  try {
+    const sessions = store.listSessions();
+    if (!Array.isArray(sessions)) return undefined;
+    return sessions.map((s: any) => sanitizeBotWorkspaceId(s?.id)).filter(Boolean);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Returns true if `targetPath` resolves inside `<baseRoot>/bots/<otherId>`
  * belonging to a different Bot/session than `currentSessionId`.
+ * When `knownSessionIds` is provided (explicitly or via `configOrRoots.knownBotSessionIds`),
+ * only directories matching an actually existing other Bot/session ID trigger isolation.
  */
 export function isOtherBotPrivateWorkspacePath(
   targetPath: unknown,
   configOrRoots?: Record<string, any> | string[] | null,
-  currentSessionId?: unknown
+  currentSessionId?: unknown,
+  knownSessionIds?: Iterable<unknown> | null
 ): boolean {
   const ownerId = inferSessionIdFromWorkspacePath(targetPath, configOrRoots);
   if (!ownerId) return false;
   const currentSafeId = sanitizeBotWorkspaceId(currentSessionId);
-  return ownerId !== currentSafeId;
+  if (ownerId === currentSafeId) return false;
+
+  const rawKnown =
+    knownSessionIds !== undefined
+      ? knownSessionIds
+      : !Array.isArray(configOrRoots) &&
+          configOrRoots &&
+          typeof configOrRoots === "object" &&
+          "knownBotSessionIds" in configOrRoots
+        ? (configOrRoots as Record<string, any>).knownBotSessionIds
+        : undefined;
+  const knownSet = normalizeKnownSessionIdSet(rawKnown);
+  if (knownSet !== null) {
+    return knownSet.has(ownerId);
+  }
+  return true;
 }
 
 /**
@@ -232,11 +282,13 @@ export function isPathInsideBotAccessibleRoots(
     writeRoots,
     sessionId,
     extraRoots = [],
+    knownSessionIds,
   }: {
     config?: Record<string, any> | null;
     writeRoots?: string[] | null;
     sessionId?: unknown;
     extraRoots?: string[];
+    knownSessionIds?: Iterable<unknown> | null;
   } = {}
 ): boolean {
   if (typeof targetPath !== "string" || !targetPath.trim()) return false;
@@ -255,10 +307,11 @@ export function isPathInsideBotAccessibleRoots(
         }
       : writeRoots;
   const checkRoots = writeRoots ?? (baseSource as any)?.writeRoots ?? [];
+  const effectiveKnown = knownSessionIds ?? config?.knownBotSessionIds;
 
   if (
     sanitizeBotWorkspaceId(sessionId) &&
-    isOtherBotPrivateWorkspacePath(resolved, checkRoots, sessionId)
+    isOtherBotPrivateWorkspacePath(resolved, checkRoots, sessionId, effectiveKnown)
   ) {
     return false;
   }

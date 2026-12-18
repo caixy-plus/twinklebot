@@ -851,6 +851,7 @@ function matchesCustomRule(
 export interface PolicyAssessment {
   decision: "allow" | "deny" | "confirm";
   reason: string;
+  nonBypassable?: boolean;
 }
 
 export function assessToolCall(
@@ -898,12 +899,14 @@ export function assessToolCall(
       isOtherBotPrivateWorkspacePath(
         safeArgs.path,
         [config.baseWorkspaceRoot],
-        config.botWorkspaceSessionId
+        config.botWorkspaceSessionId,
+        config?.knownBotSessionIds
       )
     ) {
       return {
         decision: "confirm",
         reason: "目标路径属于其他 Bot 的专属工作区/资料库，需用户确认后方可访问",
+        nonBypassable: true,
       };
     }
   }
@@ -940,12 +943,14 @@ export function assessToolCall(
         isOtherBotPrivateWorkspacePath(
           p,
           [config.baseWorkspaceRoot],
-          config.botWorkspaceSessionId
+          config.botWorkspaceSessionId,
+          config?.knownBotSessionIds
         )
       ) {
         return {
           decision: "confirm",
           reason: "待上传文件属于其他 Bot 的专属工作区/资料库，需用户确认后方可访问",
+          nonBypassable: true,
         };
       }
       if (isLocalHostBrowser && hostMode === "ask") {
@@ -994,6 +999,7 @@ export function assessToolCall(
       return {
         decision: "confirm",
         reason: "该命令将批量清空宿主机顶级用户目录（不可被自动允许规则绕过），需用户明确确认",
+        nonBypassable: true,
       };
     }
     const shellTokens = extractCandidatePathsFromShellCommand(cmd);
@@ -1010,12 +1016,14 @@ export function assessToolCall(
         isOtherBotPrivateWorkspacePath(
           tok,
           [config.baseWorkspaceRoot],
-          config.botWorkspaceSessionId
+          config.botWorkspaceSessionId,
+          config?.knownBotSessionIds
         )
       ) {
         return {
           decision: "confirm",
           reason: "Shell 命令涉及其他 Bot 的专属工作区/资料库，需用户确认后方可访问",
+          nonBypassable: true,
         };
       }
     }
@@ -1084,13 +1092,15 @@ export function assessToolCall(
   // - Under sandboxMode="full", ALL Bot Computer sandbox tools run in an isolated Ubuntu sandbox
   //   and ignore spurious LLM risk="high" (saving users from confirmation fatigue on routine clicks).
   // - Under hostExecutionMode="always", ignore spurious LLM risk="high" on read-only host/MCP
-  //   inspection, host_open, non-sensitive host_write_file/host_edit_file, and deterministic-safe
-  //   host_run_shell commands (including safe /tmp or own-workspace scratch cleanup), while still
-  //   confirming real destructive/privileged shell commands, sensitive config writes, and risky MCP actions.
+  //   inspection, anyCu MCP actions (LLM-guarded in chat for irreversible deletion/payment), host_open,
+  //   non-sensitive host_write_file/host_edit_file, and deterministic-safe host_run_shell commands
+  //   (including safe /tmp or own-workspace scratch cleanup), while still confirming real
+  //   destructive/privileged shell commands, sensitive config writes, and risky KimiCU actions.
   const ignoreSpuriousHighRisk =
     (sandboxMode === "full" && SANDBOX_TOOLS.has(name) && !isLocalHostAction) ||
     (hostExecutionMode === "always" &&
       (isReadOnlyHostOrMcpTool(name, config) ||
+        name.startsWith("mcp__anycu__") ||
         name === "host_open" ||
         ((name === "host_write_file" || name === "host_edit_file") &&
           Boolean(normalizeCandidatePath(safeArgs.path)) &&

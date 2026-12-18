@@ -17,6 +17,7 @@ import {
   isSensitiveFilePath,
 } from "../../lib/file-attachments.js";
 import {
+  collectKnownBotSessionIds,
   resolveBotWorkspaceRoot,
   resolveBotUploadPath,
 } from "../../lib/bot-workspace.js";
@@ -299,7 +300,11 @@ export async function handleIntegrationBotTool(
     if (args.reference_image_path && String(args.reference_image_path).trim()) {
       const refPath = String(args.reference_image_path).trim();
       try {
-        const resolvedRef = resolveBotUploadPath(refPath, { config, sessionId: workspaceSessionId });
+        const liveKnown = collectKnownBotSessionIds(store) ?? config?.knownBotSessionIds;
+        const resolvedRef = resolveBotUploadPath(refPath, {
+          config: liveKnown ? { ...config, knownBotSessionIds: liveKnown } : config,
+          sessionId: workspaceSessionId,
+        });
         if (!resolvedRef) {
           return { error: "reference_image_path denied: path must reside inside workspace writeRoots" };
         }

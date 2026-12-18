@@ -139,7 +139,9 @@ test("prompt-registry parses frontmatter, named sections, nested #if/#else, nume
     writeRootsStr: "/ws",
   });
   assert.ok(withWs.includes("Dedicated Bot Workspace"));
-  assert.ok(withWs.includes("Multi-Bot Shared Parent Workspace"));
+  assert.ok(withWs.includes("Per-Bot Workspaces Directory"));
+  assert.ok(withWs.includes("Do NOT create ad-hoc project folders"));
+  assert.ok(!withWs.includes("Multi-Bot Shared Parent Workspace"));
 
   // Numeric 0 preserved and template injection in user input stays literal
   const renderedThinking = renderPromptSection("auxiliary/thinking-summarizer.md", "user", {

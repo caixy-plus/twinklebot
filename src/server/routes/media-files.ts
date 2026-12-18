@@ -29,6 +29,7 @@ import { convertImageBuffer } from "../../lib/image-convert.js";
 import { resolveProviderApiKey } from "../../agent/providers/registry.js";
 import { expandUserPath, inferFileMimeType, isSensitiveFilePath, MEDIA_EXTS } from "../../lib/file-attachments.js";
 import {
+  collectKnownBotSessionIds,
   inferSessionIdFromWorkspacePath,
   isOtherBotPrivateWorkspacePath,
   resolveBaseWorkspaceRoot,
@@ -122,8 +123,10 @@ export async function handleMediaFilesRoutes(
           const scopedWriteRoots = sessionId
             ? resolveBotWriteRoots({ writeRoots: baseWriteRoots, sessionId })
             : baseWriteRoots;
+          const knownBotSessionIds = collectKnownBotSessionIds(ctx.store);
           const effectiveConfig = {
             ...ctx.finalConfig,
+            ...(knownBotSessionIds ? { knownBotSessionIds } : {}),
             ...(baseWriteRoots.length > 0
               ? {
                   baseWorkspaceRoot: resolveBaseWorkspaceRoot({ writeRoots: baseWriteRoots }),
@@ -250,7 +253,12 @@ export async function handleMediaFilesRoutes(
             }
             if (
               explicitSessionId &&
-              isOtherBotPrivateWorkspacePath(reqPath, ctx.finalConfig.writeRoots, explicitSessionId)
+              isOtherBotPrivateWorkspacePath(
+                reqPath,
+                ctx.finalConfig.writeRoots,
+                explicitSessionId,
+                collectKnownBotSessionIds(ctx.store)
+              )
             ) {
               return sendJson(res, 403, { error: "access denied" });
             }
@@ -386,7 +394,8 @@ export async function handleMediaFilesRoutes(
               isOtherBotPrivateWorkspacePath(
                 requestedPath,
                 ctx.finalConfig.writeRoots,
-                reqSessionId
+                reqSessionId,
+                collectKnownBotSessionIds(ctx.store)
               ))
           ) {
             return sendJson(res, 403, { error: "access denied" });

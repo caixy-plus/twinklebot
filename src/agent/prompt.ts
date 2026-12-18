@@ -5,6 +5,7 @@ import { readOperatorRules } from "./runtime-rules.js";
 import type { McpRuntimeProfile } from "../lib/mcp-client.js";
 import { renderPromptTemplate } from "./prompt-loader.js";
 import { renderPromptSection } from "./prompt-registry.js";
+import { normalizeMemorySettings } from "../shared/entities.js";
 
 export const MAX_PROMPT_MEMORY_SECTION_CHARS = 2500;
 export const MAX_PROMPT_VAULT_ITEMS = 20;
@@ -353,9 +354,16 @@ export function buildSystemInstruction(config: Record<string, any> = {}): string
       }).trim() + `\n${browserEngineLine}`
     );
 
+    const memoryAutoMode = normalizeMemorySettings(config?.memorySettings).autoMode;
+    const memoryModeLine =
+      memoryAutoMode === "explicit_only"
+        ? "Memory Auto-Extract Policy is EXPLICIT ONLY: save with memory_manage(action: 'save', trigger: 'explicit') whenever the user explicitly asks or confirms to remember/save/update a rule, preference, or fact (even in casual phrasing or follow-up confirmations like '存全局'); NEVER auto-save unprompted chatter."
+        : "Save explicit requests immediately with trigger: 'explicit'; use trigger: 'auto' only for clear, durable cross-session preferences/rules.";
+
     sections.push(
       renderPromptTemplate("memory-and-skills.md", {
         addedLine,
+        memoryModeLine,
       })
     );
     const workflowIndex = listBuiltinSkillMetadata()

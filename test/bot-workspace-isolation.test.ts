@@ -74,6 +74,25 @@ test("bot-workspace helpers enforce safe IDs, prevent double-nesting, and block 
     assert.equal(isOtherBotPrivateWorkspacePath(botBImg, [workspaceDir], "bot-a"), true);
     assert.equal(isOtherBotPrivateWorkspacePath(botAImg, [workspaceDir], "bot-a"), false);
 
+    // Non-session folder under bots/ (e.g. bots/avatar-style) is allowed when live knownSessionIds is supplied
+    const avatarStyleFile = path.join(workspaceDir, "bots", "avatar-style", "build.py");
+    fs.mkdirSync(path.dirname(avatarStyleFile), { recursive: true });
+    fs.writeFileSync(avatarStyleFile, "print('ok')");
+    assert.equal(
+      isOtherBotPrivateWorkspacePath(avatarStyleFile, [workspaceDir], "bot-a", ["bot-a", "bot-b"]),
+      false
+    );
+    assert.equal(
+      isOtherBotPrivateWorkspacePath(botBImg, [workspaceDir], "bot-a", ["bot-a", "bot-b"]),
+      true
+    );
+    assert.equal(
+      isOtherBotPrivateWorkspacePath(botAImg, [workspaceDir], "bot-a", ["bot-a", "bot-b"]),
+      false
+    );
+    // Legacy omitted knownSessionIds preserves strict directory isolation
+    assert.equal(isOtherBotPrivateWorkspacePath(avatarStyleFile, [workspaceDir], "bot-a"), true);
+
     assert.equal(
       isPathInsideBotAccessibleRoots(botAImg, { writeRoots: [workspaceDir, downloadsDir], sessionId: "bot-a" }),
       true
@@ -375,6 +394,21 @@ test("Agent loop, runner headers, group library_manage, policy, and send_file en
     );
     assert.equal(crossSend.ok, false);
     assert.match(crossSend.error, /access denied/i);
+
+    // 3b. send_file allows non-session project folder under bots/ when store only knows real Bot IDs
+    const customProjectOut = path.join(workspaceDir, "bots", "avatar-style", "out.png");
+    fs.mkdirSync(path.dirname(customProjectOut), { recursive: true });
+    fs.writeFileSync(customProjectOut, Buffer.from(PNG_1X1_B64, "base64"));
+    const nonSessionSend = await runBotCollabTool(
+      "send_file",
+      { path: customProjectOut },
+      {
+        store,
+        senderSessionId: botA.id,
+        config: { writeRoots: [workspaceDir, downloadsDir] },
+      }
+    );
+    assert.equal(nonSessionSend.ok, true);
 
     // 4. Runner passes X-Twinkle-Bot-Workspace & loop injects dedicated workspace into promptConfig & executor
     const recordedCalls: Array<{ route: string; headers: Record<string, string> }> = [];

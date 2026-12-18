@@ -325,6 +325,7 @@ export function ApprovalCard({
   const irreversibleShellCommand =
     Boolean(shellCommand) &&
     (isDestructiveShellCommandForRule(shellCommand) || isCatastrophicShellCommand(shellCommand));
+  const isNonBypassable = Boolean(item.nonBypassable);
   const [ruleOpen, setRuleOpen] = useState(false);
   const [ruleMode, setRuleMode] = useState<"allow" | "ask">(
     irreversibleShellCommand ? "ask" : "allow"
@@ -397,59 +398,61 @@ export function ApprovalCard({
         <pre className="trace-pre">{JSON.stringify(item.args || {}, null, 2)}</pre>
       </details>
 
-      <div className="confirm-rule-editor" hidden={!ruleOpen}>
-        <div className="confirm-rule-row">
-          <AppSelect
-            className="inline-text-input"
-            style={{ width: "auto" }}
-            aria-label={t("card.approvalAlwaysAllow")}
-            value={ruleMode}
-            onChange={(e) => setRuleMode(e.target.value as "allow" | "ask")}
-          >
-            <option value="allow">{t("card.approvalRuleAllow")}</option>
-            <option value="ask">{t("card.approvalRuleAsk")}</option>
-          </AppSelect>
-          <input
-            ref={patternInputRef}
-            type="text"
-            className="inline-text-input"
-            style={{ flex: 1 }}
-            value={pattern}
-            placeholder={t("card.approvalRulePatternPlaceholder")}
-            onChange={(e) => setPattern(e.target.value)}
-          />
-          <button
-            type="button"
-            className="settings-blue-pill"
-            disabled={submitting}
-            onClick={() => {
-              const pat = pattern.trim();
-              const toolName = item.name || "*";
-              if (ruleMode === "allow") {
-                const verdict = classifyUnsafeShellAllowRule({ tool: toolName, pattern: pat });
-                if (verdict.unsafe) {
-                  const msgKey =
-                    verdict.reason === "wildcard"
-                      ? "settings.permUnsafeShellWildcard"
-                      : verdict.reason === "catastrophic"
-                        ? "settings.permUnsafeShellCatastrophic"
-                        : "settings.permUnsafeShellBareDestructive";
-                  showToast(t(msgKey));
-                  return;
+      {!isNonBypassable && (
+        <div className="confirm-rule-editor" hidden={!ruleOpen}>
+          <div className="confirm-rule-row">
+            <AppSelect
+              className="inline-text-input"
+              style={{ width: "auto" }}
+              aria-label={t("card.approvalAlwaysAllow")}
+              value={ruleMode}
+              onChange={(e) => setRuleMode(e.target.value as "allow" | "ask")}
+            >
+              <option value="allow">{t("card.approvalRuleAllow")}</option>
+              <option value="ask">{t("card.approvalRuleAsk")}</option>
+            </AppSelect>
+            <input
+              ref={patternInputRef}
+              type="text"
+              className="inline-text-input"
+              style={{ flex: 1 }}
+              value={pattern}
+              placeholder={t("card.approvalRulePatternPlaceholder")}
+              onChange={(e) => setPattern(e.target.value)}
+            />
+            <button
+              type="button"
+              className="settings-blue-pill"
+              disabled={submitting}
+              onClick={() => {
+                const pat = pattern.trim();
+                const toolName = item.name || "*";
+                if (ruleMode === "allow") {
+                  const verdict = classifyUnsafeShellAllowRule({ tool: toolName, pattern: pat });
+                  if (verdict.unsafe) {
+                    const msgKey =
+                      verdict.reason === "wildcard"
+                        ? "settings.permUnsafeShellWildcard"
+                        : verdict.reason === "catastrophic"
+                          ? "settings.permUnsafeShellCatastrophic"
+                          : "settings.permUnsafeShellBareDestructive";
+                    showToast(t(msgKey));
+                    return;
+                  }
                 }
-              }
-              decide(true, false, {
-                mode: ruleMode,
-                tool: toolName,
-                pattern: pat,
-                label: `${toolName} ${pat}`.trim(),
-              });
-            }}
-          >
-            {t("card.approvalSaveRuleAndContinue")}
-          </button>
+                decide(true, false, {
+                  mode: ruleMode,
+                  tool: toolName,
+                  pattern: pat,
+                  label: `${toolName} ${pat}`.trim(),
+                });
+              }}
+            >
+              {t("card.approvalSaveRuleAndContinue")}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="confirm-actions">
         <button
@@ -468,7 +471,7 @@ export function ApprovalCard({
         >
           {t("card.approvalDeny")}
         </button>
-        {!irreversibleShellCommand && (
+        {!irreversibleShellCommand && !isNonBypassable && (
           <button
             type="button"
             className="btn-always-allow"
@@ -478,20 +481,22 @@ export function ApprovalCard({
             {t("card.approvalAlwaysAllow")}
           </button>
         )}
-        <button
-          type="button"
-          className="btn-edit-rule"
-          disabled={submitting}
-          onClick={() => {
-            const next = !ruleOpen;
-            setRuleOpen(next);
-            if (next) {
-              requestAnimationFrame(() => patternInputRef.current?.focus());
-            }
-          }}
-        >
-          {t("card.approvalEditRule")}
-        </button>
+        {!isNonBypassable && (
+          <button
+            type="button"
+            className="btn-edit-rule"
+            disabled={submitting}
+            onClick={() => {
+              const next = !ruleOpen;
+              setRuleOpen(next);
+              if (next) {
+                requestAnimationFrame(() => patternInputRef.current?.focus());
+              }
+            }}
+          >
+            {t("card.approvalEditRule")}
+          </button>
+        )}
       </div>
     </div>
   );

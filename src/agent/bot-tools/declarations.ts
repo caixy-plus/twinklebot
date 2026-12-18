@@ -586,7 +586,7 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
           type: "string",
           enum: ["explicit", "auto"],
           description:
-            "When action is 'save': use 'explicit' when the user explicitly asked to remember something, or 'auto' when silently auto-recording a high-value durable preference/fact in the background.",
+            "When action is 'save': use 'explicit' whenever the user explicitly asked or confirmed to remember, save, or update a rule/preference/fact (including natural phrasing or multi-turn confirmations); use 'auto' ONLY for unprompted background recording of durable preferences (disabled in explicit_only mode).",
         },
         memory: {
           type: "string",

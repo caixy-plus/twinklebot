@@ -27,6 +27,7 @@ import {
 import { isMcpToolName, parseMcpFunctionName } from "../lib/mcp-client.js";
 import { createMobileAutomationAdb } from "../lib/mobile-automation-adb.js";
 import { createMobileAutomationActivity, readMobileMcpDevices } from "../lib/mobile-automation-activity.js";
+import { normalizeMemorySettings } from "../shared/entities.js";
 import { normalizeTaskProgressSteps, taskProgressLabel, type TaskProgressStep } from "../shared/task-progress.js";
 import { TASK_LIST_TOOL } from "./task-progress-tool.js";
 import type { ToolCall } from "../shared/config.js";
@@ -37,6 +38,7 @@ import {
   isSensitiveFilePath,
 } from "../lib/file-attachments.js";
 import {
+  collectKnownBotSessionIds,
   ensureBotWorkspaceDir,
   isPathInsideBotAccessibleRoots,
   resolveBaseWorkspaceRoot,
@@ -130,7 +132,10 @@ import {
   MILESTONE_PREFIX,
   REPORT_PROGRESS_TOOL,
 } from "./thinking-summarizer.js";
-import { runPostTurnMemoryExtraction } from "./memory-extractor.js";
+import {
+  hasExplicitMemoryIntent,
+  runPostTurnMemoryExtraction,
+} from "./memory-extractor.js";
 import {
   runPostTurnExperienceReflection,
   type TurnTraceEntry,
@@ -1229,6 +1234,8 @@ async function runTaskInner({
       ...(botWorkspaceRoot ? { botWorkspaceRoot } : {}),
       ...(botWorkspaceSessionId ? { botWorkspaceSessionId } : {}),
     };
+    const getLiveKnownBotSessionIds = () =>
+      collectKnownBotSessionIds(store) ?? config?.knownBotSessionIds;
 
     function formatContextualUserText(
       rawText: string,
@@ -1375,10 +1382,19 @@ async function runTaskInner({
           prevTurnCompletionHeader
         );
 
+    const initialKnownBotIds =
+      Array.isArray(userMeta?.attachments) && userMeta.attachments.length > 0
+        ? getLiveKnownBotSessionIds()
+        : undefined;
     const userAttachmentImages = loadVisualAttachmentImages(
       userMeta?.attachments,
       rawConfiguredWriteRoots,
-      { sessionId: botWorkspaceSessionId, config: scopedRuntimeConfig }
+      {
+        sessionId: botWorkspaceSessionId,
+        config: initialKnownBotIds
+          ? { ...scopedRuntimeConfig, knownBotSessionIds: initialKnownBotIds }
+          : scopedRuntimeConfig,
+      }
     );
     const hasVisualAttachments = Boolean(
       userAttachmentImages.length > 0 ||
@@ -1708,6 +1724,49 @@ async function runTaskInner({
 
     let hadUserSteer = false;
     const steerTexts: string[] = [];
+    const getTurnCombinedUserText = (): string => {
+      const parts: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of [currentUserText, ...steerTexts, latestUserText]) {
+        const t = String(raw || "").trim();
+        if (!t || seen.has(t)) continue;
+        seen.add(t);
+        parts.push(t);
+      }
+      return parts.join("\n\n");
+    };
+    const buildRecentMemoryContextExcerpt = (): string => {
+      if (typeof store?.readEvents !== "function") return "";
+      try {
+        const evs = store.readEvents(sessionId);
+        if (!Array.isArray(evs) || evs.length === 0) return "";
+        const prior = emittedUserSeq
+          ? evs.filter((e: any) => typeof e?.seq === "number" && e.seq < emittedUserSeq)
+          : evs;
+        if (prior.length === 0) return "";
+        let lastUser: any = null;
+        let lastAnswer: any = null;
+        for (let i = prior.length - 1; i >= 0; i -= 1) {
+          const ev = prior[i];
+          if (!lastAnswer && ev?.type === "answer" && typeof ev.text === "string" && ev.text.trim()) {
+            lastAnswer = ev;
+          } else if (!lastUser && ev?.type === "user" && typeof ev.text === "string" && ev.text.trim()) {
+            lastUser = ev;
+            if (lastAnswer) break;
+          }
+        }
+        const chunks: string[] = [];
+        if (lastUser?.text) {
+          chunks.push(`User: ${String(lastUser.text).trim().slice(0, 320)}`);
+        }
+        if (lastAnswer?.text) {
+          chunks.push(`Assistant: ${String(lastAnswer.text).trim().slice(0, 440)}`);
+        }
+        return scrubTurnSecretsInText(chunks.join("\n")).slice(0, 800);
+      } catch {
+        return "";
+      }
+    };
     const appendSteeredMessages = (messages: any[]): boolean => {
       if (!Array.isArray(messages) || messages.length === 0) return false;
       let hasVisualSteer = false;
@@ -1732,10 +1791,17 @@ async function runTaskInner({
       for (const rt of rawTexts) {
         if (steerTexts.length < 8) steerTexts.push(rt);
       }
+      const steeredKnownBotIds =
+        steeredAttachments.length > 0 ? getLiveKnownBotSessionIds() : undefined;
       const steeredImages = loadVisualAttachmentImages(
         steeredAttachments,
         rawConfiguredWriteRoots,
-        { sessionId: botWorkspaceSessionId, config: scopedRuntimeConfig }
+        {
+          sessionId: botWorkspaceSessionId,
+          config: steeredKnownBotIds
+            ? { ...scopedRuntimeConfig, knownBotSessionIds: steeredKnownBotIds }
+            : scopedRuntimeConfig,
+        }
       );
       if (steeredImages.length > 0) hasVisualSteer = true;
       const joined = formattedTexts.join("\n\n");
@@ -2319,6 +2385,7 @@ async function runTaskInner({
         smartRouterActive: smartCandidate && typeof model?.planTurn === "function",
         hostExecutionMode,
         policy: settings.policy || config.policy,
+        memorySettings: normalizeMemorySettings(settings?.memorySettings || config?.memorySettings),
         browserAutomationMode:
           config?.deployEnv === "cloud" ? "bot_computer" : effectiveBrowserMode,
         browserDebugPort: browserAutomationSettings.debugPort,
@@ -2963,13 +3030,18 @@ async function runTaskInner({
         ) {
           const postSettings = store?.readSettings?.() || {};
           const postRouting = normalizeRoutingSettings(postSettings?.routing);
+          const turnUserTextForMemory = getTurnCombinedUserText();
+          const recentContextExcerpt = hasExplicitMemoryIntent(turnUserTextForMemory)
+            ? buildRecentMemoryContextExcerpt()
+            : "";
           void runPostTurnMemoryExtraction({
             store,
             model,
             sessionId,
             botSession: sessionObj,
-            userText: latestUserText,
+            userText: turnUserTextForMemory,
             assistantText: redactedAnswer,
+            recentContextExcerpt,
             config: {
               ...config,
               routing: postRouting,
@@ -3277,14 +3349,6 @@ async function runTaskInner({
           }
           executedToolCount += 1;
           recentExecutedTools.push(call.name);
-          if (
-            call.name === "memory_manage" &&
-            (call.args?.action === "save" ||
-              call.args?.action === "remove" ||
-              call.args?.action === "toggle")
-          ) {
-            memoryManagedInTurn = true;
-          }
           const capturedInCall: Array<{
             vaultItem: any;
             vaultRef: string;
@@ -3303,7 +3367,10 @@ async function runTaskInner({
             selfUpdateActions,
             userMeta,
             config: promptConfig,
-            userText: latestUserText,
+            userText: getTurnCombinedUserText(),
+            ...(call.name === "memory_manage"
+              ? { recentContextExcerpt: buildRecentMemoryContextExcerpt() }
+              : {}),
             activeLlmModel: requestedModel,
             fallbackLlmModel: autoRoute ? stepRoute.fallbackModel : defaultModel,
             senderSessionId: sessionId,
@@ -3342,6 +3409,17 @@ async function runTaskInner({
             onDispatchBotTurn,
             onDispatchGroupTurn,
           }));
+          if (
+            call.name === "memory_manage" &&
+            collabResult?.ok === true &&
+            (call.args?.action === "save" ||
+              call.args?.action === "remove" ||
+              call.args?.action === "toggle" ||
+              call.args?.action === "patch" ||
+              call.args?.action === "replace_all")
+          ) {
+            memoryManagedInTurn = true;
+          }
           if (capturedInCall.length > 0) {
             const allPairs: SecretRedactionPair[] = [];
             const seenSecretVals = new Set<string>();
@@ -3536,18 +3614,20 @@ async function runTaskInner({
           scopedRuntimeConfig?.hostExecutionMode ||
           liveSettings?.hostComputer?.executionMode ||
           hostExecutionMode;
+        const liveKnownBotSessionIds = getLiveKnownBotSessionIds();
         const policyConfig = {
           ...scopedRuntimeConfig,
           hostExecutionMode: liveHostExecutionMode,
           browserAutomationMode:
             config?.deployEnv === "cloud" ? "bot_computer" : effectiveBrowserMode,
           botWorkspaceRoot,
+          ...(liveKnownBotSessionIds ? { knownBotSessionIds: liveKnownBotSessionIds } : {}),
           sandboxMode: config?.sandboxMode || liveSettings?.sandboxMode || "full",
           isAdminBot: Boolean(speakerBot?.isAdmin || store?.getSession?.(sessionId)?.isAdmin),
           policy: liveSettings.policy || config.policy,
           mcpReadOnlyTools,
         };
-        const { decision, reason } = assessToolCall(
+        const { decision, reason, nonBypassable } = assessToolCall(
           call.name,
           call.args,
           policyConfig
@@ -3786,6 +3866,7 @@ async function runTaskInner({
             name: call.name,
             args: approvalDisplayArgs,
             reason: enrichedReason,
+            ...(nonBypassable ? { nonBypassable: true } : {}),
             ...(contextSummary ? { contextSummary } : {}),
           });
           setStatus("awaiting_approval");
