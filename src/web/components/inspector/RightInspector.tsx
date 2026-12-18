@@ -34,7 +34,6 @@ import {
 import {
   computeClientSessionSummary,
   formatClientRouteLabel,
-  formatCny,
   isSessionCurrentlyBusy,
 } from "../../state/helpers.js";
 import {
@@ -88,7 +87,6 @@ export function RightInspector({
   const lastRouteReason = useStore((s) => s.lastRouteReason);
   const lastRoutePlan = useStore((s) => s.lastRoutePlan);
   const lastTierPath = useStore((s) => s.lastTierPath);
-  const routerUsage = useStore((s) => s.routerUsage);
   const libraryFilter = useStore((s) => s.libraryFilter);
   const diagnostics = useStore((s) => s.diagnostics);
   const { locale, t } = useI18n();
@@ -198,7 +196,6 @@ export function RightInspector({
   });
 
   // Usage & route stats
-  const totalTok = (Number(usage.input) || 0) + (Number(usage.output) || 0);
   const costSummary = computeClientSessionSummary({
     providers: settings?.providers || [],
     sessionUsageByProviderModel,
@@ -207,6 +204,10 @@ export function RightInspector({
     lastObservedModel,
     locale,
   });
+  const totalTok =
+    Array.isArray(settings?.providers) && settings.providers.length > 0
+      ? costSummary.totalTokens
+      : (Number(usage.input) || 0) + (Number(usage.output) || 0);
   const routeDisplay =
     formatClientRouteLabel(lastRouteLabel, lastObservedModel, locale) || t("actions.autoRouting");
   const complexityLabel: Record<string, string> = {
@@ -1018,22 +1019,6 @@ export function RightInspector({
                   <span id="token-usage" title={t("inspector.tokenUsageTitle")}>
                     {totalTok.toLocaleString()} tok
                   </span>
-                </span>
-                <span
-                  id="session-cost-badge"
-                  className="session-cost-inline"
-                  title={t("inspector.sessionCostTitle", {
-                    cost: formatCny(costSummary.costCny),
-                    routerNote:
-                      routerUsage.calls > 0
-                        ? t("inspector.sessionRouterCostNote", {
-                            calls: routerUsage.calls,
-                            tokens: routerUsage.tokens.toLocaleString(),
-                          })
-                        : "",
-                  })}
-                >
-                  ≈ {formatCny(costSummary.costCny)}
                 </span>
                 <span className="menu-chevron" aria-hidden="true">
                   <svg className="icon-svg" viewBox="0 0 20 20" fill="none">

@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { joinBaseUrlAndPath, normalizeBaseUrl } from "../shared/accounts-store.js";
 
 export type RelayMode = "off" | "frpc" | "external";
 export type RelayTransportProtocol = "wss" | "tcp" | "quic";
@@ -96,12 +97,10 @@ function normalizePort(raw: unknown, fallback: number): number {
 }
 
 function normalizePublicUrl(raw: unknown): string {
-  const cleaned = sanitizeSingleLine(raw, 300).replace(/\/+$/, "");
+  const cleaned = sanitizeSingleLine(raw, 300);
   if (!cleaned) return "";
   try {
-    const u = new URL(cleaned);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
-    return u.origin + (u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "");
+    return normalizeBaseUrl(cleaned);
   } catch {
     return "";
   }
@@ -901,7 +900,7 @@ export function createRelayManager({
       };
     }
 
-    const pingUrl = `${targetUrl}/api/relay/ping`;
+    const pingUrl = joinBaseUrlAndPath(targetUrl, "/api/relay/ping");
     const started = Date.now();
     let withTokenStatus = 0;
     let withTokenLatencyMs = 0;
@@ -920,11 +919,17 @@ export function createRelayManager({
         });
         withTokenStatus = res.status;
         withTokenLatencyMs = Math.max(1, Date.now() - started);
+        const contentType = String(res.headers.get("content-type") || "").toLowerCase();
         const json: any = await res.json().catch(() => null);
         if (res.ok && json?.ok) {
           ok = true;
           remoteDeployEnv = String(json.deployEnv || "");
           remoteInstanceId = String(json.instanceId || "");
+        } else if (res.status === 404 && (contentType.includes("text/html") || !json)) {
+          error =
+            "目标地址返回 404（可能是中继令牌无效/已失效触发了 404 伪装，或中继地址与路由参数有误）";
+        } else if (res.status === 401 || res.status === 403) {
+          error = json?.error || `鉴权失败（HTTP ${res.status}），请检查中继访问令牌`;
         } else {
           error = json?.error || `HTTP ${res.status}`;
         }
@@ -944,7 +949,7 @@ export function createRelayManager({
       try {
         const res2 = await fetchImpl(pingUrl, { signal: ctrl2.signal });
         withoutTokenStatus = res2.status;
-        if (res2.status === 401 || res2.status === 403) {
+        if (res2.status === 401 || res2.status === 403 || res2.status === 404) {
           authEnforced = true;
         } else {
           const j2: any = await res2.json().catch(() => null);

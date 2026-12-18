@@ -19,7 +19,6 @@ import {
 import { apiJson } from "../../services/api-client.js";
 import { computeUpdateDecisionKey } from "../../services/ota-updater.js";
 import { STATUS_LABELS } from "../../state/constants.js";
-import { formatCny } from "../../state/helpers.js";
 import {
   getPrimarySessionFromState,
   setState,
@@ -81,8 +80,7 @@ export function LeftSidebar({
     : rawAccounts;
 
   const totalTok = Number(lastGlobalUsagePayload?.totalTokens) || 0;
-  const estCny = Number(lastGlobalUsagePayload?.estimatedCostCny) || 0;
-  const usageLabel = `${totalTok.toLocaleString()} tok · ${formatCny(estCny)}`;
+  const usageLabel = `${totalTok.toLocaleString()} tok`;
 
   const hasComputerProbe =
     computerStatus?.latencyMs !== undefined ||

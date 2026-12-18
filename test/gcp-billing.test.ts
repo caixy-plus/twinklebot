@@ -170,17 +170,58 @@ test("HTTP GET /api/billing/gcp and POST /api/billing/gcp/calibration handle set
   }).then((r) => r.json());
   assert.equal(clearRes.balance.calibrated, false);
 
-  // UI exposes unified RMB merged balance + per-provider balance section (no legacy single GCP USD card)
-  const { readWebSourceTs, renderFullAppHtml } = await import("./helpers/react-test-helpers.js");
+  // Usage pane renders token-only summary (no merged balance, no provider balance/calibration, no RMB cost);
+  // DeepSeek balance + refresh controls live in the Model Providers pane.
+  const { readWebSourceTs, renderFullAppHtml, renderAppHtml } = await import("./helpers/react-test-helpers.js");
   const html = renderFullAppHtml();
   const appJs = readWebSourceTs();
-  assert.ok(html.includes('id="usage-merged-balance-card"'));
-  assert.ok(html.includes('id="usage-provider-balance-list"'));
-  assert.ok(html.includes('id="usage-refresh-all-btn"'));
+  assert.ok(!html.includes('id="usage-merged-balance-card"'));
+  assert.ok(!html.includes('id="usage-provider-balance-list"'));
+  assert.ok(!html.includes('id="usage-refresh-all-btn"'));
+  assert.ok(!html.includes('id="usage-total-cost-cny"'));
   assert.ok(!html.includes('id="usage-total-cost-usd"'));
+  assert.ok(!html.includes('id="session-cost-badge"'));
   assert.ok(!html.includes('id="usage-gcp-console-link"'));
   assert.ok(!html.includes("打开 GCP 结算台"));
-  assert.ok(appJs.includes("refreshAllLiveProviderBalances"));
-  assert.ok(appJs.includes("ProviderCalibrationForm"));
-  assert.ok(appJs.includes("providerBillingFetchSeq"));
+  assert.ok(!appJs.includes("ProviderCalibrationForm"));
+
+  const modelsHtml = renderAppHtml({
+    settingsModal: { open: true, tab: "models", standaloneBotSessionId: null, openNewMemoryOnMount: false },
+    settings: {
+      providers: [
+        {
+          id: "ds-live",
+          type: "deepseek",
+          name: "DeepSeek Main",
+          enabled: true,
+          models: ["deepseek-chat"],
+        },
+        {
+          id: "mm-other",
+          type: "minimax",
+          name: "MiniMax",
+          enabled: true,
+          models: ["MiniMax-M4"],
+        },
+      ],
+    },
+    providerBilling: {
+      providers: [
+        {
+          providerId: "ds-live",
+          remainingCny: 88.5,
+          grantedCny: 10,
+          toppedUpCny: 78.5,
+          status: "live_ok",
+          liveAvailable: true,
+          autoRefreshMinutes: 15,
+          lastRefreshedAt: Date.now(),
+        },
+      ],
+    },
+  });
+  assert.ok(modelsHtml.includes('data-provider-balance-id="ds-live"'));
+  assert.ok(modelsHtml.includes('data-provider-balance-refresh="ds-live"'));
+  assert.ok(modelsHtml.includes("¥88.50"));
+  assert.ok(!modelsHtml.includes('data-provider-balance-id="mm-other"'));
 });

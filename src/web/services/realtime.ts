@@ -1,3 +1,4 @@
+import { buildWsUrlFromBase, joinBaseUrlAndPath } from "/accounts-store.js";
 import { isMobileAppTarget } from "../mobile-bridge.js";
 import { getState, runtimeRefs, setState } from "../state/store.js";
 import { apiFetch, apiJson, apiUrl, markLanReachable } from "./api-client.js";
@@ -46,7 +47,7 @@ export async function forwardHostRpcToLocalExecutor(msg: any) {
     headers["X-Local-Control-Token"] = s.localControlToken;
   }
   try {
-    const resp = await fetch(`${localBase}/api/host/execute`, {
+    const resp = await fetch(joinBaseUrlAndPath(localBase, "/api/host/execute"), {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -635,12 +636,7 @@ export function connectRealtimeTransport() {
   if (!wsTarget && typeof window !== "undefined") {
     try {
       const httpBase = s.activeBaseUrl || window.location.origin;
-      const u = new URL(httpBase);
-      u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-      const basePath = u.pathname.replace(/\/+$/, "");
-      u.pathname = `${basePath}/ws`;
-      u.search = "";
-      wsTarget = u.toString();
+      wsTarget = buildWsUrlFromBase(httpBase);
     } catch {
       wsTarget = "";
     }

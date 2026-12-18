@@ -434,7 +434,7 @@ test("dedicated relay listener enforces strict auth on HTTP/WS/noVNC, blocks con
   assert.equal(rotateOverRelay.status, 403);
 });
 
-test("accounts-store invite parsing, same-instanceId LAN+Relay merge, remote probing & pure-TS QR SVG", async () => {
+test("accounts-store invite parsing, same-instanceId LAN+Relay merge, remote probing & pure-TS QR SVG", async (t) => {
   const inviteUri = encodeRelayInviteUri({
     v: 1,
     instanceId: "mac-studio-01",
@@ -457,6 +457,80 @@ test("accounts-store invite parsing, same-instanceId LAN+Relay merge, remote pro
   const parsedHttpWithToken = parseRelayInvite("https://caixy.xin/twinklebot/?token=abc999");
   assert.equal(parsedHttpWithToken?.relayUrl, "https://caixy.xin/twinklebot");
   assert.equal(parsedHttpWithToken?.relayToken, "abc999");
+
+  // Query-routed relay invites (?source=mac) preserve route params across encode -> parse -> upsert
+  const macInviteUri = encodeRelayInviteUri({
+    v: 1,
+    instanceId: "mac-query-01",
+    hostname: "MacMini-Q",
+    platform: "darwin",
+    deployEnv: "local",
+    relayUrl: "https://caixy.xin/twinklebot/?source=mac&token=leaked-tok",
+    relayToken: "tok-mac-123",
+  });
+  const parsedMacInvite = parseRelayInvite(macInviteUri);
+  assert.equal(parsedMacInvite?.relayUrl, "https://caixy.xin/twinklebot?source=mac");
+  assert.equal(parsedMacInvite?.relayToken, "tok-mac-123");
+
+  const parsedMacHttp = parseRelayInvite("https://caixy.xin/twinklebot?source=mac&token=abc777");
+  assert.equal(parsedMacHttp?.relayUrl, "https://caixy.xin/twinklebot?source=mac");
+  assert.equal(parsedMacHttp?.relayToken, "abc777");
+
+  // RelayManager preserves ?source=mac on publicUrl, requests /api/relay/ping?source=mac, and handles HTML 404 camouflage gracefully
+  const relayTmp = makeTmpDir(t, "tb-relay-query-");
+  const queriedUrls: string[] = [];
+  const queryRelayFetch: typeof fetch = (async (input: any, init?: any) => {
+    const reqUrl = String(input || "");
+    queriedUrls.push(reqUrl);
+    const hasAuth = Boolean((init?.headers as any)?.Authorization);
+    if (reqUrl.includes("bad-token")) {
+      return new Response("<html><body>404 Not Found</body></html>", {
+        status: 404,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+    if (!hasAuth) {
+      return new Response("<html><body>404 Not Found</body></html>", {
+        status: 404,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+    return new Response(
+      JSON.stringify({ ok: true, relay: true, deployEnv: "local", instanceId: "mac-query-01" }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }) as any;
+  const qRelayMgr = createRelayManager({
+    store: createStore(relayTmp),
+    dataDir: relayTmp,
+    getInstanceId: () => "mac-query-01",
+    fetchImpl: queryRelayFetch,
+  });
+  const savedCfg = qRelayMgr.updateConfig({
+    mode: "external",
+    enabled: true,
+    publicUrl: "https://caixy.xin/twinklebot/?source=mac&token=should-strip",
+    accessToken: "relay-secret",
+  });
+  assert.equal(savedCfg.publicUrl, "https://caixy.xin/twinklebot?source=mac");
+  const qTest = await qRelayMgr.testPublicEndpoint();
+  assert.equal(qTest.ok, true);
+  assert.equal(qTest.authEnforced, true);
+  assert.equal(qTest.withoutTokenStatus, 404);
+  assert.equal(queriedUrls[0], "https://caixy.xin/twinklebot/api/relay/ping?source=mac");
+
+  const html404Test = await qRelayMgr.testPublicEndpoint("https://caixy.xin/bad-token?source=mac");
+  assert.equal(html404Test.ok, false);
+  assert.equal(html404Test.withTokenStatus, 404);
+  assert.ok(html404Test.error?.includes("404"));
+
+  const probedHtml404 = await probeRemoteNodeIdentity("https://caixy.xin/bad-token?source=mac", "t1", {
+    fetchImpl: queryRelayFetch,
+  });
+  assert.equal(probedHtml404.ok, false);
+  assert.equal(probedHtml404.status, 404);
+  assert.equal(probedHtml404.suspectedAuthFailure, true);
+  assert.ok(probedHtml404.error?.includes("404"));
 
   // Merge Relay onto existing LAN node with matching instanceId without creating duplicates
   const initial = normalizeAccountsState({

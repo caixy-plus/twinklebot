@@ -13,6 +13,8 @@ export interface SsrTestModule {
   setState: (patch: any) => void;
   resetStoreForTest: (overrides?: Record<string, any>) => void;
   apiFetch: (url: string, options?: any) => Promise<Response>;
+  apiJson: (url: string, options?: any) => Promise<any>;
+  apiUrl: (pathOrUrl?: string) => string;
   triggerLanUnreachableFallback: (err?: unknown, opts?: { forceModal?: boolean; suppressModal?: boolean }) => void;
   dismissLanOfflineModal: () => void;
   dismissSessionErrorCard: (
@@ -78,6 +80,7 @@ export interface SsrTestModule {
   tokenizeInlineMarkdown: (input?: string, depth?: number) => any[];
   markLanReachable: () => void;
   retryActiveLanConnection: (epoch?: number) => Promise<boolean>;
+  computeClientSessionSummary: (params: any) => any;
   selectSession: (sessionId: string) => Promise<void>;
   reloadWorkspaceForActiveAccount: (epoch?: number) => Promise<void>;
   disconnectRealtimeTransport: () => void;

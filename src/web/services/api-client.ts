@@ -1,4 +1,6 @@
+import { joinBaseUrlAndPath, normalizeBaseUrl } from "/accounts-store.js";
 import { getState, runtimeRefs, setState } from "../state/store.js";
+import { tr } from "./i18n.js";
 import {
   getActiveAccountMeta,
   getNetworkThresholds,
@@ -54,39 +56,71 @@ export function triggerLanUnreachableFallback(
   });
 }
 
+function isHtmlContentType(res: Response | any): boolean {
+  const ct = String(res?.headers?.get?.("content-type") || "").toLowerCase();
+  return ct.includes("text/html") || ct.includes("application/xhtml");
+}
+
 export function apiUrl(pathOrUrl = ""): string {
   const s = getState();
   const raw = String(pathOrUrl || "").trim();
+  const fallbackOrigin =
+    typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3230";
   if (!raw) return s.activeBaseUrl || "";
-  if (/^(?:https?:\/\/|blob:|data:)/i.test(raw)) {
-    if (
-      s.activeBaseUrl &&
-      s.activeAuthToken &&
-      raw.startsWith(s.activeBaseUrl) &&
-      (raw.includes("/api/screens/") || raw.includes("/api/workspace/file"))
-    ) {
-      const u = new URL(raw);
-      if (!u.searchParams.has("token")) {
-        u.searchParams.set("token", s.activeAuthToken);
-      }
-      return u.toString();
-    }
+  if (/^(?:blob:|data:)/i.test(raw)) {
     return raw;
   }
-  const base = String(s.activeBaseUrl || "").replace(/\/+$/, "");
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const rawUrl = new URL(raw);
+      if (s.activeBaseUrl) {
+        const cleanBase = normalizeBaseUrl(s.activeBaseUrl);
+        if (cleanBase) {
+          const baseUrl = new URL(cleanBase);
+          const basePath =
+            baseUrl.pathname && baseUrl.pathname !== "/"
+              ? baseUrl.pathname.replace(/\/+$/, "")
+              : "";
+          const sameTarget =
+            rawUrl.origin === baseUrl.origin &&
+            (!basePath ||
+              rawUrl.pathname === basePath ||
+              rawUrl.pathname.startsWith(`${basePath}/`));
+          if (sameTarget) {
+            for (const [k, v] of baseUrl.searchParams.entries()) {
+              if (!rawUrl.searchParams.has(k)) {
+                rawUrl.searchParams.set(k, v);
+              }
+            }
+            if (
+              s.activeAuthToken &&
+              (rawUrl.pathname.includes("/api/screens/") ||
+                rawUrl.pathname.includes("/api/workspace/file")) &&
+              !rawUrl.searchParams.has("token")
+            ) {
+              rawUrl.searchParams.set("token", s.activeAuthToken);
+            }
+            return rawUrl.toString();
+          }
+        }
+      }
+      return rawUrl.toString();
+    } catch {
+      return raw;
+    }
+  }
   const rel = raw.startsWith("/") ? raw : `/${raw}`;
-  const joined = `${base}${rel}`;
+  const joined = joinBaseUrlAndPath(s.activeBaseUrl || "", rel, fallbackOrigin);
   if (
     s.activeAuthToken &&
     (rel.startsWith("/api/screens/") || rel.startsWith("/api/workspace/file"))
   ) {
     try {
-      const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3230";
-      const u = new URL(joined, origin);
+      const u = new URL(joined, fallbackOrigin);
       if (!u.searchParams.has("token")) {
         u.searchParams.set("token", s.activeAuthToken);
       }
-      return base ? u.toString() : `${u.pathname}${u.search}`;
+      return s.activeBaseUrl ? u.toString() : `${u.pathname}${u.search}`;
     } catch {
       // ignore
     }
@@ -204,7 +238,14 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
       res.status === 503 ||
       res.status === 504 ||
       (res.status >= 520 && res.status <= 530);
-    const isRemoteAuthFailure = isRemote && !isLocalControlEndpoint && res.status === 401;
+    const isRemoteHtml404Camouflage =
+      isRemote &&
+      !isLocalControlEndpoint &&
+      res.status === 404 &&
+      reqPath.includes("/api/") &&
+      isHtmlContentType(res);
+    const isRemoteAuthFailure =
+      isRemote && !isLocalControlEndpoint && (res.status === 401 || isRemoteHtml404Camouflage);
 
     if (isRemote && (isGatewayUnreachableStatus || isRemoteAuthFailure)) {
       const failureReason = isRemoteAuthFailure ? "auth_failed" : `http_${res.status}`;
@@ -279,8 +320,12 @@ export async function apiJson(url: string, options: any = {}): Promise<any> {
   const res = await apiFetch(url, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err: any = new Error(data.error || `HTTP ${res.status}`);
+    const html404 = !data?.error && res.status === 404 && isHtmlContentType(res);
+    const err: any = new Error(
+      data?.error || (html404 ? tr("actions.authOrUrl404Error") : `HTTP ${res.status}`)
+    );
     err.status = res.status;
+    if (html404) err.isHtml404 = true;
     throw err;
   }
   return data;

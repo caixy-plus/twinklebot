@@ -1,3 +1,4 @@
+import { normalizeBaseUrl } from "../../shared/accounts-store.js";
 import { compactThinkingSummary } from "../../shared/thinking-summary.js";
 import { getMiniMaxM3RequestRateMultiplier, isMiniMaxM3Model } from "../../shared/model-pricing.js";
 import type { ResolvedLocale } from "./constants.js";
@@ -404,7 +405,13 @@ export function buildNovncSrc(
   try {
     const baseStr =
       activeBaseUrl || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3230");
-    const baseUrl = new URL(baseStr);
+    let cleanBaseStr = baseStr;
+    try {
+      cleanBaseStr = normalizeBaseUrl(baseStr) || baseStr;
+    } catch {
+      cleanBaseStr = baseStr;
+    }
+    const baseUrl = new URL(cleanBaseStr);
     const basePath = baseUrl.pathname.replace(/\/+$/, "");
     const rawUrl = new URL(novncUrl, baseUrl);
     const shouldProxy =
@@ -417,6 +424,13 @@ export function buildNovncSrc(
       : rawUrl.pathname.startsWith("/novnc/") && basePath && !rawUrl.pathname.startsWith(`${basePath}/`)
         ? new URL(`${basePath}${rawUrl.pathname}${rawUrl.search}`, baseUrl.origin)
         : rawUrl;
+    if (url.origin === baseUrl.origin) {
+      for (const [k, v] of baseUrl.searchParams.entries()) {
+        if (!url.searchParams.has(k)) {
+          url.searchParams.set(k, v);
+        }
+      }
+    }
     url.searchParams.set("autoconnect", "1");
     url.searchParams.set("resize", "scale");
     url.searchParams.set("view_only", viewOnlyFlag);
@@ -426,7 +440,7 @@ export function buildNovncSrc(
         url.searchParams.set("token", activeAuthToken);
       }
       const wsPrefix = basePath ? `${basePath.replace(/^\/+/, "")}/` : "";
-      const wsParams = new URLSearchParams();
+      const wsParams = new URLSearchParams(baseUrl.searchParams);
       if (activeAuthToken) wsParams.set("token", activeAuthToken);
       if (sid) wsParams.set("sessionId", sid);
       if (bid) wsParams.set("botId", bid);
@@ -591,45 +605,65 @@ export function formatCny(cny: unknown): string {
   return `¥${v.toFixed(2)}`;
 }
 
+function clientProviderDeclaresModel(p: any, rawModel: string): boolean {
+  const all = [...(p?.models || []), ...(p?.imageModels || [])];
+  if (all.length === 0) return false;
+  const targetNorm = String(rawModel || "").replace(/^models\//i, "").trim().toLowerCase();
+  const targetCanon = String(getClientModelMeta(rawModel).model || "").toLowerCase();
+  return all.some((m) => {
+    const mNorm = String(m || "").replace(/^models\//i, "").trim().toLowerCase();
+    const mCanon = String(getClientModelMeta(m).model || "").toLowerCase();
+    return mNorm === targetNorm || mCanon === targetCanon;
+  });
+}
+
 export function resolveClientProviderForModel(
   providersInput: any[],
   modelId = "",
   explicitProviderId = ""
 ) {
   const providers = Array.isArray(providersInput) ? providersInput : [];
-  if (explicitProviderId) {
-    const exact = providers.find((p) => p.id === explicitProviderId) || null;
+  if (providers.length === 0) {
     return {
-      providerId: explicitProviderId,
-      provider: exact,
-      enabled: exact ? exact.enabled !== false : true,
+      providerId: explicitProviderId || "",
+      provider: null,
+      enabled: true,
     };
   }
-  const norm = getClientModelMeta(modelId).model;
-  const lower = norm.toLowerCase();
-  const hasModel = (p: any) =>
-    [...(p.models || []), ...(p.imageModels || [])]
-      .map((m) => String(m || "").replace(/^models\//i, "").trim())
-      .includes(norm);
-  const enabledMatch = providers.find((p) => p.enabled !== false && hasModel(p));
+  if (explicitProviderId) {
+    const exact = providers.find((p) => p.id === explicitProviderId) || null;
+    if (exact) {
+      return {
+        providerId: exact.id,
+        provider: exact,
+        enabled: exact.enabled !== false && clientProviderDeclaresModel(exact, modelId),
+      };
+    }
+    const fallbackEnabled = providers.find(
+      (p) => p.enabled !== false && clientProviderDeclaresModel(p, modelId)
+    );
+    if (fallbackEnabled) {
+      return {
+        providerId: fallbackEnabled.id,
+        provider: fallbackEnabled,
+        enabled: true,
+      };
+    }
+    return {
+      providerId: explicitProviderId,
+      provider: null,
+      enabled: false,
+    };
+  }
+  const enabledMatch = providers.find(
+    (p) => p.enabled !== false && clientProviderDeclaresModel(p, modelId)
+  );
   if (enabledMatch) return { providerId: enabledMatch.id, provider: enabledMatch, enabled: true };
-  const anyMatch = providers.find((p) => hasModel(p));
+  const anyMatch = providers.find((p) => clientProviderDeclaresModel(p, modelId));
   if (anyMatch) {
-    return { providerId: anyMatch.id, provider: anyMatch, enabled: anyMatch.enabled !== false };
+    return { providerId: anyMatch.id, provider: anyMatch, enabled: false };
   }
-  const byType = (types: string[]) =>
-    providers.find((p) => p.enabled !== false && types.includes(p.type)) ||
-    providers.find((p) => types.includes(p.type)) ||
-    null;
-  let matched: any = null;
-  if (lower.startsWith("deepseek")) matched = byType(["deepseek"]);
-  else if (lower.startsWith("minimax")) matched = byType(["minimax"]);
-  else if (lower.startsWith("gemini") || lower.startsWith("imagen")) matched = byType(["gemini"]);
-  else if (/^(gpt-|o[134]-|dall-e|tts-)/.test(lower)) matched = byType(["openai", "openai-compatible"]);
-  if (matched) {
-    return { providerId: matched.id, provider: matched, enabled: matched.enabled !== false };
-  }
-  return { providerId: "", provider: null, enabled: true };
+  return { providerId: "", provider: null, enabled: false };
 }
 
 export function formatClientRouteLabel(
@@ -816,7 +850,8 @@ export function computeClientSessionSummary(params: {
 
   const byModel = Array.from(byModelMap.values());
   byModel.sort((a, b) => b.totalTokens - a.totalTokens);
-  return { costUsd, costCny, byModel };
+  const totalTokens = byModel.reduce((acc, m) => acc + (Number(m.totalTokens) || 0), 0);
+  return { costUsd, costCny, totalTokens, byModel };
 }
 
 export function formatClockTime(

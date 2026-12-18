@@ -7,7 +7,11 @@ import path from "node:path";
 import { createRunner } from "../src/agent/runner.js";
 import { createScreenLeasePool } from "../src/agent/screen-pool-manager.js";
 import { createServer } from "../src/server/index.js";
-import { createNovncUpgradeHandler } from "../src/server/static.js";
+import {
+  appendTokenToRelativeAssetUrl,
+  createNovncUpgradeHandler,
+  rewriteNovncHtmlAssets,
+} from "../src/server/static.js";
 import {
   computeScreenPoolBudget,
   matchScreenPoolPreset,
@@ -424,4 +428,50 @@ test("ScreenLeasePool supports live limit increase and abort removal, and /api/s
     updatedSettings.screenPool.maxConcurrentScreens,
     updatedSettings.screenPool.budget.max
   );
+});
+
+test("buildNovncSrc and server asset rewriters preserve query routing parameters cleanly alongside pure-path compatibility", () => {
+  const pureSrc = buildNovncSrc(
+    "http://127.0.0.1:6080/vnc.html",
+    true,
+    "https://caixy.xin/geminibot",
+    "tok-pure",
+    { sessionId: "bot-1" }
+  );
+  const pureUrl = new URL(pureSrc);
+  assert.equal(pureUrl.pathname, "/geminibot/novnc/vnc.html");
+  assert.equal(pureUrl.searchParams.get("token"), "tok-pure");
+  assert.equal(pureUrl.searchParams.get("path"), "geminibot/novnc/websockify?token=tok-pure&sessionId=bot-1");
+
+  const querySrc = buildNovncSrc(
+    "http://127.0.0.1:6080/vnc.html",
+    true,
+    "https://caixy.xin/twinklebot/?source=mac&token=leaked-old",
+    "tok-mac",
+    { sessionId: "bot-2" }
+  );
+  const queryUrl = new URL(querySrc);
+  assert.equal(queryUrl.pathname, "/twinklebot/novnc/vnc.html");
+  assert.equal(queryUrl.searchParams.get("source"), "mac");
+  assert.equal(queryUrl.searchParams.get("token"), "tok-mac");
+  assert.equal(
+    queryUrl.searchParams.get("path"),
+    "twinklebot/novnc/websockify?source=mac&token=tok-mac&sessionId=bot-2"
+  );
+
+  assert.equal(
+    appendTokenToRelativeAssetUrl("app/ui.js", "tok-1"),
+    "app/ui.js?token=tok-1"
+  );
+  assert.equal(
+    appendTokenToRelativeAssetUrl("app/ui.js", "tok-1", { source: "mac" }),
+    "app/ui.js?token=tok-1&source=mac"
+  );
+  const rewrittenHtml = rewriteNovncHtmlAssets(
+    '<script type="module" src="app/ui.js"></script><link rel="stylesheet" href="app/styles/base.css">',
+    "tok-1",
+    { source: "mac" }
+  );
+  assert.ok(rewrittenHtml.includes('src="app/ui.js?token=tok-1&source=mac"'));
+  assert.ok(rewrittenHtml.includes('href="app/styles/base.css?token=tok-1&source=mac"'));
 });

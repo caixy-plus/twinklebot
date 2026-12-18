@@ -387,7 +387,7 @@ test("GET /api/usage and GET /api/sessions/:id expose per-model breakdown and co
     assert.equal(usageRes.totalTokens, 71_000);
     assert.ok(usageRes.estimatedCostUsd > 0);
     assert.ok(usageRes.estimatedCostCny > 0);
-    assert.equal(usageRes.byModel.length, 3);
+    assert.equal(usageRes.byModel.length, 2);
     const carbonRow = usageRes.byModel.find((m: any) => m.model === "gemini-4-carbon");
     const hydrogenRow = usageRes.byModel.find((m: any) => m.model === "gemini-4-hydrogen");
     assert.equal(carbonRow.totalTokens, 38_000);
@@ -709,4 +709,67 @@ test("Phase 6 P2-1: pricing catalog includes gemini-4-neon without falling back 
   assert.equal(neon.inputPer1M, 2.0);
   assert.equal(neon.cachedInputPer1M, 0.1);
   assert.equal(neon.outputPer1M, 10.0);
+});
+
+test("Strict enabled+used model filtering: excludes 0-token models, disabled providers, removed models, and deleted providers", () => {
+  const providers: any[] = [
+    {
+      id: "prov-mm",
+      type: "minimax",
+      name: "MiniMax",
+      apiKey: "sk-mm",
+      baseUrl: "",
+      models: ["MiniMax-M4", "MiniMax-M3.1-Flash"],
+      imageModels: [],
+      billingCurrency: "CNY",
+      enabled: true,
+    },
+    {
+      id: "prov-ds-off",
+      type: "deepseek",
+      name: "DeepSeek Disabled",
+      apiKey: "sk-ds",
+      baseUrl: "",
+      models: ["deepseek-chat"],
+      imageModels: [],
+      billingCurrency: "CNY",
+      enabled: false,
+    },
+  ];
+
+  const session = {
+    id: "s-strict",
+    title: "Strict Bot",
+    usage: { input: 20_000_000, output: 100_000 },
+    usageByProviderModel: {
+      "prov-mm::MiniMax-M4": { input: 6_492_364, output: 20_694, cached: 5_892_768, thoughts: 12_165, calls: 101 },
+      "prov-mm::MiniMax-M3": { input: 500_000, output: 10_000, calls: 3 },
+      "prov-ds-off::deepseek-chat": { input: 10_000_000, output: 50_000, calls: 10 },
+      "prov-deleted::gpt-4o": { input: 3_000_000, output: 19_000, calls: 5 },
+    },
+  };
+
+  const sessSummary = buildSessionCostSummary(session, {
+    providers,
+    includeDisabled: false,
+  });
+  assert.equal(sessSummary.byModel.length, 1);
+  assert.equal(sessSummary.byModel[0].model, "MiniMax-M4");
+  assert.equal(sessSummary.totalTokens, 6_513_058);
+  assert.equal(sessSummary.byModel[0].sharePct, 100);
+
+  const wsAgg = aggregateWorkspaceUsage({
+    sessions: [session],
+    configuredModels: ["MiniMax-M4", "MiniMax-M3.1-Flash"],
+    providers,
+    includeDisabled: false,
+  });
+  assert.equal(wsAgg.byModel.length, 1);
+  assert.equal(wsAgg.byModel[0].model, "MiniMax-M4");
+  assert.equal(wsAgg.totalTokens, 6_513_058);
+  assert.equal(wsAgg.inputTokens, 6_492_364);
+  assert.equal(wsAgg.outputTokens, 20_694);
+  assert.equal(wsAgg.cachedTokens, 5_892_768);
+  assert.equal(wsAgg.thoughtTokens, 12_165);
+  assert.equal(wsAgg.byModel[0].sharePct, 100);
 });

@@ -19,7 +19,7 @@ import {
   normalizeHexColor,
   resolveBotAvatar,
 } from "./avatars.js";
-import { formatErrorNotice } from "./state/helpers.js";
+import { computeClientSessionSummary, formatErrorNotice } from "./state/helpers.js";
 import {
   applySessionDeletedUI,
   applySessionRedactedUI,
@@ -51,6 +51,8 @@ import { handleGlobalShortcutKeyDown } from "./hooks/useGlobalShortcuts.js";
 import { tokenizeInlineMarkdown } from "./markdown-utils.js";
 import {
   apiFetch,
+  apiJson,
+  apiUrl,
   dismissLanOfflineModal,
   markLanReachable,
   triggerLanUnreachableFallback,
@@ -96,6 +98,8 @@ import {
 
 export {
   apiFetch,
+  apiJson,
+  apiUrl,
   applySessionDeletedUI,
   applySessionRedactedToState,
   applySessionRedactedUI,
@@ -263,6 +267,8 @@ export function renderStreamItemToStaticMarkup(
       return "";
   }
 }
+
+export { computeClientSessionSummary };
 
 export function renderMarkdownToStaticMarkup(text: string): string {
   return renderToStaticMarkup(<MarkdownRenderer text={text} />);

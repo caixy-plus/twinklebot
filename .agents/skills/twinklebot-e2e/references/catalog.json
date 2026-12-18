@@ -699,7 +699,7 @@
           "priority": "P1",
           "featureTier": "F2",
           "difficulty": "D2",
-          "title": "用量与账单全链路：单轮预算护栏(maxTurnUsd)、DeepSeek 实时查余/全量刷新、定时周期、UI 手动校准(set/add/sub/clear)、单Bot明细与 /api/billing/gcp 迁移",
+          "title": "用量与余额全链路：单轮预算护栏(maxTurnUsd)、DeepSeek 实时查余/全量刷新、定时周期、/api/billing/providers 校准、纯Token用量弹窗与供应商余额入口",
           "module": "Usage & Billing"
         },
         {
@@ -1054,6 +1054,7 @@
       "file": "test/e2e/p2-micro-ui-markdown-and-shortcuts.e2e.ts",
       "compiledFile": "e2e/p2-micro-ui-markdown-and-shortcuts.e2e.js",
       "sourceGlobs": [
+        "src/web/avatar-illustrations.ts",
         "src/web/avatars.ts",
         "src/web/markdown-utils.ts",
         "src/web/components/chat/MarkdownRenderer.tsx",

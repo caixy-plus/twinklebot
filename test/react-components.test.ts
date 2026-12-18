@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { renderAppHtml, ssr } from "./helpers/react-test-helpers.js";
+import { PROJECT_ROOT, renderAppHtml, ssr } from "./helpers/react-test-helpers.js";
 
 test("reduceSessionEvent handles user, thought, tool_call/tool_result, thinking_summary, and done transitions", () => {
   let state = {
@@ -424,6 +424,25 @@ test("MessageGroup, MarkdownRenderer, MarkupPreviewCard, and InteractiveCards re
   });
   assert.ok(approvalHtml.includes('class="confirm-card"'));
   assert.ok(approvalHtml.includes("执行终端命令"));
+  assert.ok(approvalHtml.includes('class="btn-always-allow"'));
+  assert.ok(approvalHtml.includes('class="btn-edit-rule"'));
+
+  const reducedNonBypass = ssr.reduceSessionEvent(ssr.createInitialState(), {
+    type: "approval_request",
+    callId: "call-nb",
+    name: "host_run_shell",
+    args: { command: "cat /tmp/ws/bots/bot-b/secret.txt" },
+    reason: "Shell 命令涉及其他 Bot 的专属工作区/资料库，需用户确认后方可访问",
+    nonBypassable: true,
+  }).next;
+  const nbItem = reducedNonBypass.streamItems.find((it: any) => it.kind === "approval" && it.callId === "call-nb");
+  assert.equal(nbItem?.nonBypassable, true);
+
+  const nonBypassApprovalHtml = ssr.renderStreamItemToStaticMarkup(nbItem);
+  assert.ok(nonBypassApprovalHtml.includes('class="btn-approve"'));
+  assert.ok(nonBypassApprovalHtml.includes('class="btn-deny"'));
+  assert.equal(nonBypassApprovalHtml.includes('class="btn-always-allow"'), false);
+  assert.equal(nonBypassApprovalHtml.includes('class="btn-edit-rule"'), false);
 
   const draftHtml = ssr.renderStreamItemToStaticMarkup({
     kind: "draft",
@@ -1113,5 +1132,281 @@ test("Cross-client session deletion: session_deleted WS sync, 404 selectSession 
     } else {
       (globalThis as any).document = origDocument;
     }
+  }
+});
+
+test("Usage UI optimization: standalone header alignment, token-only views, strict model filtering, and DeepSeek balance in Providers pane", () => {
+  const styleCss = fs.readFileSync(path.join(PROJECT_ROOT, "public/style.css"), "utf8");
+  assert.match(
+    styleCss,
+    /\.settings-modal\.is-standalone-pane\s+\.settings-content\.is-usage-pane-active\s*\{[^}]*padding-top:\s*0/s,
+    "standalone usage modal must reset outer 54px top padding so header aligns cleanly"
+  );
+  assert.match(
+    styleCss,
+    /\.settings-pane\[data-settings-pane="usage"\]\s+\.vault-header-row\s*\{[^}]*padding:\s*16px 60px 14px 28px/s,
+    "usage modal header row top padding must align with close button"
+  );
+
+  // 1. Standalone Usage modal renders tokens only, hides 0-tok models, and omits RMB/balance cards
+  const html = renderAppHtml({
+    settingsModal: {
+      open: true,
+      tab: "usage",
+      standaloneBotSessionId: "bot-mm",
+      openNewMemoryOnMount: false,
+    },
+    usageScope: "session",
+    usageScopeSessionId: "bot-mm",
+    activeSessionId: "bot-mm",
+    sessions: [
+      { id: "bot-mm", title: "阿栖", type: "bot", status: "idle" },
+    ],
+    settings: {
+      providers: [
+        {
+          id: "prov-mm",
+          type: "minimax",
+          name: "MiniMax",
+          enabled: true,
+          models: ["MiniMax-M4", "MiniMax-M3.1-Flash"],
+        },
+      ],
+    },
+    sessionUsageByProviderModel: {
+      "prov-mm::MiniMax-M4": { input: 6_492_364, output: 20_694, cached: 5_892_768, thoughts: 12_165, calls: 101 },
+      "prov-ds-old::deepseek-chat": { input: 46_000_000, output: 100_000, calls: 50 },
+    },
+    lastGlobalUsagePayload: {
+      scope: "all",
+      totalTokens: 6_513_058,
+      inputTokens: 6_492_364,
+      outputTokens: 20_694,
+      byModel: [],
+      bySession: [],
+    },
+    lastSessionUsagePayloads: {
+      "bot-mm": {
+        scope: "session",
+        session: { id: "bot-mm", title: "阿栖", type: "bot" },
+        totalTokens: 6_513_058,
+        inputTokens: 6_492_364,
+        outputTokens: 20_694,
+        cachedTokens: 5_892_768,
+        thoughtTokens: 12_165,
+        estimatedCostCny: 999.99,
+        byModel: [
+          {
+            model: "MiniMax-M4",
+            label: "MiniMax M4",
+            accent: "violet",
+            inputTokens: 6_492_364,
+            outputTokens: 20_694,
+            cachedTokens: 5_892_768,
+            thoughtTokens: 12_165,
+            totalTokens: 6_513_058,
+            calls: 101,
+            costCny: 5.18,
+            sharePct: 100,
+          },
+          {
+            model: "MiniMax-M3.1-Flash",
+            label: "MiniMax M3.1 Flash",
+            accent: "emerald",
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            thoughtTokens: 0,
+            totalTokens: 0,
+            calls: 0,
+            costCny: 0,
+            sharePct: 0,
+          },
+        ],
+      },
+    },
+  });
+
+  assert.ok(html.includes("6,513,058"));
+  assert.ok(html.includes("MiniMax M4"));
+  assert.ok(!html.includes("MiniMax M3.1 Flash"), "unused 0-tok model must be hidden");
+  assert.ok(!html.includes("¥5.18"), "per-model cost must not appear");
+  assert.ok(!html.includes("¥999.99"), "hero estimated cost must not appear");
+  assert.ok(!html.includes("¥5/M"), "per-model pricing rates must not appear");
+  assert.ok(!html.includes('id="usage-merged-balance-card"'));
+  assert.ok(!html.includes('id="usage-provider-balance-list"'));
+  assert.ok(!html.includes('id="session-cost-badge"'));
+
+  // Sidebar, Mobile drawer, and chat usage chip must show tokens without CNY
+  const sidebarTokMatch = html.match(/id="account-usage-pct"[^>]*>([^<]+)</);
+  assert.ok(sidebarTokMatch && sidebarTokMatch[1].includes("6,513,058 tok"));
+  assert.ok(sidebarTokMatch && !sidebarTokMatch[1].includes("¥"));
+
+  const mobileTokMatch = html.match(/id="mobile-settings-usage-sub"[^>]*>([^<]+)</);
+  assert.ok(mobileTokMatch && mobileTokMatch[1].includes("6,513,058 tok"));
+  assert.ok(mobileTokMatch && !mobileTokMatch[1].includes("¥"));
+
+  const inspectorTokMatch = html.match(/id="token-usage"[^>]*>([^<]+)</);
+  assert.ok(inspectorTokMatch && inspectorTokMatch[1].includes("6,513,058 tok"));
+
+  // 2. Client helper computeClientSessionSummary strictly filters removed/disabled providers
+  const clientSummary = ssr.computeClientSessionSummary({
+    providers: [
+      {
+        id: "prov-mm",
+        type: "minimax",
+        enabled: true,
+        models: ["MiniMax-M4"],
+      },
+      {
+        id: "prov-ds-off",
+        type: "deepseek",
+        enabled: false,
+        models: ["deepseek-chat"],
+      },
+    ],
+    sessionUsageByProviderModel: {
+      "prov-mm::MiniMax-M4": { input: 1000, output: 200, calls: 2 },
+      "prov-mm::MiniMax-M3": { input: 5000, output: 500, calls: 3 },
+      "prov-ds-off::deepseek-chat": { input: 9000, output: 1000, calls: 4 },
+      "prov-deleted::gpt-4o": { input: 7000, output: 300, calls: 1 },
+    },
+    sessionUsageByModel: {},
+    usage: { input: 22000, output: 2000 },
+    lastObservedModel: "MiniMax-M4",
+  });
+  assert.equal(clientSummary.byModel.length, 1);
+  assert.equal(clientSummary.byModel[0].model, "minimax-m4");
+  assert.equal(clientSummary.totalTokens, 1200);
+
+  // 3. Model Providers pane shows live DeepSeek balance + refresh ONLY for enabled DeepSeek providers
+  const providersHtml = renderAppHtml({
+    settingsModal: { open: true, tab: "models", standaloneBotSessionId: null, openNewMemoryOnMount: false },
+    settings: {
+      providers: [
+        { id: "ds-on", type: "deepseek", name: "DeepSeek On", enabled: true, models: ["deepseek-chat"] },
+        { id: "ds-off", type: "deepseek", name: "DeepSeek Off", enabled: false, models: ["deepseek-reasoner"] },
+        { id: "oa-on", type: "openai", name: "OpenAI", enabled: true, models: ["gpt-4o"] },
+      ],
+    },
+    providerBilling: {
+      providers: [
+        {
+          providerId: "ds-on",
+          remainingCny: 42.75,
+          grantedCny: 10,
+          toppedUpCny: 32.75,
+          status: "live_ok",
+          liveAvailable: true,
+          autoRefreshMinutes: 30,
+          lastRefreshedAt: Date.now(),
+        },
+      ],
+    },
+  });
+  assert.ok(providersHtml.includes('data-provider-balance-id="ds-on"'));
+  assert.ok(providersHtml.includes('data-provider-balance-refresh="ds-on"'));
+  assert.ok(providersHtml.includes("¥42.75"));
+  assert.ok(!providersHtml.includes('data-provider-balance-id="ds-off"'));
+  assert.ok(!providersHtml.includes('data-provider-balance-id="oa-on"'));
+});
+
+test("Client apiUrl, apiFetch, and apiJson support query-routed relay base URLs and HTML 404 camouflage resilience", async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // 1. Pure-path activeBaseUrl compatibility
+    ssr.resetStoreForTest({
+      activeBaseUrl: "https://caixy.xin/geminibot",
+      activeAuthToken: "tok-pure",
+      accountsState: {
+        activeAccountId: "cloud-pure",
+        accounts: [{ id: "cloud-pure", type: "cloud", name: "Pure", baseUrl: "https://caixy.xin/geminibot", authToken: "tok-pure" }],
+      },
+    });
+    assert.equal(ssr.apiUrl("/api/system/health"), "https://caixy.xin/geminibot/api/system/health");
+    assert.equal(
+      ssr.apiUrl("/api/workspace/file?path=a.txt"),
+      "https://caixy.xin/geminibot/api/workspace/file?path=a.txt&token=tok-pure"
+    );
+
+    // 2. Query-routed activeBaseUrl (?source=mac)
+    ssr.resetStoreForTest({
+      activeBaseUrl: "https://caixy.xin/twinklebot?source=mac",
+      activeAuthToken: "tok-mac",
+      accountsState: {
+        activeAccountId: "cloud-mac",
+        accounts: [
+          {
+            id: "cloud-mac",
+            type: "cloud",
+            name: "Mac Relay",
+            baseUrl: "https://caixy.xin/twinklebot?source=mac",
+            authToken: "tok-mac",
+          },
+        ],
+      },
+    });
+    assert.equal(ssr.apiUrl("/api/system/health"), "https://caixy.xin/twinklebot/api/system/health?source=mac");
+    assert.equal(
+      ssr.apiUrl("/api/workspace/file?path=a.txt"),
+      "https://caixy.xin/twinklebot/api/workspace/file?source=mac&path=a.txt&token=tok-mac"
+    );
+    assert.equal(
+      ssr.apiUrl("/api/screens/1"),
+      "https://caixy.xin/twinklebot/api/screens/1?source=mac&token=tok-mac"
+    );
+    assert.equal(
+      ssr.apiUrl("/api/screens/1?token=override-tok"),
+      "https://caixy.xin/twinklebot/api/screens/1?source=mac&token=override-tok"
+    );
+    assert.equal(
+      ssr.apiUrl("https://caixy.xin/twinklebot/api/screens/2"),
+      "https://caixy.xin/twinklebot/api/screens/2?source=mac&token=tok-mac"
+    );
+
+    // 3. HTML 404 camouflage triggers friendly error without JSON SyntaxError and marks auth_failed
+    globalThis.fetch = (async () =>
+      new Response("<!doctype html><html><body>404 Not Found</body></html>", {
+        status: 404,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      })) as any;
+
+    await assert.rejects(
+      () => ssr.apiJson("/api/sessions"),
+      (err: any) => err?.status === 404 && err?.isHtml404 === true && /404/.test(err?.message || "")
+    );
+    assert.equal(ssr.getState().networkHealth.status, "offline");
+    assert.equal(ssr.getState().networkHealth.reason, "auth_failed");
+
+    // 4. Legitimate JSON 404 (e.g. deleted session) does NOT falsely mark auth_failed
+    ssr.resetStoreForTest({
+      activeBaseUrl: "https://caixy.xin/twinklebot?source=mac",
+      activeAuthToken: "tok-mac",
+      accountsState: {
+        activeAccountId: "cloud-mac",
+        accounts: [
+          {
+            id: "cloud-mac",
+            type: "cloud",
+            name: "Mac Relay",
+            baseUrl: "https://caixy.xin/twinklebot?source=mac",
+            authToken: "tok-mac",
+          },
+        ],
+      },
+    });
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "session not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      })) as any;
+
+    await assert.rejects(
+      () => ssr.apiJson("/api/sessions/missing-id"),
+      (err: any) => err?.status === 404 && !err?.isHtml404 && err?.message === "session not found"
+    );
+    assert.notEqual(ssr.getState().networkHealth.reason, "auth_failed");
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });

@@ -43,7 +43,6 @@ import {
   normalizeBotBrowserMode,
   normalizeBrowserAutomationMode,
 } from "/shared/browser-automation.js";
-import { formatCny } from "../../state/helpers.js";
 import {
   getActiveSessionFromState,
   getState,
@@ -251,8 +250,7 @@ export function MobileSheets() {
   };
 
   const totalTok = Number(lastGlobalUsagePayload?.totalTokens) || 0;
-  const estCny = Number(lastGlobalUsagePayload?.estimatedCostCny) || 0;
-  const usageSubText = `${totalTok.toLocaleString()} tok · ${formatCny(estCny)}`;
+  const usageSubText = `${totalTok.toLocaleString()} tok`;
 
   const policy = settings?.policy || {};
   const ruleCount = (policy.askRules?.length || 0) + (policy.allowRules?.length || 0);

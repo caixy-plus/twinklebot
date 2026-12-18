@@ -20,81 +20,149 @@ function serveJsBuffer(
   else res.end(buf);
 }
 
-export function appendTokenToRelativeAssetUrl(rawUrl: string, token: string): string {
+const NOVNC_BUILTIN_QUERY_KEYS = new Set([
+  "token",
+  "autoconnect",
+  "resize",
+  "view_only",
+  "cursor_mode",
+  "path",
+  "sessionId",
+  "botId",
+  "encrypt",
+  "host",
+  "port",
+  "password",
+  "scale",
+  "clip",
+  "show_dot",
+  "logging",
+  "reconnect",
+  "reconnect_delay",
+  "quality",
+  "compression",
+  "view_clip",
+  "bell",
+  "repeaterID",
+]);
+
+function extractNovncRoutingParams(searchParams: URLSearchParams): Record<string, string> {
+  const extra: Record<string, string> = {};
+  for (const [k, v] of searchParams.entries()) {
+    if (!k || NOVNC_BUILTIN_QUERY_KEYS.has(k)) continue;
+    extra[k] = v;
+  }
+  return extra;
+}
+
+export function appendTokenToRelativeAssetUrl(
+  rawUrl: string,
+  token: string,
+  extraParams?: Record<string, string>
+): string {
   const tok = String(token || "").trim();
-  if (!tok) return rawUrl;
+  const extraEntries = extraParams
+    ? Object.entries(extraParams).filter(([k]) => Boolean(k) && k.toLowerCase() !== "token")
+    : [];
+  if (!tok && extraEntries.length === 0) return rawUrl;
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed || /^(?:https?:|wss?:|data:|blob:|javascript:|mailto:|\/\/|#|\/)/i.test(trimmed)) {
     return rawUrl;
   }
   const hashIdx = trimmed.indexOf("#");
-  const basePart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  let basePart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
   const hashPart = hashIdx >= 0 ? trimmed.slice(hashIdx) : "";
-  if (/(?:^|[?&])token=/i.test(basePart)) {
-    return rawUrl;
+  let changed = false;
+  if (tok && !/(?:^|[?&])token=/i.test(basePart)) {
+    const sep = basePart.includes("?") ? "&" : "?";
+    basePart = `${basePart}${sep}token=${encodeURIComponent(tok)}`;
+    changed = true;
   }
-  const sep = basePart.includes("?") ? "&" : "?";
-  return `${basePart}${sep}token=${encodeURIComponent(tok)}${hashPart}`;
+  for (const [k, v] of extraEntries) {
+    const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const existingRe = new RegExp(`(?:^|[?&])${escaped}=`, "i");
+    if (!existingRe.test(basePart)) {
+      const sep = basePart.includes("?") ? "&" : "?";
+      basePart = `${basePart}${sep}${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
+      changed = true;
+    }
+  }
+  return changed ? `${basePart}${hashPart}` : rawUrl;
 }
 
-export function rewriteNovncHtmlAssets(html: string, token: string): string {
+export function rewriteNovncHtmlAssets(
+  html: string,
+  token: string,
+  extraParams?: Record<string, string>
+): string {
   const tok = String(token || "").trim();
-  if (!tok) return html;
+  const hasExtra = Boolean(extraParams && Object.keys(extraParams).length > 0);
+  if (!tok && !hasExtra) return html;
   return html.replace(
     /<(link|script|img|input|source|audio|video|track)\b[^>]*>/gi,
     (tag) =>
       tag.replace(
         /(\b(?:href|src)\s*=\s*)(["'])([^"']+)\2/gi,
         (full, prefix, quote, val) => {
-          const next = appendTokenToRelativeAssetUrl(val, tok);
+          const next = appendTokenToRelativeAssetUrl(val, tok, extraParams);
           return next === val ? full : `${prefix}${quote}${next}${quote}`;
         }
       )
   );
 }
 
-export function rewriteNovncCssAssets(css: string, token: string): string {
+export function rewriteNovncCssAssets(
+  css: string,
+  token: string,
+  extraParams?: Record<string, string>
+): string {
   const tok = String(token || "").trim();
-  if (!tok) return css;
+  const hasExtra = Boolean(extraParams && Object.keys(extraParams).length > 0);
+  if (!tok && !hasExtra) return css;
   return css
     .replace(
       /url\(\s*(["']?)([^"')]+)\1\s*\)/gi,
       (full, quote, val) => {
-        const next = appendTokenToRelativeAssetUrl(val, tok);
+        const next = appendTokenToRelativeAssetUrl(val, tok, extraParams);
         return next === val ? full : `url(${quote}${next}${quote})`;
       }
     )
     .replace(
       /(@import\s+)(["'])([^"']+)\2/gi,
       (full, prefix, quote, val) => {
-        const next = appendTokenToRelativeAssetUrl(val, tok);
-        return next === val ? full : `${prefix}${quote}${next}${quote}`;
+        const next = appendTokenToRelativeAssetUrl(val, tok, extraParams);
+        return next === val ? full : `${prefix}${quote}${next}${quote})`;
       }
     );
 }
 
-export function rewriteNovncJsModuleImports(js: string, token: string): string {
+export function rewriteNovncJsModuleImports(
+  js: string,
+  token: string,
+  extraParams?: Record<string, string>
+): string {
   const tok = String(token || "").trim();
-  if (!tok) return js;
+  const hasExtra = Boolean(extraParams && Object.keys(extraParams).length > 0);
+  if (!tok && !hasExtra) return js;
   return js
     .replace(
       /(\bfrom\s*)(["'])(\.\.?\/[^"'\r\n]+)\2/g,
       (full, prefix, quote, val) => {
-        const next = appendTokenToRelativeAssetUrl(val, tok);
+        const next = appendTokenToRelativeAssetUrl(val, tok, extraParams);
         return next === val ? full : `${prefix}${quote}${next}${quote}`;
       }
     )
     .replace(
       /(\bimport\s+)(["'])(\.\.?\/[^"'\r\n]+)\2/g,
       (full, prefix, quote, val) => {
-        const next = appendTokenToRelativeAssetUrl(val, tok);
+        const next = appendTokenToRelativeAssetUrl(val, tok, extraParams);
         return next === val ? full : `${prefix}${quote}${next}${quote}`;
       }
     )
     .replace(
       /(\bimport\s*\(\s*)(["'])(\.\.?\/[^"'\r\n]+)\2(\s*\))/g,
       (full, prefix, quote, val, suffix) => {
-        const next = appendTokenToRelativeAssetUrl(val, tok);
+        const next = appendTokenToRelativeAssetUrl(val, tok, extraParams);
         return next === val ? full : `${prefix}${quote}${next}${quote}${suffix}`;
       }
     );
@@ -221,6 +289,8 @@ export function handleStaticAndNoVnc(
     try {
       const targetUrl = new URL(ctx.effectiveNovncProxyTarget);
       const queryToken = String(url.searchParams.get("token") || "").trim();
+      const extraRoutingParams = extractNovncRoutingParams(url.searchParams);
+      const hasExtraRoutingParams = Object.keys(extraRoutingParams).length > 0;
       const upstreamParams = new URLSearchParams(url.searchParams);
       upstreamParams.delete("token");
       const upstreamQs = upstreamParams.toString();
@@ -230,9 +300,10 @@ export function handleStaticAndNoVnc(
         pathname === "/novnc/vnc.html" ||
         pathname === "/novnc/vnc_auto.html" ||
         pathname === "/novnc/vnc_lite.html";
+      const needAssetParamRewrite = Boolean(queryToken || hasExtraRoutingParams);
       const mightRewriteNovnc =
         method === "GET" &&
-        (isVncEntryPath || (Boolean(queryToken) && /\.(?:m?js|css)$/i.test(pathname)));
+        (isVncEntryPath || (needAssetParamRewrite && /\.(?:m?js|css)$/i.test(pathname)));
       const proxyReq = http.request(
         {
           hostname: targetUrl.hostname,
@@ -254,14 +325,14 @@ export function handleStaticAndNoVnc(
           const isVncJs =
             !isVncHtml &&
             method === "GET" &&
-            Boolean(queryToken) &&
+            needAssetParamRewrite &&
             statusCode === 200 &&
             (/\.(?:m?js)$/i.test(pathname) || /javascript/i.test(contentType));
           const isVncCss =
             !isVncHtml &&
             !isVncJs &&
             method === "GET" &&
-            Boolean(queryToken) &&
+            needAssetParamRewrite &&
             statusCode === 200 &&
             (/\.css$/i.test(pathname) || /text\/css/i.test(contentType));
           if (!isVncHtml && !isVncJs && !isVncCss) {
@@ -278,8 +349,8 @@ export function handleStaticAndNoVnc(
             const rawText = Buffer.concat(chunks).toString("utf8");
             let outText = rawText;
             if (isVncHtml) {
-              const fetchTokenHook = queryToken
-                ? `try{var _rt=new URLSearchParams(window.location.search).get("token");if(_rt&&typeof window.fetch==="function"){var _origFetch=window.fetch.bind(window);window.fetch=function(input,init){try{var raw=typeof input==="string"?input:input&&typeof input.url==="string"?input.url:"";if(raw&&!/^(?:data:|blob:)/i.test(raw)){var u=new URL(raw,window.location.href);if(u.origin===window.location.origin&&!u.searchParams.has("token")){u.searchParams.set("token",_rt);if(typeof input==="string"){input=u.toString();}else if(typeof Request!=="undefined"&&input instanceof Request){input=new Request(u.toString(),input);}}}}catch(_){}return _origFetch(input,init);};}}catch(_){}`
+              const fetchTokenHook = needAssetParamRewrite
+                ? `try{var _locParams=new URLSearchParams(window.location.search);var _extraKeys=${JSON.stringify(Object.keys(extraRoutingParams))};var _rt=_locParams.get("token");if((_rt||_extraKeys.length>0)&&typeof window.fetch==="function"){var _origFetch=window.fetch.bind(window);window.fetch=function(input,init){try{var raw=typeof input==="string"?input:input&&typeof input.url==="string"?input.url:"";if(raw&&!/^(?:data:|blob:)/i.test(raw)){var u=new URL(raw,window.location.href);if(u.origin===window.location.origin){if(_rt&&!u.searchParams.has("token"))u.searchParams.set("token",_rt);for(var _i=0;_i<_extraKeys.length;_i++){var _ek=_extraKeys[_i];if(_locParams.has(_ek)&&!u.searchParams.has(_ek))u.searchParams.set(_ek,_locParams.get(_ek));}if(typeof input==="string"){input=u.toString();}else if(typeof Request!=="undefined"&&input instanceof Request){input=new Request(u.toString(),input);}}}}catch(_){}return _origFetch(input,init);};}}catch(_){}`
                 : "";
               const hideCss =
                 "<style>#noVNC_control_bar_anchor,#noVNC_control_bar,#noVNC_control_bar_handle,#noVNC_control_bar_hint,#noVNC_status,#noVNC_mobile_buttons,#top_bar{display:none!important;visibility:hidden!important;pointer-events:none!important;}</style>" +
@@ -288,16 +359,16 @@ export function handleStaticAndNoVnc(
                 /\bcrossorigin=(?:"anonymous"|'anonymous'|anonymous(?=[\s>]))/gi,
                 'crossorigin="use-credentials"'
               );
-              if (queryToken) {
-                outText = rewriteNovncHtmlAssets(outText, queryToken);
+              if (needAssetParamRewrite) {
+                outText = rewriteNovncHtmlAssets(outText, queryToken, extraRoutingParams);
               }
               outText = outText.includes("</head>")
                 ? outText.replace("</head>", `${hideCss}</head>`)
                 : `${hideCss}${outText}`;
             } else if (isVncJs) {
-              outText = rewriteNovncJsModuleImports(rawText, queryToken);
+              outText = rewriteNovncJsModuleImports(rawText, queryToken, extraRoutingParams);
             } else if (isVncCss) {
-              outText = rewriteNovncCssAssets(rawText, queryToken);
+              outText = rewriteNovncCssAssets(rawText, queryToken, extraRoutingParams);
             }
             const outBuf = Buffer.from(outText, "utf8");
             delete outHeaders["content-encoding"];

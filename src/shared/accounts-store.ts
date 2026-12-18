@@ -77,18 +77,65 @@ function decodeBase64UrlUtf8(raw: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+const SENSITIVE_URL_QUERY_PARAM_RE =
+  /^(?:token|access_token|auth_token|relay_token|api_key|apikey|password|secret)$/i;
+
 export function normalizeBaseUrl(rawUrl = ""): string {
-  const cleaned = String(rawUrl || "").trim().replace(/\/+$/, "");
+  const cleaned = String(rawUrl || "").trim();
   if (!cleaned) return "";
   try {
     const u = new URL(cleaned);
     if (u.protocol !== "http:" && u.protocol !== "https:") {
       throw new Error("Only http:// or https:// URLs are supported");
     }
-    return u.origin + (u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "");
+    const cleanPath =
+      u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "";
+    const filteredParams = new URLSearchParams();
+    for (const [k, v] of u.searchParams.entries()) {
+      if (SENSITIVE_URL_QUERY_PARAM_RE.test(k)) continue;
+      filteredParams.append(k, v);
+    }
+    const qs = filteredParams.toString();
+    return `${u.origin}${cleanPath}${qs ? `?${qs}` : ""}`;
   } catch (err: any) {
     throw new Error(`Invalid server URL: ${err?.message || rawUrl}`);
   }
+}
+
+export function joinBaseUrlAndPath(
+  baseUrl = "",
+  pathAndQuery = "",
+  fallbackOrigin = "http://127.0.0.1:3230"
+): string {
+  const rawRel = String(pathAndQuery || "").trim();
+  const rel = rawRel.startsWith("/") ? rawRel : `/${rawRel}`;
+  const rawBase = String(baseUrl || "").trim();
+  if (!rawBase) return rel;
+
+  const cleanBase = normalizeBaseUrl(rawBase);
+  if (!cleanBase) return rel;
+
+  const base = new URL(cleanBase);
+  const relUrl = new URL(rel, fallbackOrigin);
+  const basePath =
+    base.pathname && base.pathname !== "/" ? base.pathname.replace(/\/+$/, "") : "";
+  const mergedParams = new URLSearchParams(base.searchParams);
+  const relKeys = new Set<string>();
+  for (const key of relUrl.searchParams.keys()) {
+    relKeys.add(key);
+  }
+  for (const key of relKeys) {
+    mergedParams.delete(key);
+  }
+  for (const [key, val] of relUrl.searchParams.entries()) {
+    mergedParams.append(key, val);
+  }
+  const out = new URL(base.origin);
+  out.pathname = `${basePath}${relUrl.pathname}`;
+  const qs = mergedParams.toString();
+  out.search = qs ? `?${qs}` : "";
+  out.hash = relUrl.hash || "";
+  return out.toString();
 }
 
 export function buildWsUrlFromBase(baseUrl = ""): string {
@@ -543,7 +590,13 @@ export interface ProbedNodeIdentity {
   appVersion: string;
   latencyMs: number;
   status: number;
+  suspectedAuthFailure?: boolean;
   error?: string;
+}
+
+function isHtmlResponse(res: any): boolean {
+  const ct = String(res?.headers?.get?.("content-type") || "").toLowerCase();
+  return ct.includes("text/html") || ct.includes("application/xhtml");
 }
 
 export async function probeRemoteNodeIdentity(
@@ -568,7 +621,7 @@ export async function probeRemoteNodeIdentity(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), Math.max(500, timeoutMs));
     try {
-      const res = await fetchImpl(`${cleanBase}${endpointPath}`, {
+      const res = await fetchImpl(joinBaseUrlAndPath(cleanBase, endpointPath), {
         headers,
         signal: ctrl.signal,
       });
@@ -627,6 +680,37 @@ export async function probeRemoteNodeIdentity(
         status: health.res.status,
       };
     }
+    if (health.res.status === 401 || health.res.status === 403) {
+      return {
+        ok: false,
+        deployEnv: "",
+        instanceId: "",
+        hostname: "",
+        platform: "",
+        appVersion: "",
+        latencyMs: Math.max(1, Date.now() - started),
+        status: health.res.status,
+        error: "认证失败（Token 无效或缺失）",
+      };
+    }
+    const status = health.res.status || res.status;
+    if (
+      status === 404 &&
+      (isHtmlResponse(health.res) || isHtmlResponse(res) || (!health.data && !data))
+    ) {
+      return {
+        ok: false,
+        deployEnv: "",
+        instanceId: "",
+        hostname: "",
+        platform: "",
+        appVersion: "",
+        latencyMs: Math.max(1, Date.now() - started),
+        status: 404,
+        suspectedAuthFailure: true,
+        error: "认证失败或中继地址无效（服务端返回 404，请检查访问令牌、中继地址及路由参数）",
+      };
+    }
     return {
       ok: false,
       deployEnv: "",
@@ -635,8 +719,8 @@ export async function probeRemoteNodeIdentity(
       platform: "",
       appVersion: "",
       latencyMs: Math.max(1, Date.now() - started),
-      status: health.res.status || res.status,
-      error: health.data?.error || data?.error || `HTTP ${health.res.status || res.status}`,
+      status,
+      error: health.data?.error || data?.error || `HTTP ${status}`,
     };
   } catch (err: any) {
     return {

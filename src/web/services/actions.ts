@@ -22,6 +22,7 @@ import {
 import {
   LOCAL_ACCOUNT_ID,
   buildWsUrlFromBase,
+  joinBaseUrlAndPath,
   normalizeAccountsState,
   normalizeBaseUrl,
   parseRelayInvite,
@@ -2005,6 +2006,9 @@ export function openSettingsModal(
   const runRefreshes = () => {
     if (tab === "usage") {
       void refreshUsageAndHealth();
+    } else if (tab === "models") {
+      void refreshSettingsFromServer({ retries: 1 });
+      void loadProviderBillingSummary();
     } else if (tab === "computer") {
       void refreshComputerStatus();
       void refreshSettingsFromServer({ retries: 1 });
@@ -2324,29 +2328,6 @@ export async function loadProviderBillingSummary(opts: { force?: boolean } = {})
   return promise;
 }
 
-export async function refreshAllLiveProviderBalances() {
-  try {
-    const data = await apiJson("/api/billing/refresh", { method: "POST", body: "{}" });
-    billingCacheEpoch = getState().accountEpoch;
-    lastBillingFetchedAt = Date.now();
-    setState({ providerBilling: data });
-    const failed = (data.results || []).filter((r: any) => !r.ok);
-    if (failed.length > 0) {
-      showToast(
-        tr("actions.billingPartialFailed", {
-          error: failed[0].error || tr("actions.billingCheckKeyOrNet"),
-        })
-      );
-    } else {
-      showToast(tr("actions.billingRefreshedAll"));
-    }
-  } catch (err: any) {
-    showToast(
-      tr("actions.refreshFailed", { error: err?.message || tr("actions.requestException") })
-    );
-  }
-}
-
 export async function refreshComputerDisplays(opts: { force?: boolean } = {}) {
   const s = getState();
   if (!hasConnectedNodeCapability("multi-display-v1", s)) return;
@@ -2495,7 +2476,7 @@ export async function refreshUsageAndHealth(opts: { force?: boolean } = {}) {
     Date.now() - lastGlobalUsageFetchedAt < USAGE_REFRESH_TTL_MS &&
     s.lastGlobalUsagePayload
   ) {
-    if (isModalOpen && !s.providerBilling) {
+    if (isModalOpen && s.settingsModal.tab === "models" && !s.providerBilling) {
       void loadProviderBillingSummary();
     }
     return;
@@ -2530,7 +2511,7 @@ export async function refreshUsageAndHealth(opts: { force?: boolean } = {}) {
               }),
         }));
       });
-      if (getState().settingsModal.open) {
+      if (getState().settingsModal.open && getState().settingsModal.tab === "models") {
         void loadProviderBillingSummary({ force });
       }
     } catch {}
@@ -2756,8 +2737,17 @@ function resolveBrowserSubpathBase(): string {
   if (isMobileAppTarget() || window.twinklebotDesktop?.isElectron) return "";
   const pathname = String(window.location.pathname || "/");
   const prefix = pathname.replace(/\/index\.html$/i, "").replace(/\/+$/, "");
-  if (!prefix || prefix === "/") return "";
-  return `${window.location.origin}${prefix}`;
+  try {
+    const normalized = normalizeBaseUrl(
+      `${window.location.origin}${prefix || ""}${window.location.search || ""}`
+    );
+    const u = new URL(normalized);
+    if (!prefix && !u.search) return "";
+    return normalized;
+  } catch {
+    if (!prefix || prefix === "/") return "";
+    return `${window.location.origin}${prefix}`;
+  }
 }
 
 function getLocalControlHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -2816,7 +2806,7 @@ async function isDesktopSelfTarget(
 
   if (localBase && /^https?:\/\//i.test(localBase)) {
     try {
-      const res = await fetch(`${localBase}/api/system/health`, { cache: "no-store" });
+      const res = await fetch(joinBaseUrlAndPath(localBase, "/api/system/health"), { cache: "no-store" });
       if (res.ok) {
         const health = await res.json().catch(() => null);
         const ownId = String(health?.instanceId || "").trim();
@@ -2827,7 +2817,7 @@ async function isDesktopSelfTarget(
     } catch {}
     if (!ownRelayUrl) {
       try {
-        const rRes = await fetch(`${localBase}/api/relay/status`, {
+        const rRes = await fetch(joinBaseUrlAndPath(localBase, "/api/relay/status"), {
           headers: getLocalControlHeaders(),
           cache: "no-store",
         });
@@ -2911,7 +2901,7 @@ export async function syncBackendAccountsDirectory(
   if (!localBase || !/^https?:\/\//i.test(localBase)) return null;
 
   try {
-    const res = await fetch(`${localBase}/api/accounts?sync=1`, {
+    const res = await fetch(joinBaseUrlAndPath(localBase, "/api/accounts?sync=1"), {
       method: "GET",
       headers: getLocalControlHeaders(),
       cache: "no-store",
@@ -3002,7 +2992,7 @@ export async function confirmAndRemoveCloudAccount(acc: any, { mobileFallback = 
       curState.localBackendUrl || (typeof window !== "undefined" ? window.location.origin : "")
     ).replace(/\/+$/, "");
     if (localBase && /^https?:\/\//i.test(localBase)) {
-      fetch(`${localBase}/api/accounts/${encodeURIComponent(acc.id)}`, {
+      fetch(joinBaseUrlAndPath(localBase, `/api/accounts/${encodeURIComponent(acc.id)}`), {
         method: "DELETE",
         headers: getLocalControlHeaders(),
       }).catch(() => {});
@@ -3085,6 +3075,9 @@ export async function importRemoteAccountFromInput(input: {
   }
 
   if (input.requireReachable && !probe.ok) {
+    if (probe.suspectedAuthFailure) {
+      throw new Error(tr("gate.authOrUrlFailedError", { name: targetName || targetUrl }));
+    }
     if (probe.status === 401 || probe.status === 403) {
       throw new Error(tr("gate.authFailedError", { name: targetName || targetUrl }));
     }
@@ -3366,6 +3359,12 @@ export async function switchAccountFromGate(
   });
 
   if (!probe.ok) {
+    if (probe.suspectedAuthFailure) {
+      return {
+        ok: false,
+        error: tr("gate.authOrUrlFailedError", { name: targetLabel }),
+      };
+    }
     if (probe.status === 401 || probe.status === 403) {
       return {
         ok: false,
@@ -3493,7 +3492,7 @@ export async function switchAccount(accountId: string, opts: any = {}) {
       roleHeaders["X-Local-Token"] = getState().localControlToken;
     }
     try {
-      await fetch(`${localBase}/api/system/role`, {
+      await fetch(joinBaseUrlAndPath(localBase, "/api/system/role"), {
         method: "POST",
         headers: roleHeaders,
         body: JSON.stringify({

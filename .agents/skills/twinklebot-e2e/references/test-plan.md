@@ -90,7 +90,7 @@
 | **P1** | `P1-ROUTE-02` | `F2×D2` | `test/e2e/p1-routing-billing-and-mobile.e2e.ts` | Smart Router v2 | 智能路由 UI(开关/三档模式/预算上限)、关闭 smartRouter 退回规则、route_escalate(think/visual + cap=2 封顶)与 route-stats 落盘 |
 | **P1** | `P1-ROUTE-03` | `F2×D2` | `test/e2e/p1-routing-billing-and-mobile.e2e.ts` | Image Generation & SVG Fallback | AI 生图（OpenAI API Key 路由出图、Bot 内嵌预览和 SVG 降级）与图片转换（多格式、越权 403、无效格式 422） |
 | **P1** | `P1-ROUTE-04` | `F2×D2` | `test/e2e/p1-routing-billing-and-mobile.e2e.ts` | Context Compression | 3 阶段上下文自动压缩、413 context_length_exceeded 溢出强制压缩自愈重试与 OpenAI 兼容 400 降级自愈 |
-| **P1** | `P1-BILL-01` | `F2×D2` | `test/e2e/p1-routing-billing-and-mobile.e2e.ts` | Usage & Billing | 用量与账单全链路：单轮预算护栏(maxTurnUsd)、DeepSeek 实时查余/全量刷新、定时周期、UI 手动校准(set/add/sub/clear)、单Bot明细与 /api/billing/gcp 迁移 |
+| **P1** | `P1-BILL-01` | `F2×D2` | `test/e2e/p1-routing-billing-and-mobile.e2e.ts` | Usage & Billing | 用量与余额全链路：单轮预算护栏(maxTurnUsd)、DeepSeek 实时查余/全量刷新、定时周期、/api/billing/providers 校准、纯Token用量弹窗与供应商余额入口 |
 | **P1** | `P1-MOB-01` | `F2×D2` | `test/e2e/p1-routing-billing-and-mobile.e2e.ts` | Mobile Web Bundle & Sheets | 移动端 dist-web (390×844 触屏) 列表↔对话导航、真实左缘右滑手势返回、搜索筛选、技能工具入口、4大抽屉与创建 13×11 Bot |
 | **P1** | `P1-MOB-02` | `F2×D2` | `test/e2e/p1-routing-billing-and-mobile.e2e.ts` | Mobile Node Discovery & Orientation | 移动端局域网发现扫描、手动 IP 输入、6位配对码弹窗与全屏桌面横屏解锁(setScreenOrientation sensor -> portrait) |
 | **P1** | `P1-MOB-03` | `F2×D2` | `test/e2e/p1-routing-billing-and-mobile.e2e.ts` | Mobile Hardware Back Stack | Android 硬件返回键深层优先栈逐级出栈(弹窗 -> 技能页 -> 抽屉 -> 对话退列表 -> minimizeApp) |

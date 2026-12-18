@@ -179,10 +179,14 @@ export function createAccountDirectoryActions({
       ? await probeRemoteNodeIdentity(cleanUrl, suppliedToken, { fetchImpl })
       : null;
 
-    if (probe && !probe.ok && (probe.status === 401 || probe.status === 403)) {
+    if (probe && !probe.ok && (probe.status === 401 || probe.status === 403 || probe.suspectedAuthFailure)) {
       return {
         ok: false,
-        error: probe.error || "目标节点认证失败（401/403），请检查令牌是否正确",
+        error:
+          probe.error ||
+          (probe.suspectedAuthFailure
+            ? "目标节点认证失败或地址无效（服务端返回 404），请检查访问令牌、中继地址及路由参数"
+            : "目标节点认证失败（401/403），请检查令牌是否正确"),
         probe,
       };
     }

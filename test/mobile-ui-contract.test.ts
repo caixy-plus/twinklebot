@@ -311,9 +311,9 @@ test("Desktop popover/inspector rows & mobile custom-skills/settings layouts pre
   assert.match(styleCss, /\.kv-value-summary\s*\{[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis/s);
   assert.match(
     html,
-    /<span class="kv-value-summary">[\s\S]*?<\/span><span id="session-cost-badge" class="session-cost-inline"/
+    /<span class="kv-value-summary">[\s\S]*?<\/span><span class="menu-chevron"/
   );
-  assert.match(styleCss, /\.session-cost-inline\s*\{[^}]*flex-shrink:\s*0;/s);
+  assert.ok(!html.includes('id="session-cost-badge"'), "RightInspector must not render monetary cost badge");
 
   // 2. Mobile Settings nav sits inside .settings-nav-wrap with centered active tab, left/right blur, and swipeable content
   assert.match(mobileCss, /\.settings-mobile-topbar\s*\{[^}]*display:\s*flex/s);

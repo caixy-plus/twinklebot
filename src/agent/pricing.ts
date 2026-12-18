@@ -831,6 +831,37 @@ function providerDeclaresModel(p: ProviderEntry, normModel: string): boolean {
   return all.some((m) => normalizeModelId(m) === normModel);
 }
 
+function providerDeclaresModelFlexible(p: ProviderEntry, rawModel: string): boolean {
+  const all = [
+    ...(Array.isArray(p.models) ? p.models : []),
+    ...(Array.isArray(p.imageModels) ? p.imageModels : []),
+  ];
+  if (all.length === 0) return false;
+  const targetNorm = normalizeModelId(rawModel).toLowerCase();
+  const targetCanon = getModelPricing(rawModel).model.toLowerCase();
+  return all.some((m) => {
+    const mNorm = normalizeModelId(m).toLowerCase();
+    const mCanon = getModelPricing(m).model.toLowerCase();
+    return mNorm === targetNorm || mCanon === targetCanon;
+  });
+}
+
+function isUsageBucketEnabled(
+  providerId: string,
+  model: string,
+  providers: ProviderEntry[],
+  providerById: Map<string, ProviderEntry>
+): boolean {
+  if (providers.length === 0) return true;
+  const exact = providerById.get(providerId);
+  if (exact) {
+    return exact.enabled !== false && providerDeclaresModelFlexible(exact, model);
+  }
+  return providers.some(
+    (p) => p.enabled !== false && providerDeclaresModelFlexible(p, model)
+  );
+}
+
 export function inferProviderForModel(
   modelId: string,
   providers: ProviderEntry[] = [],
@@ -1329,13 +1360,9 @@ export function buildSessionCostSummary(
     defaultModel,
     providers,
   });
+  const providerList = Array.isArray(providers) ? providers : [];
   const providerById = new Map<string, ProviderEntry>(
-    (Array.isArray(providers) ? providers : []).map((p) => [p.id, p])
-  );
-  const disabledIds = new Set(
-    (Array.isArray(providers) ? providers : [])
-      .filter((p) => p.enabled === false)
-      .map((p) => p.id)
+    providerList.map((p) => [p.id, p])
   );
 
   let inputTokens = 0;
@@ -1359,7 +1386,10 @@ export function buildSessionCostSummary(
   }> = [];
 
   for (const bucket of pmMap.values()) {
-    if (!includeDisabled && disabledIds.has(bucket.providerId)) {
+    if (
+      !includeDisabled &&
+      !isUsageBucketEnabled(bucket.providerId, bucket.model, providerList, providerById)
+    ) {
       continue;
     }
     const prov = providerById.get(bucket.providerId) || null;
@@ -1481,22 +1511,23 @@ export function aggregateWorkspaceUsage({
     providerId?: string;
   };
   const globalModelMap = new Map<string, AggModelAcc>();
-  for (const m of configuredModels) {
-    const norm = normalizeModelId(m);
-    const provInfo = inferProviderForModel(norm, providerList);
-    if (!includeDisabled && disabledIds.has(provInfo.providerId)) continue;
-    if (!globalModelMap.has(norm)) {
-      const currency = getProviderBillingCurrency(provInfo.provider, norm);
-      const zeroEst = estimateModelCost(
-        norm,
-        { input: 0, output: 0, cached: 0, thoughts: 0 },
-        { providerCurrency: currency }
-      );
-      globalModelMap.set(norm, {
-        ...zeroEst,
-        calls: 0,
-        providerId: provInfo.providerId,
-      });
+  if (includeDisabled) {
+    for (const m of configuredModels) {
+      const norm = normalizeModelId(m);
+      const provInfo = inferProviderForModel(norm, providerList);
+      if (!globalModelMap.has(norm)) {
+        const currency = getProviderBillingCurrency(provInfo.provider, norm);
+        const zeroEst = estimateModelCost(
+          norm,
+          { input: 0, output: 0, cached: 0, thoughts: 0 },
+          { providerCurrency: currency }
+        );
+        globalModelMap.set(norm, {
+          ...zeroEst,
+          calls: 0,
+          providerId: provInfo.providerId,
+        });
+      }
     }
   }
 
@@ -1618,7 +1649,7 @@ export function aggregateWorkspaceUsage({
     }
   }
 
-  bySession.sort((a, b) => b.costCny - a.costCny || b.totalTokens - a.totalTokens);
+  bySession.sort((a, b) => b.totalTokens - a.totalTokens || b.costCny - a.costCny);
 
   let totalInput = 0;
   let totalOutput = 0;
@@ -1634,6 +1665,9 @@ export function aggregateWorkspaceUsage({
   };
 
   for (const item of globalModelMap.values()) {
+    if (!includeDisabled && item.totalTokens <= 0) {
+      continue;
+    }
     totalInput += item.inputTokens;
     totalOutput += item.outputTokens;
     totalCached += item.cachedTokens;
@@ -1660,7 +1694,11 @@ export function aggregateWorkspaceUsage({
   }));
   byProvider.sort((a, b) => b.costCny - a.costCny || b.totalTokens - a.totalTokens);
 
-  byModel.sort((a, b) => orderRank(a.model) - orderRank(b.model));
+  if (includeDisabled) {
+    byModel.sort((a, b) => orderRank(a.model) - orderRank(b.model));
+  } else {
+    byModel.sort((a, b) => b.totalTokens - a.totalTokens);
+  }
 
   const percentUsed =
     totalTokens === 0

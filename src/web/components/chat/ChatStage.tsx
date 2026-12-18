@@ -41,7 +41,6 @@ import { STATUS_LABELS } from "../../state/constants.js";
 import {
   computeClientSessionSummary,
   formatClockTime,
-  formatCny,
   formatErrorNotice,
   isSessionCurrentlyBusy,
 } from "../../state/helpers.js";
@@ -1126,7 +1125,7 @@ export function ChatStage({
                 <span className={`model-accent-dot model-accent-${m.accent}`} />
                 <strong>{m.shortLabel}</strong>
                 <span className="session-model-chip-sub">
-                  {m.totalTokens.toLocaleString()} tok · {formatCny(m.costCny)}
+                  {m.totalTokens.toLocaleString()} tok
                 </span>
               </div>
             ))}

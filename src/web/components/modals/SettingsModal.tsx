@@ -55,9 +55,9 @@ import {
   commitSettingsPatch,
   fetchRelayInvite,
   generateRelayTemplates,
+  loadProviderBillingSummary,
   openSettingsModal,
   promoteVaultItem,
-  refreshAllLiveProviderBalances,
   refreshComputerDisplays,
   refreshComputerStatus,
   refreshRelayStatus,
@@ -167,223 +167,6 @@ function isHorizontallyScrollableAncestor(
     node = node.parentElement;
   }
   return false;
-}
-
-function ProviderCalibrationForm({ provider: p }: { provider: any }) {
-  const { t } = useI18n();
-  const savedMode = useStore(
-    (s) => s.providerCalibrationModes[p.providerId] || "set"
-  );
-  const [curMode, setCurMode] = useState<string>(savedMode);
-  const [remAmount, setRemAmount] = useState<string>(() =>
-    savedMode === "set" && p.remainingCny !== null
-      ? Number(p.remainingCny).toFixed(2)
-      : ""
-  );
-  const [totAmount, setTotAmount] = useState<string>(() =>
-    p.totalCreditsCny != null ? String(p.totalCreditsCny) : ""
-  );
-  const remInputRef = useRef<HTMLInputElement | null>(null);
-
-  const switchMode = (nextMode: string) => {
-    const resolved = ["add", "sub", "set"].includes(nextMode) ? nextMode : "set";
-    setCurMode(resolved);
-    setState((prev) => ({
-      providerCalibrationModes: {
-        ...prev.providerCalibrationModes,
-        [p.providerId]: resolved,
-      },
-    }));
-    if (resolved === "set" && p.remainingCny !== null && remAmount.trim() === "") {
-      setRemAmount(Number(p.remainingCny).toFixed(2));
-    } else if (
-      (resolved === "add" || resolved === "sub") &&
-      p.remainingCny !== null &&
-      remAmount.trim() === Number(p.remainingCny).toFixed(2)
-    ) {
-      setRemAmount("");
-    }
-    requestAnimationFrame(() => remInputRef.current?.focus());
-  };
-
-  const curVal = p.remainingCny !== null ? Number(p.remainingCny) : null;
-  let previewText = "";
-  const rawTrim = remAmount.trim();
-  if (rawTrim === "") {
-    if (curMode === "sub" && curVal === null) {
-      previewText = t("settings.calNeedInitialBalance");
-    }
-  } else {
-    const amt = Number(rawTrim);
-    if (Number.isFinite(amt) && amt >= 0) {
-      if (curMode === "add") {
-        const base = curVal ?? 0;
-        previewText = t("settings.calPreviewAdd", {
-          base: base.toFixed(2),
-          amt: amt.toFixed(2),
-          total: (base + amt).toFixed(2),
-        });
-      } else if (curMode === "sub") {
-        previewText =
-          curVal === null
-            ? t("settings.calNeedInitialBalance")
-            : t("settings.calPreviewSub", {
-                cur: curVal.toFixed(2),
-                amt: amt.toFixed(2),
-                rem: Math.max(0, curVal - amt).toFixed(2),
-              });
-      } else {
-        previewText = t("settings.calPreviewSet", { amt: amt.toFixed(2) });
-      }
-    }
-  }
-
-  const closeCalibration = () => {
-    setState((prev) => {
-      const next = { ...prev.providerOpenCalibrationIds };
-      delete next[p.providerId];
-      return { providerOpenCalibrationIds: next };
-    });
-  };
-
-  return (
-    <form
-      className="usage-gcp-calibrate-form"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        try {
-          const data = await apiJson(
-            `/api/billing/providers/${encodeURIComponent(p.providerId)}/calibration`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                mode: curMode,
-                amountCny: rawTrim === "" ? null : Number(rawTrim),
-                totalCreditsCny: totAmount.trim() === "" ? null : Number(totAmount.trim()),
-              }),
-            }
-          );
-          setState((prev) => {
-            const nextOpen = { ...prev.providerOpenCalibrationIds };
-            delete nextOpen[p.providerId];
-            return {
-              providerOpenCalibrationIds: nextOpen,
-              providerBilling: data,
-            };
-          });
-          showToast(
-            curMode === "add"
-              ? t("settings.calToastAdded")
-              : curMode === "sub"
-                ? t("settings.calToastSubtracted")
-                : t("settings.calToastSaved")
-          );
-        } catch (err: any) {
-          showToast(err?.message || t("settings.calSaveFailed"));
-        }
-      }}
-    >
-      <div className="usage-gcp-mode-row">
-        <span className="usage-gcp-mode-caption">{t("settings.calModeLabel")}</span>
-        <div
-          className="usage-gcp-mode-tabs"
-          role="tablist"
-          aria-label={t("settings.calModeAria", { name: p.providerName })}
-        >
-          {[
-            { id: "add", label: t("settings.calModeAdd") },
-            { id: "sub", label: t("settings.calModeSub") },
-            { id: "set", label: t("settings.calModeSet") },
-          ].map((mDef) => (
-            <button
-              key={mDef.id}
-              type="button"
-              className={`usage-gcp-mode-btn${curMode === mDef.id ? " is-active" : ""}`}
-              data-cal-mode={mDef.id}
-              onClick={() => switchMode(mDef.id)}
-            >
-              {mDef.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="usage-gcp-form-grid">
-        <label className="usage-gcp-field">
-          <span>
-            {curMode === "add"
-              ? t("settings.calFieldAddLabel")
-              : curMode === "sub"
-                ? t("settings.calFieldSubLabel")
-                : t("settings.calFieldSetLabel")}
-          </span>
-          <input
-            ref={remInputRef}
-            type="number"
-            step="0.01"
-            min="0"
-            aria-label={t("settings.calAmountAria", { name: p.providerName })}
-            placeholder={
-              curMode === "add"
-                ? t("settings.calAmountAddPh")
-                : curMode === "sub"
-                  ? t("settings.calAmountSubPh")
-                  : t("settings.calAmountSetPh")
-            }
-            value={remAmount}
-            onChange={(e) => setRemAmount(e.target.value)}
-          />
-        </label>
-        <label className="usage-gcp-field">
-          <span>{t("settings.calTotalCreditsLabel")}</span>
-          <input
-            type="number"
-            step="1"
-            min="0"
-            placeholder={t("settings.calTotalCreditsPh")}
-            aria-label={t("settings.calTotalCreditsAria", { name: p.providerName })}
-            value={totAmount}
-            onChange={(e) => setTotAmount(e.target.value)}
-          />
-        </label>
-      </div>
-
-      <div className="usage-gcp-preview" hidden={!previewText}>
-        {previewText}
-      </div>
-
-      <div className="usage-gcp-form-actions">
-        <button type="submit" className="settings-pill-btn usage-gcp-save-btn">
-          {t("common.save")}
-        </button>
-        <button
-          type="button"
-          className="settings-pill-btn"
-          onClick={async () => {
-            try {
-              const data = await apiJson(
-                `/api/billing/providers/${encodeURIComponent(p.providerId)}/calibration`,
-                { method: "POST", body: JSON.stringify({ clear: true }) }
-              );
-              setState((prev) => {
-                const nextOpen = { ...prev.providerOpenCalibrationIds };
-                delete nextOpen[p.providerId];
-                return { providerOpenCalibrationIds: nextOpen, providerBilling: data };
-              });
-              showToast(t("settings.calToastCleared"));
-            } catch (err: any) {
-              showToast(err?.message || t("settings.calClearFailed"));
-            }
-          }}
-        >
-          {t("settings.calClearBtn")}
-        </button>
-        <button type="button" className="settings-pill-btn" onClick={closeCalibration}>
-          {t("common.cancel")}
-        </button>
-      </div>
-    </form>
-  );
 }
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -599,7 +382,6 @@ const SettingsModalBody = memo(function SettingsModalBody({
   const lastGlobalUsagePayload = useStore((s) => s.lastGlobalUsagePayload);
   const lastSessionUsagePayloads = useStore((s) => s.lastSessionUsagePayloads);
   const providerBilling = useStore((s) => s.providerBilling);
-  const providerOpenCalibrationIds = useStore((s) => s.providerOpenCalibrationIds);
   const providerRefreshingIds = useStore((s) => s.providerRefreshingIds);
   const sessions = useStore((s) => s.sessions);
   const activeSessionId = useStore((s) => s.activeSessionId);
@@ -1713,7 +1495,6 @@ const SettingsModalBody = memo(function SettingsModalBody({
   const [detectingComputer, setDetectingComputer] = useState(false);
   const [updatingComputer, setUpdatingComputer] = useState(false);
   const [resettingComputer, setResettingComputer] = useState(false);
-  const [refreshingAllBilling, setRefreshingAllBilling] = useState(false);
 
   const populateVaultEditor = (item: any | null, focusTitle = true) => {
     if (item) {
@@ -2191,17 +1972,39 @@ const SettingsModalBody = memo(function SettingsModalBody({
     usagePayload?.session || sessions.find((s: any) => s.id === requestedSid) || null;
   const scopedSessionTitle = scopedSession?.title || t("settings.usageCurrentBotFallback");
 
-  const totalTok = Number(usagePayload?.totalTokens) || 0;
-  const estCny = Number(usagePayload?.estimatedCostCny) || 0;
+  const rawByModel: any[] = Array.isArray(usagePayload?.byModel) ? usagePayload.byModel : [];
+  const visibleByModel: any[] = rawByModel.filter((m) => (Number(m.totalTokens) || 0) > 0);
+  const derivedTotalTok =
+    rawByModel.length > 0
+      ? visibleByModel.reduce((acc, m) => acc + (Number(m.totalTokens) || 0), 0)
+      : Number(usagePayload?.totalTokens) || 0;
+  const derivedInputTok =
+    rawByModel.length > 0
+      ? visibleByModel.reduce((acc, m) => acc + (Number(m.inputTokens) || 0), 0)
+      : Number(usagePayload?.inputTokens) || 0;
+  const derivedOutputTok =
+    rawByModel.length > 0
+      ? visibleByModel.reduce((acc, m) => acc + (Number(m.outputTokens) || 0), 0)
+      : Number(usagePayload?.outputTokens) || 0;
+  const derivedCachedTok =
+    rawByModel.length > 0
+      ? visibleByModel.reduce((acc, m) => acc + (Number(m.cachedTokens) || 0), 0)
+      : Number(usagePayload?.cachedTokens) || 0;
+  const derivedThoughtTok =
+    rawByModel.length > 0
+      ? visibleByModel.reduce((acc, m) => acc + (Number(m.thoughtTokens) || 0), 0)
+      : Number(usagePayload?.thoughtTokens) || 0;
+
+  const totalTok = derivedTotalTok;
   const extraParts: string[] = [];
-  if (Number(usagePayload?.cachedTokens) > 0) {
+  if (derivedCachedTok > 0) {
     extraParts.push(
-      t("settings.usageCacheHitPart", { n: Number(usagePayload.cachedTokens).toLocaleString() })
+      t("settings.usageCacheHitPart", { n: derivedCachedTok.toLocaleString() })
     );
   }
-  if (Number(usagePayload?.thoughtTokens) > 0) {
+  if (derivedThoughtTok > 0) {
     extraParts.push(
-      t("settings.usageThoughtPart", { n: Number(usagePayload.thoughtTokens).toLocaleString() })
+      t("settings.usageThoughtPart", { n: derivedThoughtTok.toLocaleString() })
     );
   }
   const extraSuffix =
@@ -2212,20 +2015,24 @@ const SettingsModalBody = memo(function SettingsModalBody({
       : ""
     : t("settings.usageSessionCountPart", { count: usagePayload?.sessionCount ?? sessions.length });
 
-  const byModel: any[] = Array.isArray(usagePayload?.byModel) ? usagePayload.byModel : [];
-  const nonZeroModels = byModel.filter((m) => (Number(m.totalTokens) || 0) > 0);
+  const byModel: any[] = visibleByModel.map((m) => ({
+    ...m,
+    sharePct:
+      totalTok > 0
+        ? Math.round(((Number(m.totalTokens) || 0) / totalTok) * 1000) / 10
+        : 0,
+  }));
   const bySession: any[] =
     !isSessionScope && Array.isArray(usagePayload?.bySession)
       ? usagePayload.bySession.slice(0, 12)
       : [];
 
-  const mergedBilling = providerBilling?.merged || {};
   const billingCards: any[] = Array.isArray(providerBilling?.providers)
     ? providerBilling.providers
     : [];
-  const mergedTags: any[] = Array.isArray(mergedBilling.providersWithBalance)
-    ? mergedBilling.providersWithBalance
-    : [];
+  const billingByProviderId = new Map<string, any>(
+    billingCards.map((c: any) => [c.providerId, c])
+  );
 
   // Vault filtered items
   const vQuery = vaultSearch.trim().toLowerCase();
@@ -2550,6 +2357,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
           setProvFormOpen(false);
           setProvId("");
           await refreshSettingsFromServer({ force: true });
+          void loadProviderBillingSummary({ force: true });
           refreshSystemDiagnostics(false, { force: true });
           showToast(
             res.autoAssignedTiers
@@ -5086,6 +4894,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                         setProvId("");
                       }
                       await refreshSettingsFromServer({ force: true });
+                      void loadProviderBillingSummary({ force: true });
                       refreshUsageAndHealth({ force: true });
                       refreshSystemDiagnostics(false, { force: true });
                       showToast(
@@ -5163,6 +4972,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                                     }
                                   );
                                   await refreshSettingsFromServer({ force: true });
+                                  void loadProviderBillingSummary({ force: true });
                                   refreshUsageAndHealth({ force: true });
                                   refreshSystemDiagnostics(false, { force: true });
                                   showToast(
@@ -5249,6 +5059,161 @@ const SettingsModalBody = memo(function SettingsModalBody({
                           .filter(Boolean)
                           .join(" · ")}
                       </div>
+
+                      {p.type === "deepseek" && p.enabled !== false && (() => {
+                        const bCard = billingByProviderId.get(p.id) || null;
+                        const isBalBusy = Boolean(providerRefreshingIds[p.id]);
+                        const statusClass = bCard
+                          ? bCard.status === "live_error"
+                            ? "is-err"
+                            : bCard.status === "live_ok"
+                              ? "is-ok"
+                              : "is-warn"
+                          : "is-warn";
+                        const statusLabel = bCard
+                          ? bCard.status === "live_error"
+                            ? t("settings.usageProvStatusError")
+                            : bCard.status === "live_ok"
+                              ? bCard.liveAvailable === false
+                                ? t("settings.usageProvStatusLowBalance")
+                                : t("settings.usageProvStatusLiveOk")
+                              : t("settings.usageProvStatusLivePending")
+                          : t("settings.usageProvStatusLivePending");
+                        const metaParts: string[] = [];
+                        if (bCard && (bCard.grantedCny != null || bCard.toppedUpCny != null)) {
+                          metaParts.push(
+                            t("settings.usageProvGrantAndTopup", {
+                              granted: formatCny(bCard.grantedCny || 0),
+                              topup: formatCny(bCard.toppedUpCny || 0),
+                            })
+                          );
+                        }
+                        if (bCard?.lastRefreshedAt) {
+                          metaParts.push(
+                            t("settings.usageProvLastSync", {
+                              time: formatBillingTime(bCard.lastRefreshedAt, currentLocale),
+                            })
+                          );
+                        }
+                        const provDisplayName = p.name || p.id;
+                        return (
+                          <div className="provider-balance-bar" data-provider-balance-id={p.id}>
+                            <div className="provider-balance-row">
+                              <div className="provider-balance-info">
+                                <div className="provider-balance-head">
+                                  <span className="provider-balance-label">
+                                    {t("settings.provBalanceLabel")}
+                                  </span>
+                                  <span
+                                    className="provider-balance-amount"
+                                    data-provider-balance-amount={p.id}
+                                  >
+                                    {bCard && bCard.remainingCny !== null && bCard.remainingCny !== undefined
+                                      ? formatCny(bCard.remainingCny)
+                                      : "—"}
+                                  </span>
+                                  <span className={`usage-gcp-badge ${statusClass}`}>
+                                    {statusLabel}
+                                  </span>
+                                </div>
+                                {metaParts.length > 0 && (
+                                  <div className="provider-balance-meta">{metaParts.join(" · ")}</div>
+                                )}
+                              </div>
+                              <div className="provider-balance-actions">
+                                <button
+                                  type="button"
+                                  className="skill-pill-btn"
+                                  data-provider-balance-refresh={p.id}
+                                  disabled={isBalBusy}
+                                  onClick={async () => {
+                                    setState((prev) => ({
+                                      providerRefreshingIds: {
+                                        ...prev.providerRefreshingIds,
+                                        [p.id]: true,
+                                      },
+                                    }));
+                                    try {
+                                      const res = await apiJson(
+                                        `/api/billing/providers/${encodeURIComponent(p.id)}/refresh`,
+                                        { method: "POST", body: "{}" }
+                                      );
+                                      setState((prev) => {
+                                        const next = { ...prev.providerRefreshingIds };
+                                        delete next[p.id];
+                                        return {
+                                          providerRefreshingIds: next,
+                                          providerBilling: res,
+                                        };
+                                      });
+                                      showToast(
+                                        res.ok
+                                          ? t("settings.usageProvRefreshedToast", { name: provDisplayName })
+                                          : t("settings.usageProvRefreshFailToast", {
+                                              error: res.error || t("settings.usageCheckApiKeyFallback"),
+                                            })
+                                      );
+                                    } catch (err: any) {
+                                      setState((prev) => {
+                                        const next = { ...prev.providerRefreshingIds };
+                                        delete next[p.id];
+                                        return { providerRefreshingIds: next };
+                                      });
+                                      showToast(
+                                        t("settings.usageProvRefreshFailToast", {
+                                          error: err?.message || t("settings.networkErrorFallback"),
+                                        })
+                                      );
+                                    }
+                                  }}
+                                >
+                                  {isBalBusy ? t("settings.usageRefreshingBtn") : t("settings.usageRefreshNowBtn")}
+                                </button>
+                                <label className="usage-provider-schedule-wrap">
+                                  <span>{t("settings.usageAutoRefreshLabel")}</span>
+                                  <AppSelect
+                                    className="usage-provider-schedule-select"
+                                    aria-label={t("settings.usageAutoRefreshAria", { name: provDisplayName })}
+                                    value={String(bCard?.autoRefreshMinutes ?? 15)}
+                                    onChange={async (e) => {
+                                      const mins = Number(e.target.value);
+                                      try {
+                                        const res = await apiJson(
+                                          `/api/billing/providers/${encodeURIComponent(p.id)}/schedule`,
+                                          {
+                                            method: "PATCH",
+                                            body: JSON.stringify({ autoRefreshMinutes: mins }),
+                                          }
+                                        );
+                                        setState({ providerBilling: res });
+                                        showToast(
+                                          mins === 0
+                                            ? t("settings.usageScheduleOffToast", { name: provDisplayName })
+                                            : t("settings.usageScheduleOnToast", { name: provDisplayName, mins })
+                                        );
+                                      } catch (err: any) {
+                                        showToast(err?.message || t("settings.usageScheduleFailedToast"));
+                                      }
+                                    }}
+                                  >
+                                    <option value="0">{t("settings.usageScheduleOffOpt")}</option>
+                                    <option value="5">{t("settings.usageScheduleMinOpt", { mins: 5 })}</option>
+                                    <option value="15">{t("settings.usageScheduleMinOpt", { mins: 15 })}</option>
+                                    <option value="30">{t("settings.usageScheduleMinOpt", { mins: 30 })}</option>
+                                    <option value="60">{t("settings.usageScheduleMinOpt", { mins: 60 })}</option>
+                                  </AppSelect>
+                                </label>
+                              </div>
+                            </div>
+                            {bCard?.lastError && (
+                              <div className="usage-provider-error-banner">
+                                {t("settings.usageProvLastErrorPrefix", { error: bCard.lastError })}
+                                {bCard.remainingCny !== null ? t("settings.usageProvCachedSuffix") : ""}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {isEditingThisProv && renderProviderEditor(true, true)}
 
@@ -6632,359 +6597,34 @@ const SettingsModalBody = memo(function SettingsModalBody({
                       <strong id="usage-total-tokens">{totalTok.toLocaleString()}</strong> tokens
                     </div>
                   </div>
-                  <div className="usage-cost-hero-box">
-                    <div className="usage-label">{t("settings.usageEstCostLabel")}</div>
-                    <div className="usage-cost-primary" id="usage-total-cost-cny">
-                      {formatCny(estCny)}
-                    </div>
-                  </div>
                 </div>
                 <div className="usage-progress-track" id="usage-stacked-track">
-                  {nonZeroModels.length > 0 ? (
-                    nonZeroModels.map((m: any) => (
+                  {byModel.length > 0 ? (
+                    byModel.map((m: any) => (
                       <div
                         key={m.model}
                         className="usage-stacked-seg"
                         data-accent={m.accent || "blue"}
                         style={{ width: `${Math.max(2, Number(m.sharePct) || 0)}%` }}
-                        title={`${m.label}: ${Number(m.totalTokens).toLocaleString()} tok (${m.sharePct}%) · ${formatCny(m.costCny)}`}
+                        title={`${m.label}: ${Number(m.totalTokens).toLocaleString()} tok (${m.sharePct}%)`}
                       />
                     ))
                   ) : (
                     <div
                       className="usage-progress-fill"
                       id="usage-progress-fill"
-                      style={{ width: `${Math.max(2, Number(usagePayload?.percentUsed) || 0)}%` }}
+                      style={{ width: "0%" }}
                     />
                   )}
                 </div>
                 <div className="usage-reset-sub" id="settings-token-summary">
                   {t("settings.usageTokenSummaryLine", {
-                    input: (Number(usagePayload?.inputTokens) || 0).toLocaleString(),
-                    output: (Number(usagePayload?.outputTokens) || 0).toLocaleString(),
+                    input: derivedInputTok.toLocaleString(),
+                    output: derivedOutputTok.toLocaleString(),
                   })}
                   {extraSuffix}
                   {tailSuffix}
                 </div>
-              </div>
-
-              <div className="settings-group-label">{t("settings.usageMergedGroupTitle")}</div>
-              <div className="settings-card usage-merged-card" id="usage-merged-balance-card">
-                <div className="usage-gcp-head">
-                  <div className="usage-gcp-info">
-                    <div className="usage-gcp-title-row">
-                      <span className="settings-row-title">{t("settings.usageMergedTitle")}</span>
-                      <span
-                        className={`usage-gcp-badge${
-                          !providerBilling
-                            ? ""
-                            : billingCards.length === 0
-                              ? " is-warn"
-                              : mergedBilling.hasAnyBalance
-                                ? " is-ok"
-                                : " is-warn"
-                        }`}
-                        id="usage-merged-status-badge"
-                      >
-                        {!providerBilling
-                          ? t("settings.usageMergedLoadingBadge")
-                          : billingCards.length === 0
-                            ? t("settings.usageMergedEmptyBadge")
-                            : mergedBilling.hasAnyBalance
-                              ? t("settings.usageMergedCountBadge", {
-                                  ok: mergedBilling.providersWithBalanceCount,
-                                  total: mergedBilling.totalEnabledProviders,
-                                })
-                              : t("settings.usageMergedPendingBadge")}
-                      </span>
-                    </div>
-                    <div className="usage-reset-sub" id="usage-merged-sub">
-                      {!providerBilling
-                        ? t("settings.usageMergedSubBase")
-                        : billingCards.length === 0
-                          ? t("settings.usageMergedSubNoProviders")
-                          : `${t("settings.usageMergedSubBase")}${
-                              mergedBilling.lastRefreshedAt
-                                ? t("settings.usageMergedLastSyncPart", {
-                                    time: formatBillingTime(mergedBilling.lastRefreshedAt, currentLocale),
-                                  })
-                                : ""
-                            }`}
-                    </div>
-                    <div
-                      className="usage-merged-tags"
-                      id="usage-merged-provider-tags"
-                      hidden={mergedTags.length === 0}
-                    >
-                      {mergedTags.map((tg: any) => (
-                        <span key={tg.providerId || tg.providerName} className="usage-merged-tag">
-                          {tg.providerName}: {formatCny(tg.remainingCny)}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="usage-cost-hero-box">
-                    <div className="usage-label">{t("settings.usageMergedAvailLabel")}</div>
-                    <div className="usage-cost-primary" id="usage-merged-balance-cny">
-                      {mergedBilling.hasAnyBalance
-                        ? formatCny(mergedBilling.remainingCny)
-                        : "—"}
-                    </div>
-                    <div className="usage-merged-actions">
-                      <button
-                        type="button"
-                        className="settings-pill-btn"
-                        id="usage-refresh-all-btn"
-                        hidden={!mergedBilling.supportsAnyLiveRefresh}
-                        disabled={refreshingAllBilling}
-                        onClick={async () => {
-                          setRefreshingAllBilling(true);
-                          await refreshAllLiveProviderBalances();
-                          setRefreshingAllBilling(false);
-                        }}
-                      >
-                        {refreshingAllBilling
-                          ? t("settings.usageRefreshingBtn")
-                          : t("settings.usageRefreshAllBtn")}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="settings-group-label">{t("settings.usageByProviderGroupTitle")}</div>
-              <div className="usage-provider-balance-list" id="usage-provider-balance-list">
-                {providerBilling && billingCards.length === 0 ? (
-                  <div className="settings-card usage-provider-card">
-                    <div className="settings-row-sub">
-                      {t("settings.usageNoEnabledProvidersDesc")}
-                    </div>
-                  </div>
-                ) : (
-                  billingCards.map((p: any) => {
-                    const isBusy = Boolean(providerRefreshingIds[p.providerId]);
-                    const isCalOpen = Boolean(providerOpenCalibrationIds[p.providerId]);
-                    const statusClass = p.supportsLiveBalance
-                      ? p.status === "live_error"
-                        ? "is-err"
-                        : p.status === "live_ok"
-                          ? "is-ok"
-                          : "is-warn"
-                      : p.remainingCny !== null
-                        ? "is-ok"
-                        : "is-warn";
-                    const statusLabel = p.supportsLiveBalance
-                      ? p.status === "live_error"
-                        ? t("settings.usageProvStatusError")
-                        : p.status === "live_ok"
-                          ? p.liveAvailable === false
-                            ? t("settings.usageProvStatusLowBalance")
-                            : t("settings.usageProvStatusLiveOk")
-                          : t("settings.usageProvStatusLivePending")
-                      : p.remainingCny !== null
-                        ? p.remainingPct != null
-                          ? t("settings.usageProvStatusSetPct", { pct: p.remainingPct })
-                          : t("settings.usageProvStatusDeducting")
-                        : t("settings.usageProvStatusUnset");
-
-                    let metaText = "";
-                    if (p.supportsLiveBalance) {
-                      const subParts = [t("settings.usageProvLocalSpent", { amount: formatCny(p.spentCny) })];
-                      if (p.grantedCny != null || p.toppedUpCny != null) {
-                        subParts.push(
-                          t("settings.usageProvGrantAndTopup", {
-                            granted: formatCny(p.grantedCny || 0),
-                            topup: formatCny(p.toppedUpCny || 0),
-                          })
-                        );
-                      }
-                      subParts.push(
-                        t("settings.usageProvLastSync", {
-                          time: formatBillingTime(p.lastRefreshedAt, currentLocale),
-                        })
-                      );
-                      metaText = subParts.join(" · ");
-                    } else if (p.remainingCny !== null) {
-                      const calTime = formatBillingTime(p.calibratedAt, currentLocale);
-                      const totalTag =
-                        p.totalCreditsCny != null
-                          ? t("settings.usageProvTotalCreditsPart", { amount: formatCny(p.totalCreditsCny) })
-                          : "";
-                      metaText = t("settings.usageProvCalibratedMeta", {
-                        base: formatCny(p.baselineRemainingCny || 0),
-                        time: calTime,
-                        delta: formatCny(p.deltaSinceCalibrationCny || 0),
-                        totalTag,
-                      });
-                    } else {
-                      metaText = t("settings.usageProvUnsetMeta", { amount: formatCny(p.spentCny) });
-                    }
-
-                    return (
-                      <div
-                        key={p.providerId}
-                        className="settings-card usage-provider-card"
-                        data-provider-id={p.providerId}
-                      >
-                        <div className="usage-gcp-head">
-                          <div className="usage-gcp-info">
-                            <div className="usage-gcp-title-row">
-                              <span className="settings-row-title">
-                                {p.providerName || p.providerId}
-                              </span>
-                              <span className="usage-gcp-badge">
-                                {p.billingCurrency === "CNY"
-                                  ? t("settings.usageProvCnyBadge", { type: p.providerType })
-                                  : `${p.providerType} · USD→¥`}
-                              </span>
-                              <span className={`usage-gcp-badge ${statusClass}`}>
-                                {statusLabel}
-                              </span>
-                            </div>
-                            <div className="usage-reset-sub">{metaText}</div>
-                          </div>
-                          <div className="usage-cost-hero-box">
-                            <div className="usage-label">
-                              {p.supportsLiveBalance
-                                ? t("settings.usageProvLiveRemLabel")
-                                : t("settings.usageProvEstRemLabel")}
-                            </div>
-                            <div className="usage-cost-primary">
-                              {p.remainingCny !== null ? formatCny(p.remainingCny) : "—"}
-                            </div>
-                          </div>
-                        </div>
-
-                        {!p.supportsLiveBalance &&
-                          p.remainingCny !== null &&
-                          p.remainingPct != null && (
-                            <div className="usage-gcp-progress-wrap">
-                              <div className="usage-progress-track">
-                                <div
-                                  className="usage-progress-fill"
-                                  style={{ width: `${Math.max(2, p.remainingPct)}%` }}
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                        {p.supportsLiveBalance && p.lastError && (
-                          <div className="usage-provider-error-banner">
-                            {t("settings.usageProvLastErrorPrefix", { error: p.lastError })}
-                            {p.remainingCny !== null ? t("settings.usageProvCachedSuffix") : ""}
-                          </div>
-                        )}
-
-                        <div className="usage-gcp-actions">
-                          {p.supportsLiveBalance ? (
-                            <>
-                              <button
-                                type="button"
-                                className="settings-pill-btn"
-                                disabled={isBusy}
-                                onClick={async () => {
-                                  setState((prev) => ({
-                                    providerRefreshingIds: {
-                                      ...prev.providerRefreshingIds,
-                                      [p.providerId]: true,
-                                    },
-                                  }));
-                                  try {
-                                    const res = await apiJson(
-                                      `/api/billing/providers/${encodeURIComponent(p.providerId)}/refresh`,
-                                      { method: "POST", body: "{}" }
-                                    );
-                                    setState((prev) => {
-                                      const next = { ...prev.providerRefreshingIds };
-                                      delete next[p.providerId];
-                                      return {
-                                        providerRefreshingIds: next,
-                                        providerBilling: res,
-                                      };
-                                    });
-                                    showToast(
-                                      res.ok
-                                        ? t("settings.usageProvRefreshedToast", { name: p.providerName })
-                                        : t("settings.usageProvRefreshFailToast", {
-                                            error: res.error || t("settings.usageCheckApiKeyFallback"),
-                                          })
-                                    );
-                                  } catch (err: any) {
-                                    setState((prev) => {
-                                      const next = { ...prev.providerRefreshingIds };
-                                      delete next[p.providerId];
-                                      return { providerRefreshingIds: next };
-                                    });
-                                    showToast(
-                                      t("settings.usageProvRefreshFailToast", {
-                                        error: err?.message || t("settings.networkErrorFallback"),
-                                      })
-                                    );
-                                  }
-                                }}
-                              >
-                                {isBusy ? t("settings.usageRefreshingBtn") : t("settings.usageRefreshNowBtn")}
-                              </button>
-                              <label className="usage-provider-schedule-wrap">
-                                <span>{t("settings.usageAutoRefreshLabel")}</span>
-                                <AppSelect
-                                  className="usage-provider-schedule-select"
-                                  aria-label={t("settings.usageAutoRefreshAria", { name: p.providerName })}
-                                  value={String(p.autoRefreshMinutes ?? 15)}
-                                  onChange={async (e) => {
-                                    const mins = Number(e.target.value);
-                                    try {
-                                      const res = await apiJson(
-                                        `/api/billing/providers/${encodeURIComponent(p.providerId)}/schedule`,
-                                        {
-                                          method: "PATCH",
-                                          body: JSON.stringify({ autoRefreshMinutes: mins }),
-                                        }
-                                      );
-                                      setState({ providerBilling: res });
-                                      showToast(
-                                        mins === 0
-                                          ? t("settings.usageScheduleOffToast", { name: p.providerName })
-                                          : t("settings.usageScheduleOnToast", { name: p.providerName, mins })
-                                      );
-                                    } catch (err: any) {
-                                      showToast(err?.message || t("settings.usageScheduleFailedToast"));
-                                    }
-                                  }}
-                                >
-                                  <option value="0">{t("settings.usageScheduleOffOpt")}</option>
-                                  <option value="5">{t("settings.usageScheduleMinOpt", { mins: 5 })}</option>
-                                  <option value="15">{t("settings.usageScheduleMinOpt", { mins: 15 })}</option>
-                                  <option value="30">{t("settings.usageScheduleMinOpt", { mins: 30 })}</option>
-                                  <option value="60">{t("settings.usageScheduleMinOpt", { mins: 60 })}</option>
-                                </AppSelect>
-                              </label>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="settings-pill-btn"
-                              onClick={() =>
-                                setState((prev) => {
-                                  const next = { ...prev.providerOpenCalibrationIds };
-                                  if (next[p.providerId]) delete next[p.providerId];
-                                  else next[p.providerId] = true;
-                                  return { providerOpenCalibrationIds: next };
-                                })
-                              }
-                            >
-                              {isCalOpen ? t("settings.usageCalCollapseBtn") : t("settings.usageCalOpenBtn")}
-                            </button>
-                          )}
-                        </div>
-
-                        {!p.supportsLiveBalance && isCalOpen && (
-                          <ProviderCalibrationForm provider={p} />
-                        )}
-                      </div>
-                    );
-                  })
-                )}
               </div>
 
               <div className="settings-group-label">{t("settings.usageByModelGroupTitle")}</div>
@@ -6995,52 +6635,6 @@ const SettingsModalBody = memo(function SettingsModalBody({
                   </div>
                 ) : (
                   byModel.map((m: any) => {
-                    const cnyRates =
-                      m.ratesCny ||
-                      (m.rates
-                        ? {
-                            inputPer1M:
-                              m.nativeCurrency === "CNY"
-                                ? m.rates.inputPer1M
-                                : m.rates.inputPer1M * CLIENT_USD_TO_CNY,
-                            cachedInputPer1M:
-                              typeof m.rates.cachedInputPer1M === "number"
-                                ? m.nativeCurrency === "CNY"
-                                  ? m.rates.cachedInputPer1M
-                                  : m.rates.cachedInputPer1M * CLIENT_USD_TO_CNY
-                                : undefined,
-                            outputPer1M:
-                              m.nativeCurrency === "CNY"
-                                ? m.rates.outputPer1M
-                                : m.rates.outputPer1M * CLIENT_USD_TO_CNY,
-                          }
-                        : null);
-                    const fmtRate = (v: number) => {
-                      const num = Number(v) || 0;
-                      if (num === 0) return "0";
-                      if (num < 1) return String(Number(num.toFixed(4)));
-                      return num.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
-                    };
-                    let rateText = "";
-                    if (cnyRates) {
-                      const inR = Number(cnyRates.inputPer1M) || 0;
-                      const cacheR =
-                        typeof cnyRates.cachedInputPer1M === "number"
-                          ? Number(cnyRates.cachedInputPer1M)
-                          : -1;
-                      const outR = Number(cnyRates.outputPer1M) || 0;
-                      const cacheRatePart =
-                        cacheR > 0 && cacheR < inR
-                          ? t("settings.usageModelCacheRatePart", { rate: fmtRate(cacheR) })
-                          : "";
-                      const offPeakPart = m.offPeakHalfPrice ? t("settings.usageModelOffPeakPart") : "";
-                      rateText = t("settings.usageModelRateLine", {
-                        inRate: fmtRate(inR),
-                        cacheRatePart,
-                        outRate: fmtRate(outR),
-                        offPeakPart,
-                      });
-                    }
                     const inpCount = Number(m.inputTokens) || 0;
                     const cachedCount = Number(m.cachedTokens) || 0;
                     const cacheHitPct = inpCount > 0 ? Math.round((cachedCount / inpCount) * 100) : 0;
@@ -7074,10 +6668,12 @@ const SettingsModalBody = memo(function SettingsModalBody({
                             />
                             <span className="usage-model-name">{m.label || m.model}</span>
                             <span className="usage-model-role">{displayRole}</span>
-                            <span className="usage-model-rate">{rateText}</span>
                           </div>
-                          <div className="usage-model-cost-col">
-                            <div className="usage-model-cost-usd">{formatCny(m.costCny)}</div>
+                          <div className="usage-model-token-col">
+                            <span className="usage-model-token-primary">
+                              {(Number(m.totalTokens) || 0).toLocaleString()} tok
+                            </span>
+                            <span className="usage-model-share">({m.sharePct || 0}%)</span>
                           </div>
                         </div>
                         <div className="usage-model-metrics">
@@ -7089,12 +6685,6 @@ const SettingsModalBody = memo(function SettingsModalBody({
                               count: (Number(m.outputTokens) || 0).toLocaleString(),
                             })}
                             {thoughtPart}
-                          </span>
-                          <span>
-                            {t("settings.usageModelTotalLine", {
-                              total: (Number(m.totalTokens) || 0).toLocaleString(),
-                              pct: m.sharePct || 0,
-                            })}
                           </span>
                         </div>
                         <div className="usage-mini-bar-track">
@@ -7137,7 +6727,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
                         {s.title || "Bot"}
                       </span>
                       <span className="usage-session-meta">
-                        {(Number(s.totalTokens) || 0).toLocaleString()} tok · {formatCny(s.costCny)}
+                        {(Number(s.totalTokens) || 0).toLocaleString()} tok
                       </span>
                     </div>
                   ))

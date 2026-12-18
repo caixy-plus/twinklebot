@@ -7,6 +7,8 @@ import {
   removeCloudAccount,
   setActiveAccount,
   buildWsUrlFromBase,
+  normalizeBaseUrl,
+  joinBaseUrlAndPath,
 } from "../src/shared/accounts-store.js";
 
 test("normalizeAccountsState always guarantees exactly one immutable local account", () => {
@@ -91,4 +93,56 @@ test("mobile mode (allowLocal=false) strips local account, avoids local fallback
   const afterRemove = removeCloudAccount(migrated, "cloud-1", mobileOpts);
   assert.equal(afterRemove.activeAccountId, "");
   assert.deepEqual(afterRemove.accounts, []);
+});
+
+test("normalizeBaseUrl, joinBaseUrlAndPath, and buildWsUrlFromBase support query-routed URLs while staying 100% compatible with pure paths", () => {
+  // 1. Pure paths produce exact backward-compatible output
+  assert.equal(normalizeBaseUrl("https://caixy.xin/geminibot"), "https://caixy.xin/geminibot");
+  assert.equal(normalizeBaseUrl("https://caixy.xin/twinklebot/"), "https://caixy.xin/twinklebot");
+  assert.equal(normalizeBaseUrl("https://caixy.xin/twinklebot/mac/"), "https://caixy.xin/twinklebot/mac");
+  assert.equal(normalizeBaseUrl("http://192.168.1.25:3230/"), "http://192.168.1.25:3230");
+
+  // 2. Routing query parameters are preserved; sensitive auth params & hash are stripped; trailing slashes normalized
+  assert.equal(
+    normalizeBaseUrl("https://caixy.xin/twinklebot?source=mac"),
+    "https://caixy.xin/twinklebot?source=mac"
+  );
+  assert.equal(
+    normalizeBaseUrl("https://caixy.xin/twinklebot/?source=mac&token=secret-123#frag"),
+    "https://caixy.xin/twinklebot?source=mac"
+  );
+  assert.equal(
+    normalizeBaseUrl("https://caixy.xin/twinklebot/?token=only-secret"),
+    "https://caixy.xin/twinklebot"
+  );
+
+  // 3. WebSocket URL placement: /ws sits on pathname before ?source=mac
+  assert.equal(buildWsUrlFromBase("https://caixy.xin/twinklebot"), "wss://caixy.xin/twinklebot/ws");
+  assert.equal(
+    buildWsUrlFromBase("https://caixy.xin/twinklebot?source=mac"),
+    "wss://caixy.xin/twinklebot/ws?source=mac"
+  );
+  assert.equal(
+    buildWsUrlFromBase("https://caixy.xin/twinklebot/?source=mac&token=secret"),
+    "wss://caixy.xin/twinklebot/ws?source=mac"
+  );
+
+  // 4. joinBaseUrlAndPath merges pathname & query params cleanly (request params override base routing params)
+  assert.equal(
+    joinBaseUrlAndPath("https://caixy.xin/twinklebot", "/api/system/health"),
+    "https://caixy.xin/twinklebot/api/system/health"
+  );
+  assert.equal(
+    joinBaseUrlAndPath("https://caixy.xin/twinklebot?source=mac", "/api/system/health"),
+    "https://caixy.xin/twinklebot/api/system/health?source=mac"
+  );
+  assert.equal(
+    joinBaseUrlAndPath("https://caixy.xin/twinklebot?source=mac", "/api/workspace/file?path=a.txt"),
+    "https://caixy.xin/twinklebot/api/workspace/file?source=mac&path=a.txt"
+  );
+  assert.equal(
+    joinBaseUrlAndPath("https://caixy.xin/twinklebot?source=mac", "/api/system/health?source=win"),
+    "https://caixy.xin/twinklebot/api/system/health?source=win"
+  );
+  assert.equal(joinBaseUrlAndPath("", "api/system/health"), "/api/system/health");
 });

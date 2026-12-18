@@ -537,7 +537,7 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       priority: "P1",
       featureTier: "F2",
       difficulty: "D2",
-      title: "用量与账单全链路：单轮预算护栏(maxTurnUsd)、DeepSeek 实时查余/全量刷新、定时周期、UI 手动校准(set/add/sub/clear)、单Bot明细与 /api/billing/gcp 迁移",
+      title: "用量与余额全链路：单轮预算护栏(maxTurnUsd)、DeepSeek 实时查余/全量刷新、定时周期、/api/billing/providers 校准、纯Token用量弹窗与供应商余额入口",
       module: "Usage & Billing",
     },
     async () => {
@@ -664,45 +664,37 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
         body: JSON.stringify({ routing: { smartRouter: true, mode: "balanced", maxTurnUsd: 0.5 } }),
       });
 
-      // 5. Open Usage modal in Chrome UI: exercise #usage-refresh-all-btn, schedule select, ProviderCalibrationForm UI & trace toggle both ways!
+      // 5. Open standalone Usage modal in Chrome UI: verify token-only display & trace toggle, then test DeepSeek balance refresh & schedule in Models pane
       await chrome!.navigate(ws.baseUrl);
       await chrome!.waitFor(`document.querySelector('#account-usage-pct')?.textContent?.includes('tok')`, 8000);
       await chrome!.click("#open-trace-drawer-row");
       await chrome!.waitFor(`!document.querySelector('#settings-modal-backdrop')?.hidden`, 6000);
       await chrome!.waitFor(`Boolean(document.querySelector('#usage-open-trace-btn'))`, 6000);
-
-      // Refresh all button & schedule dropdown
-      const hasRefreshAll = await chrome!.evalJs<boolean>(`!document.querySelector('#usage-refresh-all-btn')?.hidden`);
-      if (hasRefreshAll) {
-        await chrome!.click("#usage-refresh-all-btn");
-        await new Promise((r) => setTimeout(r, 200));
-      }
-      const hasSchedSel = await chrome!.evalJs<boolean>(`Boolean(document.querySelector('.usage-provider-schedule-select'))`);
-      if (hasSchedSel) {
-        await chrome!.selectOption(".usage-provider-schedule-select", "60");
-      }
-
-      // Open ProviderCalibrationForm UI on cal-prov card -> set 222 -> save!
-      await chrome!.waitFor(
-        `Boolean(document.querySelector('.usage-provider-card[data-provider-id="cal-prov"] button'))`,
-        6000
+      const usageUiOk = await chrome!.evalJs<boolean>(
+        `!document.querySelector('#usage-merged-balance-card') && !document.querySelector('#usage-total-cost-cny')`
       );
-      await chrome!.evalJs(`(() => {
-        const card = document.querySelector('.usage-provider-card[data-provider-id="cal-prov"]');
-        const btn = Array.from(card?.querySelectorAll('button') || []).find(b => b.textContent?.includes('设置') || b.textContent?.includes('校准'));
-        btn && btn.click();
-      })()`);
-      await chrome!.waitFor(`Boolean(document.querySelector('.usage-provider-card[data-provider-id="cal-prov"] .usage-gcp-calibrate-form'))`, 4000);
-      await chrome!.click('.usage-provider-card[data-provider-id="cal-prov"] [data-cal-mode="set"]');
-      await chrome!.fill('.usage-provider-card[data-provider-id="cal-prov"] .usage-gcp-calibrate-form input[type="number"]', "222");
-      await chrome!.click('.usage-provider-card[data-provider-id="cal-prov"] .usage-gcp-save-btn');
-      await chrome!.waitFor(`!document.querySelector('.usage-provider-card[data-provider-id="cal-prov"] .usage-gcp-calibrate-form')`, 4000);
+      assert.equal(usageUiOk, true);
 
       // Toggle single-bot trace view ON and BACK OFF!
       await chrome!.click("#usage-open-trace-btn");
       await chrome!.waitFor(`!document.querySelector('#usage-inline-trace-view')?.hidden`, 4000);
       await chrome!.click("#usage-open-trace-btn");
       await chrome!.waitFor(`document.querySelector('#usage-inline-trace-view')?.hidden`, 4000);
+      await chrome!.click("#close-settings-modal-btn");
+
+      // Open Settings -> Models pane: DeepSeek shows live balance refresh & schedule, while cal-prov (openai) does not
+      await chrome!.click("#account-menu-btn");
+      await chrome!.click('#account-popover [data-account-action="settings"]');
+      await chrome!.waitFor(`!document.querySelector('#settings-modal-backdrop')?.hidden`, 6000);
+      await chrome!.click('.settings-nav-item[data-settings-tab="models"]');
+      await chrome!.waitFor(`Boolean(document.querySelector('[data-provider-balance-refresh="e2e-primary"]'))`, 6000);
+      await chrome!.click('[data-provider-balance-refresh="e2e-primary"]');
+      await new Promise((r) => setTimeout(r, 200));
+      await chrome!.selectOption('[data-provider-balance-id="e2e-primary"] .usage-provider-schedule-select', "60");
+      const hasCalBal = await chrome!.evalJs<boolean>(
+        `Boolean(document.querySelector('[data-provider-balance-id="cal-prov"]'))`
+      );
+      assert.equal(hasCalBal, false);
       await chrome!.click("#close-settings-modal-btn");
     },
     { getChrome: () => chrome }
