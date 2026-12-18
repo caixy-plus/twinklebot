@@ -2,6 +2,11 @@
  * TwinkleBot 13 Astro/Geometric Mascot Shapes × 11 Colors & Group Cluster Avatar Renderer
  */
 
+import {
+  buildAvatarBadgeSpec,
+  type AvatarSvgNode,
+} from "./avatar-illustrations.js";
+
 export type MascotFaceKind = "visor" | "star" | "happy" | "focused";
 
 export interface BotShapeSpec {
@@ -151,10 +156,10 @@ export const BOT_COLORS = [
 export const BOT_SHAPES: BotShapeSpec[] = [
   {
     key: "blob",
-    label: "星灵",
+    label: "星灵播报",
     labelEn: "Astro",
-    keywords: ["星灵", "机甲", "默认", "主控", "圆", "astro", "bot", "default"],
-    // Primary TwinkleBot Astro-Visor Mascot: rounded squircle helmet + side ear-pods + top antenna orb
+    keywords: ["星灵", "播报", "喇叭", "机甲", "默认", "主控", "圆", "astro", "bot", "default"],
+    // Primary TwinkleBot Astro-Visor Mascot: space helmet bust + megaphone + star sparkle
     path:
       "M32 4.6C34.1 4.6 35.8 6.3 35.8 8.4C35.8 9.9 34.9 11.2 33.6 11.8V14.2H40.2C47.8 14.2 53.2 19.6 53.2 27.2V28.2H54.6C56.6 28.2 58.2 29.8 58.2 31.8V37.2C58.2 39.2 56.6 40.8 54.6 40.8H53.2V42.4C53.2 50 47.8 55.4 40.2 55.4H23.8C16.2 55.4 10.8 50 10.8 42.4V40.8H9.4C7.4 40.8 5.8 39.2 5.8 37.2V31.8C5.8 29.8 7.4 28.2 9.4 28.2H10.8V27.2C10.8 19.6 16.2 14.2 23.8 14.2H30.4V11.8C29.1 11.2 28.2 9.9 28.2 8.4C28.2 6.3 29.9 4.6 32 4.6Z",
     face: "visor",
@@ -162,9 +167,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "cloud",
-    label: "云灵",
+    label: "云朵小栖",
     labelEn: "Cloud",
-    keywords: ["云", "天气", "同步", "cloud", "sync"],
+    keywords: ["云", "鸟", "小栖", "天气", "同步", "cloud", "bird", "sync"],
     path:
       "M23.5 12.5C27.8 8.2 36.2 8.2 40.5 12.5C46.5 12 52.2 16.2 53.2 22C58 25.8 58.8 33 55.2 38.2C57.2 44.2 53.8 50.8 47.6 52.8C43.2 56.8 36.4 57.2 32 55C27.6 57.2 20.8 56.8 16.4 52.8C10.2 50.8 6.8 44.2 8.8 38.2C5.2 33 6 25.8 10.8 22C11.8 16.2 17.5 12 23.5 12.5Z",
     face: "happy",
@@ -172,10 +177,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "square",
-    label: "魔方",
-    labelEn: "Cube",
-    keywords: ["方", "盒", "块", "代码", "工程", "cube", "code", "dev"],
-    // Cyber module block with top tech crown notch & chamfered side tabs
+    label: "主机极客",
+    labelEn: "Server",
+    keywords: ["方", "盒", "主机", "服务器", "vps", "代码", "工程", "server", "cube", "code", "dev"],
     path:
       "M19.5 8.5H26.5L28.5 11H35.5L37.5 8.5H44.5C51.2 8.5 55.5 12.8 55.5 19.5V44.5C55.5 51.2 51.2 55.5 44.5 55.5H19.5C12.8 55.5 8.5 51.2 8.5 44.5V19.5C8.5 12.8 12.8 8.5 19.5 8.5Z",
     face: "visor",
@@ -183,10 +187,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "sparkle",
-    label: "双子星",
-    labelEn: "Gemini",
-    keywords: ["芒", "闪", "光", "双子", "spark", "gemini", "light"],
-    // Plump rounded 4-point Gemini star
+    label: "星愿精灵",
+    labelEn: "Starlight",
+    keywords: ["芒", "闪", "光", "双子", "星愿", "许愿", "spark", "starlight", "gemini", "light"],
     path:
       "M32 5.5C34.4 5.5 36.1 7.3 37.3 10.8C39.8 18.2 45.8 24.2 53.2 26.7C56.7 27.9 58.5 29.6 58.5 32C58.5 34.4 56.7 36.1 53.2 37.3C45.8 39.8 39.8 45.8 37.3 53.2C36.1 56.7 34.4 58.5 32 58.5C29.6 58.5 27.9 56.7 26.7 53.2C24.2 45.8 18.2 39.8 10.8 37.3C7.3 36.1 5.5 34.4 5.5 32C5.5 29.6 7.3 27.9 10.8 26.7C18.2 24.2 24.2 18.2 26.7 10.8C27.9 7.3 29.6 5.5 32 5.5Z",
     face: "star",
@@ -194,9 +197,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "clover",
-    label: "四叶灵",
-    labelEn: "Clover",
-    keywords: ["草", "叶", "幸运", "clover", "leaf"],
+    label: "书芽学者",
+    labelEn: "Scholar",
+    keywords: ["草", "叶", "书", "博客", "文档", "阅读", "写作", "scholar", "book", "blog", "clover", "leaf"],
     path:
       "M32 7C38.6 7 43.8 11.8 44.4 18.2C50.8 18.8 55.6 24 55.6 30.6C55.6 34.2 54.1 37.4 51.6 39.6C54.1 41.8 55.6 45 55.6 48.6C55.6 54.2 51 57 45.2 57C40.4 57 35.6 54.6 32 51.2C28.4 54.6 23.6 57 18.8 57C13 57 8.4 54.2 8.4 48.6C8.4 45 9.9 41.8 12.4 39.6C9.9 37.4 8.4 34.2 8.4 30.6C8.4 24 13.2 18.8 19.6 18.2C20.2 11.8 25.4 7 32 7Z",
     face: "happy",
@@ -204,9 +207,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "heart",
-    label: "暖心核",
-    labelEn: "Heart",
-    keywords: ["心", "爱", "关怀", "heart", "care", "love"],
+    label: "耳麦管家",
+    labelEn: "Support",
+    keywords: ["心", "耳麦", "耳机", "客服", "对话", "关怀", "support", "headset", "heart", "care"],
     path:
       "M32 55.5C28.6 55.5 9.2 42.8 7.6 25.8C6.4 14.6 14.4 8.2 22.4 8.2C26.9 8.2 30.2 10.6 32 13.8C33.8 10.6 37.1 8.2 41.6 8.2C49.6 8.2 57.6 14.6 56.4 25.8C54.8 42.8 35.4 55.5 32 55.5Z",
     face: "happy",
@@ -214,9 +217,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "flower",
-    label: "向阳花",
-    labelEn: "Blossom",
-    keywords: ["花", "设计", "创意", "flower", "design", "creative"],
+    label: "星天线管家",
+    labelEn: "Tidy",
+    keywords: ["花", "清理", "扫地", "整理", "设计", "创意", "tidy", "clean", "flower", "design"],
     path:
       "M32 6.5C36.8 6.5 40.4 9.8 41 14.2C45.2 12.2 50.2 14.2 52.6 18.2C55 22.2 53.6 27.2 50 30.2C53.8 32.8 55.2 37.8 52.8 42C50.4 46 45.4 47.6 41 45.8C40.4 50.5 36.8 54.5 32 54.5C27.2 54.5 23.6 50.5 23 45.8C18.6 47.6 13.6 46 11.2 42C8.8 37.8 10.2 32.8 14 30.2C10.4 27.2 9 22.2 11.4 18.2C13.8 14.2 18.8 12.2 23 14.2C23.6 9.8 27.2 6.5 32 6.5Z",
     face: "happy",
@@ -224,9 +227,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "teardrop",
-    label: "灵火滴",
-    labelEn: "Flame",
-    keywords: ["水", "滴", "火", "灵感", "flame", "drop", "idea"],
+    label: "便签勋章",
+    labelEn: "Memo",
+    keywords: ["水", "滴", "便签", "笔记", "剪藏", "勋章", "灵感", "memo", "note", "klip", "medal"],
     path:
       "M32 6.8C35.8 6.8 53.5 23.2 53.5 37.8C53.5 49.4 44.2 56.8 32 56.8C19.8 56.8 10.5 49.4 10.5 37.8C10.5 23.2 28.2 6.8 32 6.8Z",
     face: "star",
@@ -234,9 +237,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "tablet",
-    label: "护盾舱",
+    label: "星际舱员",
     labelEn: "Pod",
-    keywords: ["胶囊", "屏", "盾", "终端", "pod", "terminal", "screen"],
+    keywords: ["胶囊", "屏", "舱", "终端", "pod", "terminal", "screen"],
     path:
       "M19 12H45C52.2 12 57.5 18.2 57.5 32C57.5 45.8 52.2 52 45 52H19C11.8 52 6.5 45.8 6.5 32C6.5 18.2 11.8 12 19 12Z",
     face: "visor",
@@ -244,10 +247,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "wedge",
-    label: "灵狐",
+    label: "灵狐萌友",
     labelEn: "Fox",
     keywords: ["三角", "狐", "猫", "敏捷", "fox", "cat", "agile"],
-    // Cyber-fox / cat-ear bot silhouette instead of plain wedge
     path:
       "M14.5 9.5C17.2 9.5 22.5 13.5 25.8 17.2H38.2C41.5 13.5 46.8 9.5 49.5 9.5C52.2 9.5 53.8 11.8 53.8 15.5V36.5C53.8 48.2 45 55.5 32 55.5C19 55.5 10.2 48.2 10.2 36.5V15.5C10.2 11.8 11.8 9.5 14.5 9.5Z",
     face: "focused",
@@ -255,9 +257,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "house",
-    label: "守护堡",
-    labelEn: "Fortress",
-    keywords: ["房", "家", "屋", "管家", "安全", "home", "steward", "security"],
+    label: "护卫管家",
+    labelEn: "Guardian",
+    keywords: ["房", "家", "屋", "护卫", "管家", "安全", "home", "guardian", "steward", "security"],
     path:
       "M32 7.5C34.2 7.5 36.2 8.4 38 9.8L52.5 21.5C55 23.6 56 26.2 56 29.8V45.5C56 51.5 51.8 55.5 45.8 55.5H18.2C12.2 55.5 8 51.5 8 45.5V29.8C8 26.2 9 23.6 11.5 21.5L26 9.8C27.8 8.4 29.8 7.5 32 7.5Z",
     face: "focused",
@@ -265,9 +267,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "star",
-    label: "五芒星",
-    labelEn: "Star",
-    keywords: ["星", "五角星", "精选", "star"],
+    label: "星帽画师",
+    labelEn: "Muse",
+    keywords: ["星", "画师", "魔法", "精选", "muse", "star", "art"],
     path:
       "M32 6.8C34.2 6.8 35.8 8.2 37 11L40.8 19.8L50.4 20.8C53.4 21.1 55 22.8 55 25C55 26.6 54.1 28.1 52 30L44.8 36.4L46.9 45.8C47.6 48.8 46.6 51 44.4 52.2C42.6 53.1 40.6 52.8 38.2 51.4L32 47.6L25.8 51.4C23.4 52.8 21.4 53.1 19.6 52.2C17.4 51 16.4 48.8 17.1 45.8L19.2 36.4L12 30C9.9 28.1 9 26.6 9 25C9 22.8 10.6 21.1 13.6 20.8L23.2 19.8L27 11C28.2 8.2 29.8 6.8 32 6.8Z",
     face: "star",
@@ -275,9 +277,9 @@ export const BOT_SHAPES: BotShapeSpec[] = [
   },
   {
     key: "hex",
-    label: "晶核盾",
-    labelEn: "Hex",
-    keywords: ["六边", "宝石", "机械", "运维", "hex", "ops"],
+    label: "晶核机甲",
+    labelEn: "Crystal",
+    keywords: ["六边", "宝石", "晶核", "机械", "运维", "crystal", "hex", "ops"],
     path:
       "M28.2 7.8C30.6 6.5 33.4 6.5 35.8 7.8L50.8 16.4C53.2 17.8 54.6 20.2 54.6 23V41C54.6 43.8 53.2 46.2 50.8 47.6L35.8 56.2C33.4 57.5 30.6 57.5 28.2 56.2L13.2 47.6C10.8 46.2 9.4 43.8 9.4 41V23C9.4 20.2 10.8 17.8 13.2 16.4L28.2 7.8Z",
     face: "visor",
@@ -742,27 +744,144 @@ export function getMascotFaceElements(
   }
 }
 
+let domSvgUidCounter = 0;
+
+function createDomSvgNode(ns: string, spec: AvatarSvgNode): Element {
+  const el = document.createElementNS(ns, spec.tag);
+  for (const [k, v] of Object.entries(spec.attrs)) {
+    el.setAttribute(k, v);
+  }
+  if (spec.children) {
+    for (const child of spec.children) {
+      el.appendChild(createDomSvgNode(ns, child));
+    }
+  }
+  return el;
+}
+
+function createDomGradient(
+  ns: string,
+  tag: "linearGradient" | "radialGradient",
+  attrs: Record<string, string>,
+  stops: Array<{ offset: string; color: string; opacity?: string }>
+): Element {
+  const grad = document.createElementNS(ns, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    grad.setAttribute(k, v);
+  }
+  for (const stop of stops) {
+    const s = document.createElementNS(ns, "stop");
+    s.setAttribute("offset", stop.offset);
+    s.setAttribute("stop-color", stop.color);
+    if (stop.opacity !== undefined) s.setAttribute("stop-opacity", stop.opacity);
+    grad.appendChild(s);
+  }
+  return grad;
+}
+
 export function createMascotSvg(shapeKey = "blob", colorKey = "black", customColor?: string | null) {
   const shape = BOT_SHAPES.find((s) => s.key === shapeKey) || BOT_SHAPES[0];
   const color = getResolvedColorMeta(colorKey, customColor);
+  const uid = `tbavd${++domSvgUidCounter}`;
+  const spec = buildAvatarBadgeSpec(
+    shape.key,
+    colorKey,
+    customColor,
+    color.bright || "#616c96",
+    uid
+  );
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 64 64");
+  svg.setAttribute("viewBox", "0 0 128 128");
   svg.setAttribute("aria-hidden", "true");
 
-  const body = document.createElementNS(ns, "path");
-  body.setAttribute("d", shape.path);
-  body.setAttribute("fill", color.bright || "");
-  svg.appendChild(body);
+  const defs = document.createElementNS(ns, "defs");
+  const clip = document.createElementNS(ns, "clipPath");
+  clip.setAttribute("id", spec.clipId);
+  const clipCircle = document.createElementNS(ns, "circle");
+  clipCircle.setAttribute("cx", "64");
+  clipCircle.setAttribute("cy", "64");
+  clipCircle.setAttribute("r", "63.5");
+  clip.appendChild(clipCircle);
+  defs.appendChild(clip);
 
-  for (const elSpec of getMascotFaceElements(shape, color.eye || "#ffffff")) {
-    const node = document.createElementNS(ns, elSpec.tag);
-    for (const [k, v] of Object.entries(elSpec.attrs)) {
-      node.setAttribute(k, v);
-    }
-    svg.appendChild(node);
+  defs.appendChild(
+    createDomGradient(
+      ns,
+      "linearGradient",
+      { id: spec.bgGradId, x1: "14%", y1: "8%", x2: "86%", y2: "92%" },
+      [
+        { offset: "0%", color: spec.palette.bgLight },
+        { offset: "48%", color: spec.palette.bgMid },
+        { offset: "100%", color: spec.palette.bgDeep },
+      ]
+    )
+  );
+  defs.appendChild(
+    createDomGradient(
+      ns,
+      "radialGradient",
+      { id: spec.glowGradId, cx: "32%", cy: "26%", r: "60%" },
+      [
+        { offset: "0%", color: "#FFFFFF", opacity: "0.42" },
+        { offset: "100%", color: "#FFFFFF", opacity: "0" },
+      ]
+    )
+  );
+  defs.appendChild(
+    createDomGradient(
+      ns,
+      "linearGradient",
+      { id: spec.bodyGradId, x1: "25%", y1: "10%", x2: "75%", y2: "95%" },
+      [
+        { offset: "0%", color: "#FFFFFF" },
+        { offset: "100%", color: "#EAEFF9" },
+      ]
+    )
+  );
+  defs.appendChild(
+    createDomGradient(
+      ns,
+      "linearGradient",
+      { id: spec.creamGradId, x1: "20%", y1: "10%", x2: "80%", y2: "95%" },
+      [
+        { offset: "0%", color: "#FFFDF6" },
+        { offset: "100%", color: "#F7E5C8" },
+      ]
+    )
+  );
+  defs.appendChild(
+    createDomGradient(
+      ns,
+      "linearGradient",
+      { id: spec.accentGradId, x1: "15%", y1: "10%", x2: "85%", y2: "90%" },
+      [
+        { offset: "0%", color: spec.palette.accent },
+        { offset: "100%", color: spec.palette.accentDeep },
+      ]
+    )
+  );
+  svg.appendChild(defs);
+
+  // Solid base circle (preserves customColor fill token)
+  const baseCircle = document.createElementNS(ns, "circle");
+  baseCircle.setAttribute("cx", "64");
+  baseCircle.setAttribute("cy", "64");
+  baseCircle.setAttribute("r", "64");
+  baseCircle.setAttribute("fill", spec.baseFill);
+  svg.appendChild(baseCircle);
+
+  const clipped = document.createElementNS(ns, "g");
+  clipped.setAttribute("clip-path", `url(#${spec.clipId})`);
+  for (const bgNode of spec.bgNodes) {
+    clipped.appendChild(createDomSvgNode(ns, bgNode));
   }
+  for (const charNode of spec.characterNodes) {
+    clipped.appendChild(createDomSvgNode(ns, charNode));
+  }
+  svg.appendChild(clipped);
 
+  svg.appendChild(createDomSvgNode(ns, spec.rimNode));
   return svg;
 }
 

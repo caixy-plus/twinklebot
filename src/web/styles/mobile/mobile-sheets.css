@@ -665,8 +665,10 @@
 }
 
 .mobile-shape-btn svg {
-  width: 32px;
-  height: 32px;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  display: block;
 }
 
 .mobile-shape-btn.is-active {

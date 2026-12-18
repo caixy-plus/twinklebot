@@ -192,7 +192,7 @@
   border-color: var(--text-primary);
   background: var(--bg-card);
 }
-.avatar-shape-btn svg { width: 30px; height: 30px; }
+.avatar-shape-btn svg { width: 36px; height: 36px; border-radius: 999px; display: block; }
 
 .avatar-colors-grid {
   display: grid;

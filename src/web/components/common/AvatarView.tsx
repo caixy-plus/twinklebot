@@ -1,20 +1,59 @@
+import { useId } from "react";
+import {
+  buildAvatarBadgeSpec,
+  type AvatarSvgNode,
+} from "../../avatar-illustrations.js";
 import {
   BOT_SHAPES,
-  getMascotFaceElements,
   getResolvedColorMeta,
   resolveBotAvatar,
 } from "../../avatars.js";
 
+const SVG_ATTR_MAP: Record<string, string> = {
+  "fill-opacity": "fillOpacity",
+  "stroke-opacity": "strokeOpacity",
+  "stroke-width": "strokeWidth",
+  "stroke-linecap": "strokeLinecap",
+  "stroke-linejoin": "strokeLinejoin",
+  "stroke-dasharray": "strokeDasharray",
+  "stop-color": "stopColor",
+  "stop-opacity": "stopOpacity",
+  "clip-path": "clipPath",
+  "gradient-units": "gradientUnits",
+};
+
 function toReactSvgProps(attrs: Record<string, string>) {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(attrs)) {
-    if (k === "fill-opacity") out.fillOpacity = v;
-    else if (k === "stroke-width") out.strokeWidth = v;
-    else if (k === "stroke-linecap") out.strokeLinecap = v;
-    else if (k === "stroke-linejoin") out.strokeLinejoin = v;
-    else out[k] = v;
+    out[SVG_ATTR_MAP[k] || k] = v;
   }
   return out;
+}
+
+function renderSvgNode(node: AvatarSvgNode, key: number | string) {
+  const props = toReactSvgProps(node.attrs);
+  const children = node.children?.map((child, idx) => renderSvgNode(child, idx));
+  switch (node.tag) {
+    case "g":
+      return (
+        <g key={key} {...props}>
+          {children}
+        </g>
+      );
+    case "circle":
+      return <circle key={key} {...props} />;
+    case "rect":
+      return <rect key={key} {...props} />;
+    case "ellipse":
+      return <ellipse key={key} {...props} />;
+    case "line":
+      return <line key={key} {...props} />;
+    case "polygon":
+      return <polygon key={key} {...props} />;
+    case "path":
+    default:
+      return <path key={key} {...props} />;
+  }
 }
 
 export function MascotSvg({
@@ -26,19 +65,56 @@ export function MascotSvg({
   colorKey?: string;
   customColor?: string | null;
 }) {
+  const rawId = useId();
   const shape = BOT_SHAPES.find((s) => s.key === shapeKey) || BOT_SHAPES[0];
   const color = getResolvedColorMeta(colorKey, customColor);
-  const faceNodes = getMascotFaceElements(shape, color.eye || "#ffffff");
+  const colorTag = (customColor || colorKey || "black").replace(/[^a-zA-Z0-9_-]/g, "");
+  const uid = `tbav-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}-${shape.key}-${colorTag}`;
+  const spec = buildAvatarBadgeSpec(
+    shape.key,
+    colorKey,
+    customColor,
+    color.bright || "#616c96",
+    uid
+  );
 
   return (
-    <svg viewBox="0 0 64 64" aria-hidden="true">
-      <path d={shape.path} fill={color.bright || ""} />
-      {faceNodes.map((el, idx) => {
-        const props = toReactSvgProps(el.attrs);
-        if (el.tag === "rect") return <rect key={idx} {...props} />;
-        if (el.tag === "circle") return <circle key={idx} {...props} />;
-        return <path key={idx} {...props} />;
-      })}
+    <svg viewBox="0 0 128 128" aria-hidden="true">
+      <defs>
+        <clipPath id={spec.clipId}>
+          <circle cx="64" cy="64" r="63.5" />
+        </clipPath>
+        <linearGradient id={spec.bgGradId} x1="14%" y1="8%" x2="86%" y2="92%">
+          <stop offset="0%" stopColor={spec.palette.bgLight} />
+          <stop offset="48%" stopColor={spec.palette.bgMid} />
+          <stop offset="100%" stopColor={spec.palette.bgDeep} />
+        </linearGradient>
+        <radialGradient id={spec.glowGradId} cx="32%" cy="26%" r="60%">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={spec.bodyGradId} x1="25%" y1="10%" x2="75%" y2="95%">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#EAEFF9" />
+        </linearGradient>
+        <linearGradient id={spec.creamGradId} x1="20%" y1="10%" x2="80%" y2="95%">
+          <stop offset="0%" stopColor="#FFFDF6" />
+          <stop offset="100%" stopColor="#F7E5C8" />
+        </linearGradient>
+        <linearGradient id={spec.accentGradId} x1="15%" y1="10%" x2="85%" y2="90%">
+          <stop offset="0%" stopColor={spec.palette.accent} />
+          <stop offset="100%" stopColor={spec.palette.accentDeep} />
+        </linearGradient>
+      </defs>
+
+      <circle cx="64" cy="64" r="64" fill={spec.baseFill} />
+
+      <g clipPath={`url(#${spec.clipId})`}>
+        {spec.bgNodes.map((n, idx) => renderSvgNode(n, `bg-${idx}`))}
+        {spec.characterNodes.map((n, idx) => renderSvgNode(n, `ch-${idx}`))}
+      </g>
+
+      {renderSvgNode(spec.rimNode, "rim")}
     </svg>
   );
 }

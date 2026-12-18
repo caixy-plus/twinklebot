@@ -94,4 +94,64 @@ test("resolveBotAvatar and AvatarNode SSR preserve customColor and imageDataUrl"
     customColor: "#e64980",
   });
   assert.ok(mascotHtml.includes('fill="#e64980"'));
+  assert.ok(mascotHtml.includes('viewBox="0 0 128 128"'));
+  assert.ok(mascotHtml.includes("<defs>"));
+  assert.ok(mascotHtml.includes("<clipPath"));
+  assert.ok(mascotHtml.includes("<linearGradient"));
+  assert.ok(mascotHtml.includes("<radialGradient"));
+});
+
+test("All 13 kawaii medallion shapes render cleanly with unique defs IDs and palette stops", async () => {
+  const { BOT_SHAPES, BOT_COLORS } = await import("../src/web/avatars.js");
+  const { resolveAvatarIllustrationPalette } = await import("../src/web/avatar-illustrations.js");
+
+  for (const shape of BOT_SHAPES) {
+    const html = ssr.renderMascotToStaticMarkup({
+      shapeKey: shape.key,
+      colorKey: "violet",
+    });
+    assert.ok(html.includes('viewBox="0 0 128 128"'), `Shape ${shape.key} missing 128x128 viewBox`);
+    assert.ok(html.includes("<clipPath"), `Shape ${shape.key} missing clipPath`);
+    assert.ok(html.includes("<linearGradient"), `Shape ${shape.key} missing linearGradient`);
+    assert.ok(html.includes("<radialGradient"), `Shape ${shape.key} missing radialGradient`);
+  }
+
+  for (const color of BOT_COLORS) {
+    const pal = resolveAvatarIllustrationPalette(color.key, null);
+    for (const hex of [pal.bgLight, pal.bgMid, pal.bgDeep, pal.outfit, pal.ink, pal.accent]) {
+      assert.match(hex, /^#[0-9a-f]{6}$/i, `Preset ${color.key} stop ${hex} must be valid hex`);
+    }
+  }
+
+  const customPal = resolveAvatarIllustrationPalette("blue", "#12b886");
+  for (const hex of [customPal.bgLight, customPal.bgMid, customPal.bgDeep, customPal.outfit, customPal.ink]) {
+    assert.match(hex, /^#[0-9a-f]{6}$/i, `Custom stop ${hex} must be valid hex`);
+  }
+
+  const appHtml = ssr.renderAppToStaticMarkup({
+    sessions: [
+      {
+        id: "bot-a",
+        title: "Alpha",
+        type: "single",
+        status: "idle",
+        avatar: { shape: "blob", color: "violet" },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        id: "bot-b",
+        title: "Beta",
+        type: "single",
+        status: "idle",
+        avatar: { shape: "clover", color: "green" },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+    activeSessionId: "bot-a",
+  });
+  const clipIds = [...appHtml.matchAll(/<clipPath id="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(clipIds.length >= 2, `Expected multiple clipPath IDs, got ${clipIds.length}`);
+  assert.equal(new Set(clipIds).size, clipIds.length, "All clipPath IDs must be unique in one tree");
 });
