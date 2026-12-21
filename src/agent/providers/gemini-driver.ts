@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import type {
   ImageGenerationResult,
+  ModelRetryInfo,
   ModelTurnResult,
   TokenUsage,
 } from "../../shared/config.js";
@@ -9,6 +10,7 @@ import {
   isPermanentModelError,
   markModelUnavailable,
 } from "../router.js";
+import { executeWithTransientRetry } from "./transport-errors.js";
 
 export function extractInteractionSteps(res: any): any[] {
   if (Array.isArray(res?.steps) && res.steps.length > 0) return res.steps;
@@ -656,6 +658,7 @@ export interface CreateGeminiDriverOptions {
   baseUrl?: string;
   client?: any;
   timeoutMs?: number;
+  retryDelaysMs?: readonly number[];
 }
 
 export function createGeminiDriver({
@@ -666,6 +669,7 @@ export function createGeminiDriver({
   baseUrl,
   client,
   timeoutMs = 15000,
+  retryDelaysMs,
 }: CreateGeminiDriverOptions = {}) {
   // Explicitly pass vertexai: false whenever Vertex AI is not authorized so
   // @google/genai cannot silently pick up GOOGLE_GENAI_USE_VERTEXAI from process.env
@@ -715,6 +719,7 @@ export function createGeminiDriver({
       tools,
       input,
       signal,
+      onRetry,
     }: {
       model: string;
       fallbackModel?: string;
@@ -725,6 +730,7 @@ export function createGeminiDriver({
       tools?: any[];
       input: any;
       signal?: AbortSignal;
+      onRetry?: (info: ModelRetryInfo) => void;
     }): Promise<ModelTurnResult> {
       const normalizedThinking = String(thinkingLevel || "low").trim().toLowerCase();
       const disableThinkingSummaries =
@@ -838,10 +844,17 @@ export function createGeminiDriver({
       let usedModel = model;
       let invocation: { res: any; usage: TokenUsage };
       try {
-        invocation = await invokeWithRecovery(
+        invocation = await executeWithTransientRetry({
+          run: () =>
+            invokeWithRecovery(model, hasDistinctFallback ? effectiveTimeoutMs : 0),
+          maxRetries: 4,
+          signal,
+          failFastOnModelUnavailable: hasDistinctFallback,
+          isModelUnavailable: isModelUnavailableError,
+          retryDelaysMs,
           model,
-          hasDistinctFallback ? effectiveTimeoutMs : 0
-        );
+          onRetry,
+        });
       } catch (err) {
         if (signal?.aborted) {
           throw err;
@@ -855,7 +868,15 @@ export function createGeminiDriver({
             permanent: isPermanentModelError(err),
           });
           usedModel = fallbackModel;
-          invocation = await invokeWithRecovery(fallbackModel, 0);
+          invocation = await executeWithTransientRetry({
+            run: () => invokeWithRecovery(fallbackModel, 0),
+            maxRetries: 2,
+            signal,
+            failFastOnModelUnavailable: false,
+            retryDelaysMs,
+            model: fallbackModel,
+            onRetry,
+          });
         } else {
           throw err;
         }

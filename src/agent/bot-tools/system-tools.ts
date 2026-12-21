@@ -178,8 +178,69 @@ export async function handleSystemBotTool(
         category: normalizeMemoryCategory(m?.category),
         enabled: m.enabled !== false,
         ...(typeof m?.source === "string" && m.source ? { source: m.source } : {}),
+        ...(typeof m?.reason === "string" && m.reason ? { reason: m.reason } : {}),
         ...(scopeTag ? { scope: scopeTag } : {}),
       });
+
+      const EXPLICIT_MEMORY_GOVERNANCE_RE =
+        /(整理|清理|合并|去重|删除|移除|修改|更新|编辑|覆盖|重写|恢复|治理|记忆|规则|consolidat|clean|merge|dedup|delete|remove|update|edit|memor(?:y|ies)|rule)/i;
+
+      const evaluateMemoryWriteGate = async (
+        writeAction: "save" | "patch" | "replace_all"
+      ): Promise<{
+        allowed: boolean;
+        effectiveTrigger: "explicit" | "auto";
+        blockedResult?: Record<string, any>;
+      }> => {
+        const memorySettings = normalizeMemorySettings(settings.memorySettings);
+        const turnUserText = typeof ctx.userText === "string" ? ctx.userText.trim() : "";
+        const recentContextExcerpt =
+          typeof ctx.recentContextExcerpt === "string" ? ctx.recentContextExcerpt.trim() : "";
+        const skippedResult = () => ({
+          ok: false,
+          skipped: true,
+          reason: "auto_memory_disabled",
+          error:
+            "当前自动记忆策略为「仅明确要求时记住」，未检测到明确记住或整理指令，已跳过本次自动写入。如需保存，请明确说「记住/写入记忆」，或在「设置 → 通用 → 全局记忆」切换为「严格自动提炼」。",
+        });
+
+        if (args.trigger === "auto") {
+          if (memorySettings.autoMode === "explicit_only") {
+            return { allowed: false, effectiveTrigger: "auto", blockedResult: skippedResult() };
+          }
+          return { allowed: true, effectiveTrigger: "auto" };
+        }
+
+        const layer1Explicit =
+          turnUserText.length === 0 ||
+          isExplicitMemoryTurn(turnUserText, recentContextExcerpt) ||
+          (writeAction !== "save" && EXPLICIT_MEMORY_GOVERNANCE_RE.test(turnUserText));
+
+        let effectiveTrigger: "explicit" | "auto";
+        if (layer1Explicit) {
+          effectiveTrigger = "explicit";
+        } else if (
+          (args.trigger === "explicit" || writeAction !== "save") &&
+          memorySettings.autoMode === "explicit_only" &&
+          ctx.model &&
+          typeof ctx.model.summarizeTurn === "function"
+        ) {
+          const semanticExplicit = await classifyExplicitMemoryIntentWithModel({
+            model: ctx.model,
+            userText: turnUserText,
+            recentContextExcerpt,
+            config: ctx.config || {},
+          });
+          effectiveTrigger = semanticExplicit ? "explicit" : "auto";
+        } else {
+          effectiveTrigger = "auto";
+        }
+
+        if (effectiveTrigger === "auto" && memorySettings.autoMode === "explicit_only") {
+          return { allowed: false, effectiveTrigger: "auto", blockedResult: skippedResult() };
+        }
+        return { allowed: true, effectiveTrigger };
+      };
 
       const findInList = (list: any[], query: unknown) => {
         const needle = String(query || "").trim().toLowerCase();
@@ -379,6 +440,10 @@ export async function handleSystemBotTool(
             error: "patch 需要提供 ops（至少包含 merges / removals / recategorizations / updates 之一）",
           };
         }
+        const patchGate = await evaluateMemoryWriteGate("patch");
+        if (!patchGate.allowed) {
+          return patchGate.blockedResult;
+        }
         const targetScope: "bot" | "global" =
           args.scope === "global" ? "global" : botSession ? "bot" : "global";
         const prevList = targetScope === "bot" ? botList : globalList;
@@ -434,6 +499,10 @@ export async function handleSystemBotTool(
       if (action === "replace_all") {
         if (!Array.isArray(args.memories)) {
           return { ok: false, error: "replace_all 需要提供完整的 memories 数组" };
+        }
+        const replaceGate = await evaluateMemoryWriteGate("replace_all");
+        if (!replaceGate.allowed) {
+          return replaceGate.blockedResult;
         }
         const targetScope: "bot" | "global" =
           args.scope === "global" ? "global" : botSession ? "bot" : "global";
@@ -512,45 +581,18 @@ export async function handleSystemBotTool(
                 : "global";
         const activeList = targetScope === "bot" ? botList : globalList;
 
-        // Two-layer explicit verification:
-        // 1) Fast deterministic check (turn text + recent context confirmation)
-        // 2) Lightweight semantic classifier when explicit_only + LLM passed trigger='explicit' on colloquial/indirect phrasing
-        const turnUserText = typeof ctx.userText === "string" ? ctx.userText.trim() : "";
-        const recentContextExcerpt =
-          typeof ctx.recentContextExcerpt === "string" ? ctx.recentContextExcerpt.trim() : "";
-        const memorySettings = normalizeMemorySettings(settings.memorySettings);
-        const layer1Explicit =
-          turnUserText.length === 0 || isExplicitMemoryTurn(turnUserText, recentContextExcerpt);
-
-        let effectiveTrigger: "explicit" | "auto";
-        if (args.trigger === "auto") {
-          effectiveTrigger = "auto";
-        } else if (layer1Explicit) {
-          effectiveTrigger = "explicit";
-        } else if (
-          args.trigger === "explicit" &&
-          memorySettings.autoMode === "explicit_only" &&
-          ctx.model &&
-          typeof ctx.model.summarizeTurn === "function"
-        ) {
-          const semanticExplicit = await classifyExplicitMemoryIntentWithModel({
-            model: ctx.model,
-            userText: turnUserText,
-            recentContextExcerpt,
-            config: ctx.config || {},
-          });
-          effectiveTrigger = semanticExplicit ? "explicit" : "auto";
-        } else {
-          effectiveTrigger = "auto";
+        const saveGate = await evaluateMemoryWriteGate("save");
+        if (!saveGate.allowed) {
+          return saveGate.blockedResult;
         }
-        if (effectiveTrigger === "auto" && memorySettings.autoMode === "explicit_only") {
-          return {
-            ok: false,
-            skipped: true,
-            reason: "auto_memory_disabled",
-            error: "当前已设为仅明确要求时记住，已跳过自动保存。",
-          };
-        }
+        const effectiveTrigger = saveGate.effectiveTrigger;
+        const rawReason =
+          typeof args.reason === "string"
+            ? args.reason.replace(/\s+/g, " ").trim().slice(0, 120)
+            : "";
+        const resolvedReason =
+          rawReason ||
+          (effectiveTrigger === "explicit" ? "用户明确要求记住" : "自动提炼长期偏好");
         const rawName =
           String(args.name || "").trim() ||
           rawContent.replace(/\s+/g, " ").slice(0, 18);
@@ -626,6 +668,7 @@ export async function handleSystemBotTool(
             category: nextCategory || normalizeMemoryCategory(prev?.category),
             enabled: args.enabled !== undefined ? Boolean(args.enabled) : prev.enabled !== false,
             ...(effectiveTrigger === "explicit" ? { source: "explicit" } : {}),
+            reason: rawReason || prev?.reason || resolvedReason,
             updatedAt: new Date().toISOString(),
           };
           activeList[resolvedTargetIdx] = savedItem;
@@ -638,6 +681,7 @@ export async function handleSystemBotTool(
             category: nextCategory || "general",
             enabled: args.enabled !== false,
             source: effectiveTrigger,
+            reason: resolvedReason,
             updatedAt: new Date().toISOString(),
           };
           activeList.unshift(savedItem);

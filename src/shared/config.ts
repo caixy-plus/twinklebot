@@ -147,6 +147,14 @@ export interface ModelStreamProgress {
   toolArgChars: number;
 }
 
+export interface ModelRetryInfo {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  model: string;
+  error: string;
+}
+
 export interface ModelTurnResult {
   thoughts?: string[];
   text?: string;

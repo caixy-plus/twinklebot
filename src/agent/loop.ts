@@ -28,7 +28,14 @@ import { isMcpToolName, parseMcpFunctionName } from "../lib/mcp-client.js";
 import { createMobileAutomationAdb } from "../lib/mobile-automation-adb.js";
 import { createMobileAutomationActivity, readMobileMcpDevices } from "../lib/mobile-automation-activity.js";
 import { normalizeMemorySettings } from "../shared/entities.js";
-import { normalizeTaskProgressSteps, taskProgressLabel, type TaskProgressStep } from "../shared/task-progress.js";
+import {
+  extractLatestTaskListFromHistory,
+  formatResumeTaskChecklistNotice,
+  hasIncompleteTaskSteps,
+  normalizeTaskProgressSteps,
+  taskProgressLabel,
+  type TaskProgressStep,
+} from "../shared/task-progress.js";
 import { TASK_LIST_TOOL } from "./task-progress-tool.js";
 import type { ToolCall } from "../shared/config.js";
 import {
@@ -1663,13 +1670,51 @@ async function runTaskInner({
         ],
       });
     }
+    const prevSessionStatus = String(store?.getSession?.(sessionId)?.status || "");
+    const priorUnfinishedTaskList: TaskProgressStep[] | null = (() => {
+      if (isScheduledRun || isBotHandoff) return null;
+      let candidate = extractLatestTaskListFromHistory(history);
+      if (!candidate && typeof store?.readEvents === "function") {
+        try {
+          const evs = store.readEvents(sessionId) || [];
+          let skippedLatestUser = false;
+          for (let i = evs.length - 1; i >= 0; i--) {
+            const ev = evs[i];
+            if (!ev) continue;
+            if (ev.type === "task_progress") {
+              const normalized = normalizeTaskProgressSteps(ev.steps);
+              if (normalized) {
+                candidate = normalized;
+                break;
+              }
+            } else if (ev.type === "user") {
+              if (!skippedLatestUser && String(ev.text || "").trim() === String(currentUserText || "").trim()) {
+                skippedLatestUser = true;
+                continue;
+              }
+              break;
+            }
+          }
+        } catch {
+          // ignore store read issues
+        }
+      }
+      return hasIncompleteTaskSteps(candidate) ? candidate : null;
+    })();
+    const resumeChecklistNotice = priorUnfinishedTaskList
+      ? formatResumeTaskChecklistNotice(priorUnfinishedTaskList, prevSessionStatus)
+      : "";
+    const userTurnPromptText = resumeChecklistNotice
+      ? `${resumeChecklistNotice}\n\n${effectiveInputText}`
+      : effectiveInputText;
+
     if (userAttachmentImages.length > 0) {
-      history.push(userStep(effectiveInputText, userAttachmentImages));
+      history.push(userStep(userTurnPromptText, userAttachmentImages));
       if (initialPng != null) {
         history.push(userStep("Current desktop screen:", initialPng));
       }
     } else {
-      history.push(userStep(effectiveInputText, initialPng));
+      history.push(userStep(userTurnPromptText, initialPng));
     }
     // Strip screenshots belonging to completed earlier turns while keeping all images from this active turn
     history = pruneScreenshotsOlderThanTurns(history, 1);
@@ -1702,6 +1747,7 @@ async function runTaskInner({
     ]);
     let fullToolsUnlocked = Boolean(
       recentToolHistoryDetected ||
+        priorUnfinishedTaskList ||
         smart?.plan?.isFollowUp ||
         isBotHandoff ||
         isScheduledRun
@@ -1809,9 +1855,13 @@ async function runTaskInner({
         latestUserText = rawTexts[rawTexts.length - 1];
       }
       effectiveInputText = `${effectiveInputText}\n\n${joined}`.trim();
+      const steerChecklistNote =
+        taskList && hasIncompleteTaskSteps(taskList)
+          ? `\n${formatResumeTaskChecklistNotice(taskList, "steered")}`
+          : "";
       history.push(
         userStep(
-          `[The user sent new follow-up instructions while you were working. Immediately adjust based on completed progress and the new instructions below, then continue.]\n${joined}`,
+          `[The user sent new follow-up instructions while you were working. Immediately adjust based on completed progress and the new instructions below, then continue.]${steerChecklistNote}\n${joined}`,
           steeredImages.length > 0 ? steeredImages : null
         )
       );
@@ -2458,7 +2508,7 @@ async function runTaskInner({
         isAdminBot: Boolean(sessionObj?.isAdmin),
       });
       const allowTaskList: boolean = !speakerBot && !groupMeta && !isScheduledRun && !isBotHandoff &&
-        Boolean(smart?.plan?.needs_planning || smart?.plan?.isFollowUp || taskList ||
+        Boolean(smart?.plan?.needs_planning || smart?.plan?.isFollowUp || taskList || priorUnfinishedTaskList ||
           !isTrivialChat(latestUserText, { hasAttachments: hasUserAttachments }));
       const rawStepTools = enableBotTools
         ? [
@@ -2574,6 +2624,17 @@ async function runTaskInner({
             if (!label || label === lastStreamLabel) return;
             lastStreamLabel = label;
             emitTagged({ type: "thinking_summary", text: label, source: "stream" });
+          },
+          onRetry: ({ attempt, maxRetries }: { attempt: number; maxRetries: number }) => {
+            if (ctrl.stopped || stepCtrl.signal.aborted || runEnded || ctrl.hasSteeredMessages()) {
+              return;
+            }
+            const isEn = resolveEffectiveLocale(store?.readSettings?.()?.language) === "en";
+            const retryLabel = isEn
+              ? `Network hiccup, retrying (${attempt}/${maxRetries})`
+              : `网络波动，自动重试中 (${attempt}/${maxRetries})`;
+            emitTagged({ type: "thinking_summary", text: retryLabel, source: "retry" });
+            mobileActivity.update(retryLabel);
           },
         });
       };

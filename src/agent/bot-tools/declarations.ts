@@ -706,7 +706,8 @@ export const BOT_COLLAB_TOOL_DECLARATIONS: Record<string, any>[] = [
         },
         reason: {
           type: "string",
-          description: "Optional short audit note for backup, patch, or replace_all.",
+          description:
+            "Optional short audit note for backup, patch, or replace_all, or brief provenance explaining why this memory is saved/updated (max 120 chars).",
         },
       },
       required: ["action"],

@@ -1,13 +1,15 @@
 import { isContextOverflowError } from "../context.js";
-import type { ModelStreamPhase, ModelStreamProgress } from "../../shared/config.js";
+import type { ModelRetryInfo, ModelStreamPhase, ModelStreamProgress } from "../../shared/config.js";
 
 const MAX_CAUSE_DEPTH = 3;
+
+export const DEFAULT_TRANSIENT_RETRY_DELAYS_MS = [1000, 2000, 5000, 8000] as const;
 
 const BILLING_HARD_ERROR_RE =
   /insufficient_quota|quota exceeded|out of budget|available balance|monthly usage limit|billing/i;
 
 const TRANSIENT_TRANSPORT_RE =
-  /\bterminated\b|econnreset|econnrefused|etimedout|epipe|ehostunreach|enetunreach|eai_again|und_err_socket|und_err_connect_timeout|und_err_headers_timeout|und_err_body_timeout|und_err_closed|socket hang up|other side closed|premature close|fetch failed|overloaded|server_busy|rate.?limit|too many requests|service.*unavailable|stream disconnected|connection reset|network error/i;
+  /\bterminated\b|econnreset|econnrefused|etimedout|epipe|ehostunreach|enetunreach|eai_again|enotfound|und_err_socket|und_err_connect_timeout|und_err_headers_timeout|und_err_body_timeout|und_err_closed|socket hang up|other side closed|premature close|fetch failed|overloaded|server_busy|rate.?limit|too many requests|service.*unavailable|stream disconnected|connection reset|network error/i;
 
 function readErrorParts(err: unknown): { code: string; message: string } {
   if (!err || typeof err !== "object") {
@@ -103,6 +105,96 @@ export function isTransientProviderError(err: any): boolean {
     return true;
   }
   return TRANSIENT_TRANSPORT_RE.test(diag);
+}
+
+/**
+ * Sleeps for `ms` milliseconds while rejecting immediately when `signal` aborts.
+ */
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason instanceof Error ? signal.reason : new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Computes exponential backoff delay for transient provider retries.
+ * Respects `Retry-After` headers (capped at 15s) and skips jitter for fast test schedules (<= 50ms).
+ */
+export function computeTransientRetryDelayMs(
+  attempt: number,
+  retryAfterMs?: number,
+  retryDelaysMs: readonly number[] = DEFAULT_TRANSIENT_RETRY_DELAYS_MS
+): number {
+  if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
+    return Math.min(15_000, Math.round(retryAfterMs));
+  }
+  const schedule = retryDelaysMs.length > 0 ? retryDelaysMs : DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
+  const raw = Math.max(0, Number(schedule[Math.min(Math.max(0, attempt), schedule.length - 1)] ?? 1000));
+  if (raw <= 50) return raw;
+  return Math.round(raw * (0.85 + Math.random() * 0.3));
+}
+
+export async function executeWithTransientRetry<T>({
+  run,
+  maxRetries = DEFAULT_TRANSIENT_RETRY_DELAYS_MS.length,
+  signal,
+  failFastOnModelUnavailable = false,
+  isModelUnavailable,
+  retryDelaysMs,
+  model = "",
+  onRetry,
+}: {
+  run: () => Promise<T>;
+  maxRetries?: number;
+  signal?: AbortSignal;
+  failFastOnModelUnavailable?: boolean;
+  isModelUnavailable?: (err: unknown) => boolean;
+  retryDelaysMs?: readonly number[];
+  model?: string;
+  onRetry?: (info: ModelRetryInfo) => void;
+}): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await run();
+    } catch (err: any) {
+      if (
+        signal?.aborted ||
+        attempt >= maxRetries ||
+        !isTransientProviderError(err) ||
+        (failFastOnModelUnavailable && isModelUnavailable?.(err))
+      ) {
+        throw err;
+      }
+      const delayMs = computeTransientRetryDelayMs(attempt, err?.retryAfterMs, retryDelaysMs);
+      attempt += 1;
+      try {
+        onRetry?.({
+          attempt,
+          maxRetries,
+          delayMs,
+          model,
+          error: formatErrorWithCause(err),
+        });
+      } catch {
+        // ignore progress listener errors
+      }
+      await abortableSleep(delayMs, signal);
+    }
+  }
 }
 
 /**

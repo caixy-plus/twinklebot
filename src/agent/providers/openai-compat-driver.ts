@@ -2,6 +2,7 @@ import { OPENAI_IMAGE_MODEL_PRESETS } from "../../shared/openai-image-models.js"
 import { isCacheKeyRejection, resolveContextPolicy, sessionCacheKey } from "./context-policy.js";
 import type {
   ImageGenerationResult,
+  ModelRetryInfo,
   ModelStreamProgress,
   ModelTurnResult,
   ToolCall,
@@ -19,7 +20,7 @@ import {
 } from "./gemini-driver.js";
 import {
   createStreamProgressReporter,
-  isTransientProviderError,
+  executeWithTransientRetry,
 } from "./transport-errors.js";
 
 export class OpenAiImageReferenceError extends Error {}
@@ -604,6 +605,7 @@ export interface CreateOpenAiCompatDriverOptions {
   timeoutMs?: number;
   streamProgressMinDelayMs?: number;
   streamProgressIntervalMs?: number;
+  retryDelaysMs?: readonly number[];
 }
 
 export function createOpenAiCompatDriver({
@@ -615,6 +617,7 @@ export function createOpenAiCompatDriver({
   timeoutMs = 45_000,
   streamProgressMinDelayMs = 2500,
   streamProgressIntervalMs = 10_000,
+  retryDelaysMs,
 }: CreateOpenAiCompatDriverOptions = {}) {
   const cleanBase = String(baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
 
@@ -638,25 +641,6 @@ export function createOpenAiCompatDriver({
       if (Number.isFinite(dateMs) && dateMs >= 0) return dateMs;
     }
     return undefined;
-  }
-
-  function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-    if (ms <= 0) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
-        return;
-      }
-      const onAbort = () => {
-        clearTimeout(timer);
-        reject(signal?.reason instanceof Error ? signal.reason : new Error("Aborted"));
-      };
-      const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      }, ms);
-      signal?.addEventListener("abort", onAbort, { once: true });
-    });
   }
 
   async function parseErrorResponse(res: Response): Promise<never> {
@@ -972,6 +956,7 @@ export function createOpenAiCompatDriver({
       input,
       signal,
       onStreamProgress,
+      onRetry,
     }: {
       model: string;
       fallbackModel?: string;
@@ -984,6 +969,7 @@ export function createOpenAiCompatDriver({
       input: any;
       signal?: AbortSignal;
       onStreamProgress?: (progress: ModelStreamProgress) => void;
+      onRetry?: (info: ModelRetryInfo) => void;
     }): Promise<ModelTurnResult> {
       const openAiTools = convertToolsToOpenAi(tools);
       const mappedEffort = mapThinkingToReasoningEffort(thinkingLevel);
@@ -1165,40 +1151,20 @@ export function createOpenAiCompatDriver({
         }
       };
 
-      const executeWithTransientRetry = async (
-        targetModel: string,
-        perCallTimeoutMs: number | undefined,
-        maxTransientRetries: number,
-        failFastOnModelUnavailable = false
-      ): Promise<ModelTurnResult> => {
-        let attempt = 0;
-        while (true) {
-          try {
-            return await executeSingleModel(targetModel, perCallTimeoutMs);
-          } catch (err: any) {
-            if (
-              signal?.aborted ||
-              attempt >= maxTransientRetries ||
-              !isTransientProviderError(err) ||
-              (failFastOnModelUnavailable && isModelUnavailableError(err))
-            ) {
-              throw err;
-            }
-            const baseDelay =
-              typeof err?.retryAfterMs === "number" && err.retryAfterMs >= 0
-                ? Math.min(10_000, err.retryAfterMs)
-                : Math.min(6_000, 650 * 2 ** attempt * (0.8 + Math.random() * 0.2));
-            attempt += 1;
-            await abortableSleep(baseDelay, signal);
-          }
-        }
-      };
-
       const hasDistinctFallback = Boolean(fallbackModel && fallbackModel !== model);
       try {
         // When a distinct fallback model exists, fail over immediately on model-unavailability errors;
         // otherwise retry transient network/stream drops (e.g. `fetch failed`, `terminated`) before failing.
-        return await executeWithTransientRetry(model, callTimeoutMs, 2, hasDistinctFallback);
+        return await executeWithTransientRetry({
+          run: () => executeSingleModel(model, callTimeoutMs),
+          maxRetries: 4,
+          signal,
+          failFastOnModelUnavailable: hasDistinctFallback,
+          isModelUnavailable: isModelUnavailableError,
+          retryDelaysMs,
+          model,
+          onRetry,
+        });
       } catch (err: any) {
         if (signal?.aborted) throw err;
         if (hasDistinctFallback && fallbackModel && isModelUnavailableError(err)) {
@@ -1209,11 +1175,15 @@ export function createOpenAiCompatDriver({
           markModelUnavailable(model, {
             permanent: isPermanentModelError(err),
           });
-          return await executeWithTransientRetry(
-            fallbackModel,
-            Math.max(Number(callTimeoutMs) || 0, 90_000),
-            1
-          );
+          return await executeWithTransientRetry({
+            run: () => executeSingleModel(fallbackModel, Math.max(Number(callTimeoutMs) || 0, 90_000)),
+            maxRetries: 2,
+            signal,
+            failFastOnModelUnavailable: false,
+            retryDelaysMs,
+            model: fallbackModel,
+            onRetry,
+          });
         }
         throw err;
       }

@@ -88,6 +88,7 @@ export interface MemoryItem {
   enabled?: boolean;
   category?: MemoryCategory;
   source?: string;
+  reason?: string;
   updatedAt?: string;
 }
 

@@ -18,6 +18,7 @@ export interface ExtractedMemoryCandidate {
   name: string;
   content: string;
   confidence: number;
+  reason?: string;
 }
 
 export const DEFAULT_MEMORY_EXTRACT_COOLDOWN_MS = 5 * 60 * 1000;
@@ -34,7 +35,7 @@ export function resetMemoryExtractionCooldownForTests(): void {
 }
 
 const EXPLICIT_MEMORY_ZH_RE =
-  /(记住|记一下|帮我记|记牢|记好|记着点|给我记着|记下(?:来|这|条|这条|它)?|帮我记(?:录|下)|记录(?:一下|下来)|留个备注|请记住|别忘了我|别忘(?:记|了)(?:这|那|以后|我|每次|统一|默认)|(?:写进|写到|写入|记进|记到|记入|存进|存到|存入|放进|放到|加进|加到|加入|录进|录入|同步到|补充到|添加到|保存到|更新(?:一下|下)?|修改(?:一下|下)?|改(?:一下|下)?|新增(?:一条)?|添加(?:一条)?|加(?:一条)?).{0,8}(?:全局|长期|专属|bot)?(?:记忆|规则|规范)|(?:设为|作为|定为).{0,4}(?:全局|长期|默认)?(?:记忆|规则|规范|默认)|以后都|以后请|以后每次|(?:以后|今后|往后|下次).{0,6}(?:别|不要|统一|默认|一律|按这个|照这个|都按|全按)|永远(?:不要|别|统一|保持)|(?:不要再|别再).{0,16}(?:了|问|提|用|写|发|改|加|删)|从现在开始.{0,12}都)/;
+  /(记住|记一下|帮我记|记牢|记好|记着点|给我记着|记下(?:来|这|条|这条|它)?|帮我记(?:录|下)|记录(?:一下|下来)|留个备注|请记住|别忘了我|别忘(?:记|了)(?:这|那|以后|我|每次|统一|默认)|(?:写进|写到|写入|记进|记到|记入|存进|存到|存入|放进|放到|加进|加到|加入|录进|录入|同步到|补充到|添加到|保存到|更新(?:一下|下)?|修改(?:一下|下)?|改(?:一下|下)?|新增(?:一条)?|添加(?:一条)?|加(?:一条)?).{0,8}(?:全局|长期|专属|bot)?(?:记忆|规则|规范)|(?:设为|作为|定为).{0,4}(?:全局|长期|默认)?(?:记忆|规则|规范|默认)|以后(?:都(?:按|照|用|写|发|回复|输出|叫|称呼|走|默认|保持|遵循|别|不要|记得|这样|这么)|请|每次)|(?:以后|今后|往后|下次).{0,6}(?:别|不要|统一|默认|一律|按这个|照这个|都按|全按)|永远(?:不要|别|统一|保持)|(?:不要再|别再).{0,16}(?:了|问|提|用|写|发|改|加|删)|从现在开始.{0,12}都)/;
 const EXPLICIT_MEMORY_EN_RE =
   /\b(remember\s+(that|to|my|i|this)|don't\s+forget\s+(?:that|to|my|this)|note\s+(?:that|down)\b|(?:save|store|record|log|put|add)\s+(?:this\s+)?(?:in|into|to)\s+(?:(?:my|the|our)\s+)?(?:global\s+|bot\s+|long-term\s+)?memor(?:y|ies)|update\s+(?:(?:my|the|our)\s+)?(?:global\s+|bot\s+|long-term\s+)?memor(?:y|ies)|keep\s+in\s+mind|from\s+now\s+on|make\s+sure\s+to\s+always\b|(?:always|never|stop)\s+(?:reply|respond|format|send|write|use|ask)\b)/i;
 
@@ -150,13 +151,13 @@ export async function classifyExplicitMemoryIntentWithModel({
 export function shouldRunMemoryExtraction(
   userText: unknown,
   assistantText: unknown = "",
-  opts: { memorySettings?: unknown } = {}
+  opts: { memorySettings?: unknown; recentContextExcerpt?: unknown } = {}
 ): boolean {
   const text = String(userText || "").trim();
-  const explicit = hasExplicitMemoryIntent(text);
+  const explicit = isExplicitMemoryTurn(text, opts?.recentContextExcerpt);
   if (!text || (explicit ? text.length < 2 : text.length < 6)) return false;
   if (text.startsWith("[例行任务")) return false;
-  if (TRIVIAL_UTTERANCE_RE.test(text)) return false;
+  if (!explicit && TRIVIAL_UTTERANCE_RE.test(text)) return false;
   // Skip pure URL / command dumps that have no personal preference context
   if (/^https?:\/\/\S+$/i.test(text)) return false;
 
@@ -279,10 +280,15 @@ export async function extractMemoryCandidates({
   onUsage,
 }: ExtractMemoryCandidatesOptions): Promise<ExtractedMemoryCandidate[]> {
   if (!model || typeof model.summarizeTurn !== "function") return [];
-  if (!shouldRunMemoryExtraction(userText, assistantText, { memorySettings: config?.memorySettings })) {
+  if (
+    !shouldRunMemoryExtraction(userText, assistantText, {
+      memorySettings: config?.memorySettings,
+      recentContextExcerpt,
+    })
+  ) {
     return [];
   }
-  const explicit = hasExplicitMemoryIntent(userText);
+  const explicit = isExplicitMemoryTurn(userText, recentContextExcerpt);
 
   const { fastModel: targetModel, fallbackModel } = resolveUtilityModels(config);
   const existingCombined = [
@@ -425,6 +431,7 @@ export async function extractMemoryCandidates({
           dedupPool.push({ content });
         }
       }
+      const rawReason = typeof item?.reason === "string" ? item.reason.replace(/\s+/g, " ").trim().slice(0, 120) : "";
       accepted.push({
         op,
         ...(op === "update" ? { targetId } : {}),
@@ -433,6 +440,7 @@ export async function extractMemoryCandidates({
         name,
         content,
         confidence: Number.isFinite(confidence) ? confidence : 0.9,
+        ...(rawReason ? { reason: rawReason } : {}),
       });
     }
 
@@ -476,7 +484,7 @@ export async function runPostTurnMemoryExtraction({
   const effectiveMemorySettings = normalizeMemorySettings(
     config?.memorySettings ?? latestSettings?.memorySettings
   );
-  const explicit = hasExplicitMemoryIntent(userText);
+  const explicit = isExplicitMemoryTurn(userText, recentContextExcerpt);
   if (effectiveMemorySettings.autoMode === "explicit_only" && !explicit) {
     return [];
   }
@@ -498,6 +506,7 @@ export async function runPostTurnMemoryExtraction({
   if (
     !shouldRunMemoryExtraction(userText, assistantText, {
       memorySettings: effectiveMemorySettings,
+      recentContextExcerpt,
     })
   ) {
     return [];
@@ -569,6 +578,7 @@ export async function runPostTurnMemoryExtraction({
           content: cand.content,
           category: cand.category || normalizeMemoryCategory(prev?.category),
           source: prev?.source || "auto",
+          reason: cand.reason || prev?.reason || (explicit ? "用户明确要求记住" : "自动提炼长期偏好"),
           updatedAt: nowIso,
         };
         if (targetScope === "bot") botChanged = true;
@@ -602,6 +612,7 @@ export async function runPostTurnMemoryExtraction({
           content: cand.content,
           category: cand.category || normalizeMemoryCategory(prev?.category),
           source: "explicit",
+          reason: cand.reason || prev?.reason || "用户明确要求记住",
           updatedAt: nowIso,
         };
         if (targetScope === "bot") botChanged = true;
@@ -617,6 +628,7 @@ export async function runPostTurnMemoryExtraction({
       category: cand.category || "general",
       enabled: true,
       source: explicit ? "explicit" : "auto",
+      reason: cand.reason || (explicit ? "用户明确要求记住" : "自动提炼长期偏好"),
       updatedAt: nowIso,
     };
     if (targetScope === "bot") {

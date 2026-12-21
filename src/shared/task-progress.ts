@@ -47,3 +47,63 @@ export function taskProgressLabel(steps: TaskProgressStep[], locale: string, sta
   if (steps.every(({ status }) => status === "completed")) return en ? "Preparing the result" : "正在整理结果";
   return en ? "Preparing the next step" : "准备下一步";
 }
+
+export function hasIncompleteTaskSteps(
+  steps: TaskProgressStep[] | null | undefined
+): boolean {
+  return Array.isArray(steps) && steps.length > 0 && steps.some((s) => s.status !== "completed");
+}
+
+function parseTaskStepsFromCallStep(step: any): TaskProgressStep[] | null {
+  if (!step || typeof step !== "object") return null;
+  if (step.type !== "function_call" || step.name !== "update_task_list") return null;
+  let rawArgs: any = step.arguments ?? step.args;
+  if (typeof rawArgs === "string") {
+    try {
+      rawArgs = JSON.parse(rawArgs);
+    } catch {
+      return null;
+    }
+  }
+  if (!rawArgs || typeof rawArgs !== "object") return null;
+  return normalizeTaskProgressSteps(rawArgs.steps);
+}
+
+/**
+ * Extracts the latest `update_task_list` snapshot from the immediately preceding turn
+ * (stopping at the previous `user_input` boundary).
+ */
+export function extractLatestTaskListFromHistory(history: unknown[]): TaskProgressStep[] | null {
+  if (!Array.isArray(history) || history.length === 0) return null;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const step = history[i] as any;
+    const parsed = parseTaskStepsFromCallStep(step);
+    if (parsed) return parsed;
+    if (step?.type === "user_input") {
+      // Skip synthetic screenshot/notice user_input wrappers so we still inspect the full prior turn
+      const firstText = String(step?.content?.[0]?.text || "").trim();
+      const isSynthetic =
+        firstText === "Current screen:" ||
+        firstText === "Current desktop screen:" ||
+        firstText.startsWith("[System Notice");
+      if (!isSynthetic) break;
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats an unfinished task checklist into a concise resume instruction for the model.
+ */
+export function formatResumeTaskChecklistNotice(
+  steps: TaskProgressStep[],
+  prevStatus = ""
+): string {
+  const statusTag = prevStatus ? ` (previous turn status: ${prevStatus})` : "";
+  const lines = steps.map((s) => `- [${s.status}] ${s.id}: ${s.title}`);
+  return [
+    `[Previous Unfinished Task Checklist${statusTag}]`,
+    ...lines,
+    "If the user's message is continuing or resuming this task (e.g. '继续' / 'continue'), review the checklist and confirmed progress above, keep existing step IDs and 'completed' items, continue from the first unfinished item, and keep updating progress with update_task_list instead of restarting from scratch. If the user is switching to a different task, replace or ignore this checklist.",
+  ].join("\n");
+}

@@ -1371,4 +1371,66 @@ test("Explicit memory persistence: natural phrasing, explicit_only confirmation,
   });
   assert.match(explicitPrompt, /EXPLICIT ONLY/);
   assert.match(explicitPrompt, /trigger: 'explicit'/);
+
+  // 6. Tightened '以后都' rejects non-directive chatter while keeping real directives
+  assert.equal(hasExplicitMemoryIntent("以后都不知道去哪吃了"), false);
+  assert.equal(hasExplicitMemoryIntent("以后都按这个格式输出"), true);
+
+  // 7. Background extraction accepts 2nd-turn confirmation replies when recentContextExcerpt confirms memory intent
+  assert.equal(
+    shouldRunMemoryExtraction("好的", "已保存", {
+      memorySettings: { autoMode: "explicit_only" },
+    }),
+    false
+  );
+  assert.equal(
+    shouldRunMemoryExtraction("好的", "已保存", {
+      memorySettings: { autoMode: "explicit_only" },
+      recentContextExcerpt: "User: 把这条规则存到全局记忆吧？",
+    }),
+    true
+  );
+
+  // 8. patch & replace_all enforce explicit_only gate during casual turns, allow explicit governance, and persist reason
+  const blockedPatch = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "patch",
+      scope: "global",
+      ops: { updates: [{ id: "nonexistent", content: "casual" }] },
+    },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "今天上海天气怎么样" }
+  );
+  assert.equal(blockedPatch.ok, false);
+  assert.equal(blockedPatch.skipped, true);
+  assert.equal(blockedPatch.reason, "auto_memory_disabled");
+  assert.match(blockedPatch.error, /设置 → 通用 → 全局记忆/);
+
+  const blockedReplace = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "replace_all",
+      scope: "global",
+      memories: [],
+    },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "今天上海天气怎么样" }
+  );
+  assert.equal(blockedReplace.ok, false);
+  assert.equal(blockedReplace.skipped, true);
+  assert.equal(blockedReplace.reason, "auto_memory_disabled");
+
+  const allowedSaveWithReason = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      scope: "global",
+      trigger: "explicit",
+      name: "来源测试",
+      content: "所有表格必须右对齐数字",
+      reason: "用户要求统一报表排版",
+    },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "记住：所有表格必须右对齐数字" }
+  );
+  assert.equal(allowedSaveWithReason.ok, true);
+  assert.equal(allowedSaveWithReason.memory.reason, "用户要求统一报表排版");
 });
