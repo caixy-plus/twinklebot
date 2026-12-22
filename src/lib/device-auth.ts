@@ -5,6 +5,86 @@ import type { IncomingMessage } from "node:http";
 
 const PAIRING_TTL_MS = 5 * 60_000;
 const MAX_PAIRING_ATTEMPTS = 5;
+const MAX_PENDING_PAIRINGS = 20;
+const PAIR_REQUEST_WINDOW_MS = 60_000;
+const MAX_PAIR_REQUESTS_PER_IP = 10;
+const MAX_TRACKED_PAIR_IPS = 1000;
+const MAX_TRACKED_REVOKED_IDS = 500;
+
+const TRUSTED_APP_ORIGINS = new Set([
+  "capacitor://localhost",
+  "ionic://localhost",
+  "http://localhost",
+  "https://localhost",
+]);
+
+function isLoopbackOriginUrl(originUrl: URL): boolean {
+  if (originUrl.protocol !== "http:" && originUrl.protocol !== "https:") return false;
+  const host = originUrl.hostname.toLowerCase();
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+export function isLoopbackHostHeader(req: IncomingMessage | any): boolean {
+  const rawHost = String(req?.headers?.host || "").trim();
+  if (!rawHost) return false;
+  if (rawHost.includes(",") || /[\s\\/@]/.test(rawHost)) return false;
+  try {
+    const parsed = new URL(`http://${rawHost}`);
+    const hostname = parsed.hostname.toLowerCase();
+    return (
+      hostname === "127.0.0.1" ||
+      hostname === "localhost" ||
+      hostname === "::1" ||
+      hostname === "[::1]"
+    );
+  } catch {
+    return rawHost.toLowerCase() === "::1";
+  }
+}
+
+export function isSameOriginRequest(
+  req: IncomingMessage | any,
+  opts?: { trustForwardedHost?: boolean }
+): boolean {
+  const rawOrigin = String(req?.headers?.origin || "").trim();
+  if (!rawOrigin) return true;
+  if (rawOrigin.toLowerCase() === "null") return false;
+  let originUrl: URL;
+  try {
+    originUrl = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  if (originUrl.protocol !== "http:" && originUrl.protocol !== "https:") return false;
+  const hostHeader = opts?.trustForwardedHost
+    ? String(req?.headers?.["x-forwarded-host"] || req?.headers?.host || "")
+        .split(",")[0]
+        .trim()
+    : String(req?.headers?.host || "").trim();
+  if (!hostHeader) return false;
+  return originUrl.host.toLowerCase() === hostHeader.toLowerCase();
+}
+
+export function isTrustedCorsOrigin(
+  req: IncomingMessage | any,
+  opts?: { trustForwardedHost?: boolean }
+): boolean {
+  const rawOrigin = String(req?.headers?.origin || "").trim();
+  if (!rawOrigin || rawOrigin.toLowerCase() === "null") return false;
+  if (isSameOriginRequest(req, { trustForwardedHost: Boolean(opts?.trustForwardedHost) })) {
+    return true;
+  }
+  let originUrl: URL;
+  try {
+    originUrl = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  const normalizedOrigin = `${originUrl.protocol}//${originUrl.host}`.toLowerCase();
+  if (TRUSTED_APP_ORIGINS.has(normalizedOrigin)) return true;
+  if (isLoopbackOriginUrl(originUrl)) return true;
+  return false;
+}
 
 export interface DeviceRecord {
   id: string;
@@ -53,7 +133,14 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
   try {
     fs.chmodSync(tmpFile, 0o600);
   } catch {}
-  fs.renameSync(tmpFile, filePath);
+  try {
+    fs.renameSync(tmpFile, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {}
+    throw err;
+  }
 }
 
 function parseCookieValue(cookieHeader = "", name = ""): string {
@@ -95,7 +182,7 @@ function extractRequestToken(req: IncomingMessage | any, url?: URL): string {
   return "";
 }
 
-function safeTokenMatch(candidateToken: string, expectedToken: string): boolean {
+export function safeTokenMatch(candidateToken: string, expectedToken: string): boolean {
   if (!candidateToken || !expectedToken) return false;
   const a = Buffer.from(sha256Hex(candidateToken), "utf8");
   const b = Buffer.from(sha256Hex(expectedToken), "utf8");
@@ -111,6 +198,8 @@ export function createDeviceAuthManager(
     ? path.join(path.resolve(resolvedDataDir), "devices.json")
     : "";
   const pendingPairings = new Map<string, PendingPairing>();
+  const pairRequestTimestampsByIp = new Map<string, number[]>();
+  const revokedDeviceIds = new Set<string>();
   let memoryDevices: DeviceRecord[] = [];
 
   function readDevicesRaw(): DeviceRecord[] {
@@ -137,6 +226,15 @@ export function createDeviceAuthManager(
         pendingPairings.delete(id);
       }
     }
+    const cutoff = now - PAIR_REQUEST_WINDOW_MS;
+    for (const [ip, timestamps] of pairRequestTimestampsByIp.entries()) {
+      const recent = timestamps.filter((ts) => ts > cutoff);
+      if (recent.length === 0) {
+        pairRequestTimestampsByIp.delete(ip);
+      } else if (recent.length !== timestamps.length) {
+        pairRequestTimestampsByIp.set(ip, recent);
+      }
+    }
   }
 
   function listDevices(): Omit<DeviceRecord, "tokenHash">[] {
@@ -158,6 +256,12 @@ export function createDeviceAuthManager(
     const current = readDevicesRaw();
     const next = current.filter((d) => d.id !== targetId);
     if (next.length === current.length) return false;
+    revokedDeviceIds.add(targetId);
+    while (revokedDeviceIds.size > MAX_TRACKED_REVOKED_IDS) {
+      const oldest = revokedDeviceIds.values().next().value;
+      if (oldest === undefined) break;
+      revokedDeviceIds.delete(oldest);
+    }
     writeDevicesRaw(next);
     return true;
   }
@@ -175,6 +279,35 @@ export function createDeviceAuthManager(
   } = {}) {
     cleanupExpired();
     const now = nowFn();
+    const rawRemoteAddress = String(remoteAddress || "").trim().toLowerCase();
+    const rateLimitKey = rawRemoteAddress
+      ? rawRemoteAddress.replace(/^::ffff:/, "")
+      : "__unknown__";
+    const cutoff = now - PAIR_REQUEST_WINDOW_MS;
+    const recent = (pairRequestTimestampsByIp.get(rateLimitKey) || []).filter(
+      (ts) => ts > cutoff
+    );
+    if (recent.length >= MAX_PAIR_REQUESTS_PER_IP) {
+      const err: Error & { statusCode?: number } = new Error(
+        "配对请求过于频繁，请稍后再试"
+      );
+      err.statusCode = 429;
+      throw err;
+    }
+    if (!pairRequestTimestampsByIp.has(rateLimitKey)) {
+      while (pairRequestTimestampsByIp.size >= MAX_TRACKED_PAIR_IPS) {
+        const oldestIp = pairRequestTimestampsByIp.keys().next().value;
+        if (oldestIp === undefined) break;
+        pairRequestTimestampsByIp.delete(oldestIp);
+      }
+    }
+    recent.push(now);
+    pairRequestTimestampsByIp.set(rateLimitKey, recent);
+    while (pendingPairings.size >= MAX_PENDING_PAIRINGS) {
+      const oldestId = pendingPairings.keys().next().value;
+      if (oldestId === undefined) break;
+      pendingPairings.delete(oldestId);
+    }
     const pairingId = crypto.randomUUID();
     const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
     const expiresAt = now + PAIRING_TTL_MS;
@@ -285,10 +418,16 @@ export function createDeviceAuthManager(
     url?: URL,
     opts?: { allowLoopbackBypass?: boolean; relayAccessToken?: string }
   ): boolean {
-    // Only trust socket.remoteAddress (never X-Forwarded-For) to enforce loopback vs LAN/relay boundary
+    // Only trust socket.remoteAddress (never X-Forwarded-For) to enforce loopback vs LAN/relay boundary,
+    // and disable loopback bypass for cross-origin browser requests (including opaque `null` origins).
     const allowLoopbackBypass = opts?.allowLoopbackBypass !== false;
     const remoteAddr = req?.socket?.remoteAddress || req?.connection?.remoteAddress || "";
-    if (allowLoopbackBypass && isLoopbackAddress(remoteAddr)) {
+    if (
+      allowLoopbackBypass &&
+      isLoopbackAddress(remoteAddr) &&
+      isLoopbackHostHeader(req) &&
+      isSameOriginRequest(req)
+    ) {
       return true;
     }
     const token = extractRequestToken(req, url);
@@ -302,15 +441,28 @@ export function createDeviceAuthManager(
     const suppliedHash = Buffer.from(sha256Hex(token), "utf8");
     const devices = readDevicesRaw();
     for (const dev of devices) {
-      if (!dev?.tokenHash) continue;
+      if (!dev?.tokenHash || revokedDeviceIds.has(dev.id)) continue;
       const storedHash = Buffer.from(String(dev.tokenHash), "utf8");
       if (
         storedHash.length === suppliedHash.length &&
         crypto.timingSafeEqual(storedHash, suppliedHash)
       ) {
-        dev.lastSeenAt = new Date(nowFn()).toISOString();
+        const seenAt = new Date(nowFn()).toISOString();
         try {
-          writeDevicesRaw(devices);
+          // Re-read before persisting lastSeenAt so a concurrent revokeDevice cannot be resurrected
+          const latest = readDevicesRaw();
+          const target = latest.find(
+            (d) =>
+              d &&
+              d.id === dev.id &&
+              d.tokenHash === dev.tokenHash &&
+              !revokedDeviceIds.has(d.id)
+          );
+          if (!target) {
+            return false;
+          }
+          target.lastSeenAt = seenAt;
+          writeDevicesRaw(latest);
         } catch {}
         return true;
       }
@@ -328,4 +480,11 @@ export function createDeviceAuthManager(
   };
 }
 
-export default { isLoopbackAddress, createDeviceAuthManager };
+export default {
+  isLoopbackAddress,
+  isLoopbackHostHeader,
+  isSameOriginRequest,
+  isTrustedCorsOrigin,
+  safeTokenMatch,
+  createDeviceAuthManager,
+};

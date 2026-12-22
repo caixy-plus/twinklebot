@@ -43,7 +43,14 @@ import { createSelfUpdateActions } from "../lib/self-update.js";
 import { createRuntimeState } from "../lib/runtime-state.js";
 import { attachWebSocketServer } from "../lib/ws-server.js";
 import { createHostBridge } from "../lib/host-bridge.js";
-import { createDeviceAuthManager } from "../lib/device-auth.js";
+import {
+  createDeviceAuthManager,
+  isLoopbackAddress,
+  isLoopbackHostHeader,
+  isSameOriginRequest,
+  isTrustedCorsOrigin,
+  safeTokenMatch,
+} from "../lib/device-auth.js";
 import { buildDiscoveryInfo, startLanDiscoveryResponder } from "../lib/lan-discovery.js";
 import {
   isProviderUsable,
@@ -712,31 +719,50 @@ export function createServer({
 
       const origin = req.headers.origin;
       if (origin) {
-        res.setHeader("Access-Control-Allow-Origin", origin);
+        const isPublicPairingOrDiscovery =
+          pathname === "/api/discovery/info" ||
+          pathname === "/api/lan/pair/request" ||
+          pathname === "/api/lan/pair/verify";
+        const hasExplicitTokenHeader =
+          !isPublicPairingOrDiscovery &&
+          Boolean(
+            String(req.headers.authorization || "").trim() ||
+              String(req.headers["x-local-token"] || "").trim()
+          );
+        const acReqHeaders = String(
+          req.headers["access-control-request-headers"] || ""
+        )
+          .split(",")
+          .map((h) => h.trim().toLowerCase())
+          .filter(Boolean);
+        const isTokenPreflight =
+          !isPublicPairingOrDiscovery &&
+          method === "OPTIONS" &&
+          acReqHeaders.some(
+            (h) => h === "authorization" || h === "x-local-token"
+          );
+        const allowCors =
+          isTrustedCorsOrigin(req, { trustForwardedHost: relayIngress }) ||
+          hasExplicitTokenHeader ||
+          isTokenPreflight;
         res.setHeader("Vary", "Origin");
-        if (pathname.startsWith("/novnc/")) {
-          try {
-            const originHost = new URL(origin).host;
-            const reqHost = String(
-              req.headers["x-forwarded-host"] || req.headers.host || ""
-            )
-              .split(",")[0]
-              .trim();
-            if (originHost && reqHost && originHost === reqHost) {
-              res.setHeader("Access-Control-Allow-Credentials", "true");
-            }
-          } catch {
-            // ignore malformed origin
+        if (allowCors) {
+          res.setHeader("Access-Control-Allow-Origin", origin);
+          if (
+            pathname.startsWith("/novnc/") &&
+            isSameOriginRequest(req, { trustForwardedHost: relayIngress })
+          ) {
+            res.setHeader("Access-Control-Allow-Credentials", "true");
           }
+          res.setHeader(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Authorization, X-Local-Token"
+          );
+          res.setHeader(
+            "Access-Control-Allow-Methods",
+            "GET, POST, PATCH, DELETE, OPTIONS"
+          );
         }
-        res.setHeader(
-          "Access-Control-Allow-Headers",
-          "Content-Type, Authorization, X-Local-Token"
-        );
-        res.setHeader(
-          "Access-Control-Allow-Methods",
-          "GET, POST, PATCH, DELETE, OPTIONS"
-        );
       }
       if (method === "OPTIONS") {
         res.writeHead(204);
@@ -812,12 +838,18 @@ export function createServer({
         } catch {
           return sendJson(res, 400, { error: "invalid json" });
         }
-        const challenge = deviceAuth.createPairingRequest({
-          deviceName: body?.deviceName,
-          platform: body?.platform,
-          deviceId: body?.deviceId,
-          remoteAddress: req.socket?.remoteAddress || "",
-        });
+        let challenge;
+        try {
+          challenge = deviceAuth.createPairingRequest({
+            deviceName: body?.deviceName,
+            platform: body?.platform,
+            deviceId: body?.deviceId,
+            remoteAddress: req.socket?.remoteAddress || "",
+          });
+        } catch (err: any) {
+          const status = err?.statusCode === 429 ? 429 : 400;
+          return sendJson(res, status, { error: err?.message || "配对请求受限" });
+        }
         try {
           runner?.broadcastGlobal?.({
             type: "lan_pairing_requested",
@@ -867,6 +899,9 @@ export function createServer({
         }
       }
 
+      const isMobileAutoSelfGuarded =
+        pathname === "/api/mobile-automation/devices" ||
+        pathname === "/api/mobile-automation/pair";
       if (
         !isExternalChannelWebhook &&
         !relayIngress &&
@@ -874,6 +909,13 @@ export function createServer({
         (pathname.startsWith("/api/") || pathname === "/ws") &&
         !deviceAuth.isAuthorized(req, url)
       ) {
+        if (
+          isMobileAutoSelfGuarded &&
+          isLoopbackAddress(req.socket?.remoteAddress || "") &&
+          (!isLoopbackHostHeader(req) || !isSameOriginRequest(req))
+        ) {
+          return sendJson(res, 403, { error: "local-only" });
+        }
         return sendJson(res, 401, { error: "unauthorized: device pairing required" });
       }
 
@@ -889,7 +931,7 @@ export function createServer({
           : "";
         const queryTok = (url.searchParams.get("token") || "").trim();
         const suppliedTok = bearerTok || queryTok;
-        if (!suppliedTok || suppliedTok !== finalConfig.cloudAuthToken) {
+        if (!suppliedTok || !safeTokenMatch(suppliedTok, finalConfig.cloudAuthToken)) {
           return sendJson(res, 401, { error: "unauthorized: invalid cloud token" });
         }
       }
@@ -966,7 +1008,7 @@ export function createServer({
           ? authHeader.slice(7).trim()
           : "";
         const queryTok = (parsedUrl.searchParams.get("token") || "").trim();
-        return (bearerTok || queryTok) === finalConfig.cloudAuthToken;
+        return safeTokenMatch(bearerTok || queryTok, finalConfig.cloudAuthToken);
       }
       return true;
     },

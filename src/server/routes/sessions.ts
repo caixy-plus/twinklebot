@@ -69,8 +69,12 @@ export async function handleSessionRoutes(
             return sendJson(res, 400, { error: "invalid json" });
           }
 
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return sendJson(res, 400, { error: "invalid json object" });
+          }
+
           const title =
-            (body && typeof body.title === "string" && body.title.trim()) ||
+            (typeof body.title === "string" && body.title.trim()) ||
             "New Session";
           const session = ctx.store?.createSession?.({
             title,
@@ -736,22 +740,58 @@ export async function handleSessionRoutes(
             "Cache-Control": "no-cache",
             Connection: "keep-alive",
           });
-          res.write(": connected\n\n");
 
-          const unsubscribe =
+          let disposed = false;
+          let unsubscribe: () => void = () => {};
+          let pingTimer: ReturnType<typeof setInterval> | null = null;
+          const dispose = () => {
+            if (disposed) return;
+            disposed = true;
+            if (pingTimer) {
+              clearInterval(pingTimer);
+              pingTimer = null;
+            }
+            try {
+              unsubscribe();
+            } catch {}
+            req.off("close", dispose);
+            res.off("close", dispose);
+          };
+
+          const safeWrite = (chunk: string) => {
+            if (disposed || res.writableEnded || res.destroyed) {
+              dispose();
+              return false;
+            }
+            try {
+              res.write(chunk);
+              return true;
+            } catch {
+              dispose();
+              return false;
+            }
+          };
+
+          req.once("close", dispose);
+          req.once("error", dispose);
+          res.once("close", dispose);
+          res.once("error", dispose);
+
+          if (!safeWrite(": connected\n\n")) {
+            return true;
+          }
+
+          unsubscribe =
             ctx.runner?.subscribe?.((ev: any) => {
-              res.write(`data: ${JSON.stringify(ev)}\n\n`);
+              safeWrite(`data: ${JSON.stringify(ev)}\n\n`);
             }) || (() => {});
 
-          const pingTimer = setInterval(() => {
-            res.write(": ping\n\n");
-          }, 15000);
-          pingTimer.unref();
-
-          req.on("close", () => {
-            clearInterval(pingTimer);
-            unsubscribe();
-          });
+          if (!disposed) {
+            pingTimer = setInterval(() => {
+              safeWrite(": ping\n\n");
+            }, 15000);
+            pingTimer.unref();
+          }
           return true;
         }
 

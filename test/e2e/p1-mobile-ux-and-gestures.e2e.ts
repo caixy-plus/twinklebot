@@ -11,7 +11,7 @@ import { createStore } from "../../src/store/index.js";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
 import { SAMPLE_PNG_BUFFER } from "../helpers/e2e-protocol-fixtures.js";
 import { createSuiteCollector, EnvSkipSignal, PROJECT_ROOT } from "../helpers/e2e-report-collector.js";
-import { createE2EWorkspace } from "../helpers/e2e-workspace-harness.js";
+import { createE2EWorkspace, mintE2EDeviceToken } from "../helpers/e2e-workspace-harness.js";
 
 async function startMobileDistServer() {
   const distWebDir = path.join(PROJECT_ROOT, "dist-web");
@@ -51,10 +51,14 @@ async function startMobileDistServer() {
   };
 }
 
-function buildMobileCapInitScript(wsBaseUrl: string, wsPort: number, extra: { otaNewBuild?: string } = {}) {
+function buildMobileCapInitScript(
+  wsBaseUrl: string,
+  wsPort: number,
+  extra: { otaNewBuild?: string; authToken?: string } = {}
+) {
   const accountsJson = JSON.stringify({
     activeAccountId: "cloud-e2e-mob",
-    accounts: [{ id: "cloud-e2e-mob", type: "cloud", name: "E2E Node", baseUrl: wsBaseUrl, authToken: "" }],
+    accounts: [{ id: "cloud-e2e-mob", type: "cloud", name: "E2E Node", baseUrl: wsBaseUrl, authToken: extra.authToken || "" }],
   });
   const otaManifest = extra.otaNewBuild
     ? JSON.stringify({
@@ -193,6 +197,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
 
   const ws = await createE2EWorkspace({ smartRouter: false });
   t.after(() => ws.close());
+  const mobDeviceToken = mintE2EDeviceToken(ws.dataDir, { deviceName: "E2E Mobile UX" });
   const mobSrv = await startMobileDistServer();
   t.after(() => mobSrv.close());
 
@@ -255,7 +260,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       const tab = await chrome!.openNewTab("about:blank");
       t.after(() => tab.close());
       await tab.setViewport({ width: 375, height: 667, deviceScaleFactor: 2, mobile: true, touch: true });
-      await tab.addInitScript(buildMobileCapInitScript(ws.baseUrl, ws.port));
+      await tab.addInitScript(buildMobileCapInitScript(ws.baseUrl, ws.port, { authToken: mobDeviceToken }));
       await tab.navigate(mobSrv.origin);
       await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'list'`, 10_000);
 
@@ -536,7 +541,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       const tab = await chrome!.openNewTab("about:blank");
       t.after(() => tab.close());
       await tab.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, mobile: true, touch: true });
-      await tab.addInitScript(buildMobileCapInitScript(ws.baseUrl, ws.port));
+      await tab.addInitScript(buildMobileCapInitScript(ws.baseUrl, ws.port, { authToken: mobDeviceToken }));
       await tab.navigate(mobSrv.origin);
       await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'list'`, 10_000);
 
@@ -740,7 +745,10 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       t.after(() => tab.close());
       await tab.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, mobile: true, touch: true });
       await tab.addInitScript(
-        buildMobileCapInitScript(ws.baseUrl, ws.port, { otaNewBuild: "20991231.235959-mobile9999" })
+        buildMobileCapInitScript(ws.baseUrl, ws.port, {
+          otaNewBuild: "20991231.235959-mobile9999",
+          authToken: mobDeviceToken,
+        })
       );
       await tab.navigate(mobSrv.origin);
       await tab.waitFor(`document.querySelector('#app-shell')?.dataset?.mobileView === 'list'`, 10_000);
@@ -850,7 +858,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       const tab = await chrome!.openNewTab("about:blank");
       t.after(() => tab.close());
       await tab.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, mobile: true, touch: true });
-      await tab.addInitScript(buildMobileCapInitScript(ws.baseUrl, ws.port) + `
+      await tab.addInitScript(buildMobileCapInitScript(ws.baseUrl, ws.port, { authToken: mobDeviceToken }) + `
         const activity = window.__e2eActivityNotifications = {
           alerts: [], permission: 'prompt', click: null, inBackground: false,
           permissionRequests: 0, liveUpdateNeeded: false, liveUpdateListener: null, settingsOpened: 0,
@@ -1506,7 +1514,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       t.after(() => tab.close());
       await tab.setViewport({ width: 375, height: 667, deviceScaleFactor: 2, mobile: true, touch: true });
       await tab.addInitScript(`
-        ${buildMobileCapInitScript(ws.baseUrl, ws.port)}
+        ${buildMobileCapInitScript(ws.baseUrl, ws.port, { authToken: mobDeviceToken })}
         window.__e2eMobMsgReqs = [];
         window.__e2eDiagnosticsUnavailable = true;
         window.__e2eFailedDiagnosticsRequests = 0;
@@ -1547,7 +1555,7 @@ test("P1 Suite 7: Mobile UX Regressions (PI-008 Overflow / Tap Actions / Compose
       try {
         await legacyTab.setViewport({ width: 375, height: 667, deviceScaleFactor: 2, mobile: true, touch: true });
         await legacyTab.addInitScript(`
-          ${buildMobileCapInitScript(ws.baseUrl, ws.port)}
+          ${buildMobileCapInitScript(ws.baseUrl, ws.port, { authToken: mobDeviceToken })}
           HTMLDialogElement.prototype.showModal = undefined;
         `);
         await legacyTab.navigate(mobSrv.origin);

@@ -6,6 +6,7 @@ import {
   FILE_MIME_TYPES as MIME_TYPES,
   MEDIA_EXTS,
   isSensitiveFilePath,
+  resolveCanonicalPath,
 } from "../lib/file-attachments.js";
 import { scanWorkspaceFiles } from "../lib/bot-workspace.js";
 
@@ -60,6 +61,11 @@ export async function parseJsonBody(
 
     const contentLength = Number(req.headers["content-length"]);
     if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      if (contentLength > hardAbortBytes) {
+        req.resume();
+        fail(makeTooLargeError());
+        return;
+      }
       tooLarge = true;
     }
 
@@ -99,6 +105,7 @@ export async function parseJsonBody(
         fail(new Error("invalid json"));
       }
     });
+    req.on("aborted", () => fail(new Error("request aborted")));
     req.on("error", (err) => fail(err));
   });
 }
@@ -135,12 +142,19 @@ export function sendJson(
   return true;
 }
 
+export function canonicalizePathSync(targetPath: string): string | null {
+  return resolveCanonicalPath(targetPath);
+}
+
 export function isInsideAllowedRoots(targetPath: string, roots: string[] = []) {
   const resolved = path.resolve(targetPath);
-  if (isSensitiveFilePath(resolved)) return false;
+  const canonical = canonicalizePathSync(resolved);
+  if (!canonical) return false;
+  if (isSensitiveFilePath(resolved) || isSensitiveFilePath(canonical)) return false;
   return roots.some((root) => {
     if (!root || typeof root !== "string") return false;
-    const r = path.resolve(root);
-    return resolved === r || resolved.startsWith(r + path.sep);
+    const r = canonicalizePathSync(root);
+    if (!r) return false;
+    return canonical === r || canonical.startsWith(r + path.sep);
   });
 }

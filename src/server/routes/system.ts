@@ -89,6 +89,59 @@ export function buildFullProviderBillingSummary(
   };
 }
 
+function mergeLiveBalanceRefreshResults(
+  ctx: ServerContext,
+  refreshed: Array<{ providerId: string; ok: boolean; entry: any }>
+): void {
+  if (refreshed.length === 0) return;
+  const latestProviders = ctx.resolveRawProviders?.() || [];
+  const latestProviderIds = new Set(latestProviders.map((p) => p?.id).filter(Boolean));
+  const latestSettings = ctx.store?.readSettings?.() || {};
+  const latestMap = normalizeProviderBillingMap(latestSettings, latestProviders);
+  let changed = false;
+  for (const item of refreshed) {
+    if (!latestProviderIds.has(item.providerId)) continue;
+    const base = latestMap[item.providerId];
+    if (!base) continue;
+    const baseRefreshedAt = Number(base.lastRefreshedAt || 0);
+    const baseUpdatedAt = Number(base.lastUpdatedAt || 0);
+    const itemRefreshedAt = Number(item.entry?.lastRefreshedAt || 0);
+    const itemUpdatedAt = Number(item.entry?.lastUpdatedAt || 0);
+    const baseTs = Math.max(
+      Number.isFinite(baseRefreshedAt) ? baseRefreshedAt : 0,
+      Number.isFinite(baseUpdatedAt) ? baseUpdatedAt : 0
+    );
+    const itemTs = Math.max(
+      Number.isFinite(itemRefreshedAt) ? itemRefreshedAt : 0,
+      Number.isFinite(itemUpdatedAt) ? itemUpdatedAt : 0
+    );
+    if (baseTs > 0 && itemTs > 0 && baseTs > itemTs) {
+      continue;
+    }
+    changed = true;
+    latestMap[item.providerId] = item.ok
+      ? {
+          ...base,
+          liveAvailable: item.entry.liveAvailable,
+          liveCurrency: item.entry.liveCurrency,
+          liveTotalNative: item.entry.liveTotalNative,
+          liveGrantedNative: item.entry.liveGrantedNative,
+          liveToppedUpNative: item.entry.liveToppedUpNative,
+          lastRefreshedAt: item.entry.lastRefreshedAt,
+          lastError: null,
+          lastUpdatedAt: item.entry.lastUpdatedAt,
+        }
+      : {
+          ...base,
+          lastError: item.entry.lastError,
+          lastUpdatedAt: item.entry.lastUpdatedAt,
+        };
+  }
+  if (changed) {
+    ctx.store?.writeSettings?.({ providerBilling: latestMap });
+  }
+}
+
 export async function runDueLiveBalanceRefreshes(
   ctx: ServerContext,
   now = Date.now()
@@ -99,7 +152,7 @@ export async function runDueLiveBalanceRefreshes(
   const due = rawProviders.filter((p) => isProviderDueForRefresh(currentMap[p.id], p, now));
   if (due.length === 0) return null;
 
-  const nextMap = { ...currentMap };
+  const refreshedEntries: Array<{ providerId: string; ok: boolean; entry: any }> = [];
   const refreshedIds: string[] = [];
   await Promise.all(
     due.map(async (p) => {
@@ -107,11 +160,11 @@ export async function runDueLiveBalanceRefreshes(
         fetchImpl: ctx.billingFetchImpl,
         now,
       });
-      nextMap[p.id] = res.entry;
+      refreshedEntries.push({ providerId: p.id, ok: res.ok, entry: res.entry });
       refreshedIds.push(p.id);
     })
   );
-  ctx.store?.writeSettings?.({ providerBilling: nextMap });
+  mergeLiveBalanceRefreshResults(ctx, refreshedEntries);
   const summary = buildFullProviderBillingSummary(ctx, { includeDisabled: false });
   const payload = { ok: true, merged: summary.merged, providers: summary.providers, usdToCnyRate: USD_TO_CNY };
   try {
@@ -171,18 +224,18 @@ export async function handleSystemRoutes(
           const targets = rawProviders.filter(
             (p) => p.enabled !== false && supportsLiveBalance(p)
           );
-          const nextMap = { ...currentMap };
+          const refreshedEntries: Array<{ providerId: string; ok: boolean; entry: any }> = [];
           const results: Array<{ providerId: string; ok: boolean; error: string | null }> = [];
           await Promise.all(
             targets.map(async (p) => {
               const r = await refreshProviderLiveBalance(currentMap[p.id], p, {
                 fetchImpl: ctx.billingFetchImpl,
               });
-              nextMap[p.id] = r.entry;
+              refreshedEntries.push({ providerId: p.id, ok: r.ok, entry: r.entry });
               results.push({ providerId: p.id, ok: r.ok, error: r.error });
             })
           );
-          ctx.store?.writeSettings?.({ providerBilling: nextMap });
+          mergeLiveBalanceRefreshResults(ctx, refreshedEntries);
           const full = buildFullProviderBillingSummary(ctx, { includeDisabled: false });
           const payload = {
             ok: true,
@@ -215,8 +268,7 @@ export async function handleSystemRoutes(
           const r = await refreshProviderLiveBalance(currentMap[targetId], provider, {
             fetchImpl: ctx.billingFetchImpl,
           });
-          const nextMap = { ...currentMap, [targetId]: r.entry };
-          ctx.store?.writeSettings?.({ providerBilling: nextMap });
+          mergeLiveBalanceRefreshResults(ctx, [{ providerId: targetId, ok: r.ok, entry: r.entry }]);
           const full = buildFullProviderBillingSummary(ctx, { includeDisabled: false });
           const card = full.providers.find((c) => c.providerId === targetId) || null;
           ctx.broadcastEvent?.({

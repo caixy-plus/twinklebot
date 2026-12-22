@@ -7,7 +7,7 @@ import path from "node:path";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
 import { encodeRelayInviteUri } from "../../src/shared/accounts-store.js";
 import { createSuiteCollector } from "../helpers/e2e-report-collector.js";
-import { createE2EWorkspace } from "../helpers/e2e-workspace-harness.js";
+import { createE2EWorkspace, mintE2EDeviceToken } from "../helpers/e2e-workspace-harness.js";
 
 function serveStaticDir(rootDir: string): Promise<{ server: http.Server; baseUrl: string; close: () => Promise<void> }> {
   const mime: Record<string, string> = {
@@ -646,6 +646,7 @@ test("P1 Suite 6: Unified Weak-Network Banner, WS Heartbeat/Backoff Reconnect & 
           },
         ],
       };
+      const inviteToken = mintE2EDeviceToken(localWs.dataDir, { deviceName: "MacMini-Remote QR" });
       const inviteUri = encodeRelayInviteUri({
         v: 1,
         instanceId: "remote-mac-02",
@@ -653,7 +654,7 @@ test("P1 Suite 6: Unified Weak-Network Banner, WS Heartbeat/Backoff Reconnect & 
         platform: "darwin",
         deployEnv: "local",
         relayUrl: localWs.baseUrl,
-        relayToken: "",
+        relayToken: inviteToken,
       });
 
       await mobTab.addInitScript(`

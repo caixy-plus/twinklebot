@@ -3,7 +3,13 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import type { ServerContext } from "./context.js";
-import { FALLBACK_HTML, MIME_TYPES, sendJson } from "./http-utils.js";
+import { safeTokenMatch } from "../lib/device-auth.js";
+import {
+  FALLBACK_HTML,
+  MIME_TYPES,
+  canonicalizePathSync,
+  sendJson,
+} from "./http-utils.js";
 
 function serveJsBuffer(
   res: http.ServerResponse,
@@ -46,13 +52,46 @@ const NOVNC_BUILTIN_QUERY_KEYS = new Set([
   "repeaterID",
 ]);
 
-function extractNovncRoutingParams(searchParams: URLSearchParams): Record<string, string> {
+const SAFE_NOVNC_ROUTING_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const FORBIDDEN_ROUTING_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const NOVNC_PROXY_TIMEOUT_MS = 15_000;
+const NOVNC_MAX_REWRITE_BYTES = 8 * 1024 * 1024;
+const NOVNC_WS_STRIPPED_HEADERS = new Set([
+  "authorization",
+  "cookie",
+  "x-local-token",
+  "x-local-control-token",
+]);
+
+export function extractNovncRoutingParams(searchParams: URLSearchParams): Record<string, string> {
   const extra: Record<string, string> = {};
   for (const [k, v] of searchParams.entries()) {
-    if (!k || NOVNC_BUILTIN_QUERY_KEYS.has(k)) continue;
+    if (
+      !k ||
+      NOVNC_BUILTIN_QUERY_KEYS.has(k) ||
+      FORBIDDEN_ROUTING_KEYS.has(k) ||
+      !SAFE_NOVNC_ROUTING_KEY_RE.test(k)
+    ) {
+      continue;
+    }
     extra[k] = v;
   }
   return extra;
+}
+
+export function serializeJsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function encodeRfc3986Component(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
 }
 
 export function appendTokenToRelativeAssetUrl(
@@ -75,7 +114,7 @@ export function appendTokenToRelativeAssetUrl(
   let changed = false;
   if (tok && !/(?:^|[?&])token=/i.test(basePart)) {
     const sep = basePart.includes("?") ? "&" : "?";
-    basePart = `${basePart}${sep}token=${encodeURIComponent(tok)}`;
+    basePart = `${basePart}${sep}token=${encodeRfc3986Component(tok)}`;
     changed = true;
   }
   for (const [k, v] of extraEntries) {
@@ -83,7 +122,7 @@ export function appendTokenToRelativeAssetUrl(
     const existingRe = new RegExp(`(?:^|[?&])${escaped}=`, "i");
     if (!existingRe.test(basePart)) {
       const sep = basePart.includes("?") ? "&" : "?";
-      basePart = `${basePart}${sep}${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
+      basePart = `${basePart}${sep}${encodeRfc3986Component(k)}=${encodeRfc3986Component(v)}`;
       changed = true;
     }
   }
@@ -131,7 +170,7 @@ export function rewriteNovncCssAssets(
       /(@import\s+)(["'])([^"']+)\2/gi,
       (full, prefix, quote, val) => {
         const next = appendTokenToRelativeAssetUrl(val, tok, extraParams);
-        return next === val ? full : `${prefix}${quote}${next}${quote})`;
+        return next === val ? full : `${prefix}${quote}${next}${quote}`;
       }
     );
 }
@@ -280,7 +319,14 @@ export function handleStaticAndNoVnc(
       const fwdPrefix = String(_req.headers["x-forwarded-prefix"] || "")
         .trim()
         .replace(/\/+$/, "");
-      const location = fwdPrefix
+      const isValidFwdPrefix =
+        Boolean(fwdPrefix) &&
+        fwdPrefix.startsWith("/") &&
+        !fwdPrefix.startsWith("//") &&
+        !fwdPrefix.includes("://") &&
+        !fwdPrefix.includes("\\") &&
+        !/[\x00-\x1f\x7f]/.test(fwdPrefix);
+      const location = isValidFwdPrefix
         ? `${fwdPrefix}/novnc/vnc.html${url.search || ""}`
         : `novnc/vnc.html${url.search || ""}`;
       res.writeHead(302, { Location: location });
@@ -310,12 +356,20 @@ export function handleStaticAndNoVnc(
           port: Number(targetUrl.port || 80),
           path: upstreamPath,
           method,
+          timeout: NOVNC_PROXY_TIMEOUT_MS,
           headers: {
             host: targetUrl.host,
             ...(mightRewriteNovnc ? { "accept-encoding": "identity" } : {}),
           },
         },
         (proxyRes) => {
+          proxyRes.on("error", () => {
+            if (!res.headersSent) {
+              sendJson(res, 502, { error: "cloud desktop noVNC stream error" });
+            } else if (!res.writableEnded) {
+              res.destroy();
+            }
+          });
           const outHeaders = { ...proxyRes.headers };
           delete outHeaders["content-security-policy"];
           delete outHeaders["x-frame-options"];
@@ -344,13 +398,31 @@ export function handleStaticAndNoVnc(
             return proxyRes.pipe(res);
           }
           const chunks: Buffer[] = [];
-          proxyRes.on("data", (c) => chunks.push(c));
+          let receivedBytes = 0;
+          let exceededLimit = false;
+          proxyRes.on("data", (c: Buffer) => {
+            if (exceededLimit) return;
+            receivedBytes += c.length;
+            if (receivedBytes > NOVNC_MAX_REWRITE_BYTES) {
+              exceededLimit = true;
+              chunks.length = 0;
+              proxyRes.destroy();
+              if (!res.headersSent) {
+                sendJson(res, 502, { error: "cloud desktop noVNC response too large" });
+              } else if (!res.writableEnded) {
+                res.destroy();
+              }
+              return;
+            }
+            chunks.push(c);
+          });
           proxyRes.on("end", () => {
+            if (exceededLimit || res.writableEnded || res.headersSent) return;
             const rawText = Buffer.concat(chunks).toString("utf8");
             let outText = rawText;
             if (isVncHtml) {
               const fetchTokenHook = needAssetParamRewrite
-                ? `try{var _locParams=new URLSearchParams(window.location.search);var _extraKeys=${JSON.stringify(Object.keys(extraRoutingParams))};var _rt=_locParams.get("token");if((_rt||_extraKeys.length>0)&&typeof window.fetch==="function"){var _origFetch=window.fetch.bind(window);window.fetch=function(input,init){try{var raw=typeof input==="string"?input:input&&typeof input.url==="string"?input.url:"";if(raw&&!/^(?:data:|blob:)/i.test(raw)){var u=new URL(raw,window.location.href);if(u.origin===window.location.origin){if(_rt&&!u.searchParams.has("token"))u.searchParams.set("token",_rt);for(var _i=0;_i<_extraKeys.length;_i++){var _ek=_extraKeys[_i];if(_locParams.has(_ek)&&!u.searchParams.has(_ek))u.searchParams.set(_ek,_locParams.get(_ek));}if(typeof input==="string"){input=u.toString();}else if(typeof Request!=="undefined"&&input instanceof Request){input=new Request(u.toString(),input);}}}}catch(_){}return _origFetch(input,init);};}}catch(_){}`
+                ? `try{var _locParams=new URLSearchParams(window.location.search);var _extraKeys=${serializeJsonForInlineScript(Object.keys(extraRoutingParams))};var _rt=_locParams.get("token");if((_rt||_extraKeys.length>0)&&typeof window.fetch==="function"){var _origFetch=window.fetch.bind(window);window.fetch=function(input,init){try{var raw=typeof input==="string"?input:input&&typeof input.url==="string"?input.url:"";if(raw&&!/^(?:data:|blob:)/i.test(raw)){var u=new URL(raw,window.location.href);if(u.origin===window.location.origin){if(_rt&&!u.searchParams.has("token"))u.searchParams.set("token",_rt);for(var _i=0;_i<_extraKeys.length;_i++){var _ek=_extraKeys[_i];if(_locParams.has(_ek)&&!u.searchParams.has(_ek))u.searchParams.set(_ek,_locParams.get(_ek));}if(typeof input==="string"){input=u.toString();}else if(typeof Request!=="undefined"&&input instanceof Request){input=new Request(u.toString(),input);}}}}catch(_){}return _origFetch(input,init);};}}catch(_){}`
                 : "";
               const hideCss =
                 "<style>#noVNC_control_bar_anchor,#noVNC_control_bar,#noVNC_control_bar_handle,#noVNC_control_bar_hint,#noVNC_status,#noVNC_mobile_buttons,#top_bar{display:none!important;visibility:hidden!important;pointer-events:none!important;}</style>" +
@@ -381,9 +453,24 @@ export function handleStaticAndNoVnc(
           });
         }
       );
+      proxyReq.on("timeout", () => {
+        proxyReq.destroy(new Error("noVNC proxy timeout"));
+        if (!res.headersSent) {
+          sendJson(res, 504, { error: "cloud desktop noVNC timed out" });
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+      });
       proxyReq.on("error", () => {
         if (!res.headersSent) {
           sendJson(res, 502, { error: "cloud desktop noVNC unavailable" });
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+      });
+      res.once("close", () => {
+        if (!res.writableEnded) {
+          proxyReq.destroy();
         }
       });
       return proxyReq.end();
@@ -402,6 +489,10 @@ export function handleStaticAndNoVnc(
   if (subpath.startsWith("/public/")) {
     subpath = subpath.slice("/public".length);
   }
+  const realPublicDir = canonicalizePathSync(activePublicDir);
+  if (!realPublicDir) {
+    return sendJson(res, 404, { error: "not found" });
+  }
   const targetPath = path.resolve(activePublicDir, "." + subpath);
   const rel = path.relative(activePublicDir, targetPath);
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
@@ -412,12 +503,21 @@ export function handleStaticAndNoVnc(
     return sendJson(res, 404, { error: "not found" });
   }
 
-  const stat = fs.statSync(targetPath);
+  const realTargetPath = canonicalizePathSync(targetPath);
+  if (!realTargetPath) {
+    return sendJson(res, 404, { error: "not found" });
+  }
+  const realRel = path.relative(realPublicDir, realTargetPath);
+  if (realRel.startsWith("..") || path.isAbsolute(realRel)) {
+    return sendJson(res, 404, { error: "not found" });
+  }
+
+  const stat = fs.statSync(realTargetPath);
   if (!stat.isFile()) {
     return sendJson(res, 404, { error: "not found" });
   }
 
-  const ext = path.extname(targetPath).toLowerCase();
+  const ext = path.extname(realTargetPath).toLowerCase();
   const contentType = MIME_TYPES[ext] || "application/octet-stream";
   res.writeHead(200, {
     "Content-Type": contentType,
@@ -427,7 +527,7 @@ export function handleStaticAndNoVnc(
   if (method === "HEAD") {
     return res.end();
   }
-  return fs.createReadStream(targetPath).pipe(res);
+  return fs.createReadStream(realTargetPath).pipe(res);
 }
 
 function resolveNovncTargetBot(
@@ -484,7 +584,7 @@ export function createNovncUpgradeHandler(ctx: ServerContext) {
           ? authHeader.slice(7).trim()
           : "";
         const queryTok = (parsedUrl.searchParams.get("token") || "").trim();
-        if ((bearerTok || queryTok) !== ctx.finalConfig.cloudAuthToken) {
+        if (!safeTokenMatch(bearerTok || queryTok, ctx.finalConfig.cloudAuthToken)) {
           socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
           socket.destroy();
           return;
@@ -547,7 +647,9 @@ export function createNovncUpgradeHandler(ctx: ServerContext) {
             const headerLines: string[] = [];
             for (const [k, v] of Object.entries(req.headers || {})) {
               if (v === undefined) continue;
-              if (k.toLowerCase() === "host") {
+              const lowerKey = k.toLowerCase();
+              if (NOVNC_WS_STRIPPED_HEADERS.has(lowerKey)) continue;
+              if (lowerKey === "host") {
                 headerLines.push(`Host: ${upHost}:${upPort}`);
               } else if (Array.isArray(v)) {
                 for (const item of v) headerLines.push(`${k}: ${item}`);

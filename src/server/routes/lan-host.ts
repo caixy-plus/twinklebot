@@ -19,6 +19,7 @@ import {
   scanWorkspaceFiles,
   sendJson,
 } from "../http-utils.js";
+import { safeTokenMatch } from "../../lib/device-auth.js";
 import { isHostTool, runHostTool } from "../../agent/host-tools.js";
 import { scrubSecretValuesDeep } from "../../agent/secret-resolver.js";
 import { assessToolCall } from "../../agent/policy.js";
@@ -189,7 +190,7 @@ export async function handleLanHostRoutes(
                   .startsWith("bearer ")
                   ? String(req.headers.authorization || "").slice(7).trim()
                   : "");
-              if (localTok !== ctx.finalConfig.localControlToken) {
+              if (!safeTokenMatch(localTok, ctx.finalConfig.localControlToken)) {
                 return sendJson(res, 401, {
                   error: "unauthorized: invalid local control token",
                 });
@@ -261,7 +262,7 @@ export async function handleLanHostRoutes(
                 .startsWith("bearer ")
                 ? String(req.headers.authorization || "").slice(7).trim()
                 : "");
-            if (localTok !== ctx.finalConfig.localControlToken) {
+            if (!safeTokenMatch(localTok, ctx.finalConfig.localControlToken)) {
               return sendJson(res, 401, {
                 error: "unauthorized: invalid local control token",
               });

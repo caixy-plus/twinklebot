@@ -516,6 +516,15 @@ export function createStore(dataDir: string) {
     } catch {
       // ignore
     }
+    try {
+      const schedules = readSchedules();
+      const remaining = schedules.filter((item) => item?.sessionId !== id);
+      if (remaining.length !== schedules.length) {
+        writeSchedules(remaining);
+      }
+    } catch {
+      // ignore schedule cleanup errors
+    }
     seqMap.delete(id);
     eventsCache.delete(id);
     return true;
@@ -658,14 +667,20 @@ export function createStore(dataDir: string) {
 
   function appendEvent(id: string, event: Record<string, any>) {
     if (!isSafeId(id)) throw new Error(`Invalid session id: ${id}`);
+    const sessionJsonPath = path.join(sessionsDir, `${id}.json`);
+    const safeEvent = redactPersistedValue(event);
+    const at = new Date().toISOString();
+    if (!fs.existsSync(sessionJsonPath)) {
+      seqMap.delete(id);
+      eventsCache.delete(id);
+      return { ...safeEvent, seq: 0, at };
+    }
     const ndjsonPath = path.join(sessionsDir, `${id}.ndjson`);
     if (!seqMap.has(id)) {
       seqMap.set(id, getLastSeq(ndjsonPath));
     }
     const seq = (seqMap.get(id) ?? 0) + 1;
     seqMap.set(id, seq);
-    const at = new Date().toISOString();
-    const safeEvent = redactPersistedValue(event);
     const storedEvent = { ...safeEvent, seq, at };
 
     fs.mkdirSync(sessionsDir, { recursive: true });
@@ -777,7 +792,16 @@ export function createStore(dataDir: string) {
     const tmpPath = `${ndjsonPath}.${process.pid}.${Date.now()}.${unique}.tmp`;
     const body = keptEvents.map((e) => JSON.stringify(e)).join("\n");
     fs.writeFileSync(tmpPath, body ? `${body}\n` : "", "utf-8");
-    fs.renameSync(tmpPath, ndjsonPath);
+    try {
+      fs.renameSync(tmpPath, ndjsonPath);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failures
+      }
+      throw err;
+    }
     eventsCache.set(id, keptEvents.slice());
 
     let maxSeq = 0;
@@ -866,6 +890,10 @@ export function createStore(dataDir: string) {
 
   function saveHistory(id: string, input: unknown): void {
     if (!isSafeId(id)) throw new Error(`Invalid session id: ${id}`);
+    const sessionJsonPath = path.join(sessionsDir, `${id}.json`);
+    if (!fs.existsSync(sessionJsonPath)) {
+      return;
+    }
     const historyPath = path.join(sessionsDir, `${id}.history.json`);
     writeJsonAtomic(historyPath, redactPersistedValue(input), { compact: true });
   }

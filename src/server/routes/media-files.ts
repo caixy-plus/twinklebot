@@ -14,12 +14,14 @@ import {
   UUID_REGEX,
   VALID_HOST_EXEC_MODES,
   VALID_PROFILE_COLORS,
+  canonicalizePathSync,
   isInsideAllowedRoots,
   parseJsonBody,
   scanWorkspaceFiles,
   sendJson,
   sendParseBodyError,
 } from "../http-utils.js";
+import { isLocalDesktopControlRequest } from "./relay.js";
 import {
   runBotCollabTool,
   saveGeneratedImageFile,
@@ -251,18 +253,34 @@ export async function handleMediaFilesRoutes(
             if (!isInsideAllowedRoots(reqPath, ctx.finalConfig.writeRoots)) {
               return sendJson(res, 403, { error: "access denied" });
             }
-            if (
-              explicitSessionId &&
-              isOtherBotPrivateWorkspacePath(
-                reqPath,
-                ctx.finalConfig.writeRoots,
-                explicitSessionId,
-                collectKnownBotSessionIds(ctx.store)
-              )
-            ) {
+            const resolved = canonicalizePathSync(reqPath);
+            if (!resolved) {
               return sendJson(res, 403, { error: "access denied" });
             }
-            const resolved = path.resolve(reqPath);
+            if (explicitSessionId) {
+              const knownBotIds = collectKnownBotSessionIds(ctx.store);
+              const canonicalRoots = (
+                Array.isArray(ctx.finalConfig.writeRoots) ? ctx.finalConfig.writeRoots : []
+              )
+                .map((r) => (typeof r === "string" && r ? canonicalizePathSync(r) : null))
+                .filter((r): r is string => Boolean(r));
+              if (
+                isOtherBotPrivateWorkspacePath(
+                  reqPath,
+                  ctx.finalConfig.writeRoots,
+                  explicitSessionId,
+                  knownBotIds
+                ) ||
+                isOtherBotPrivateWorkspacePath(
+                  resolved,
+                  canonicalRoots,
+                  explicitSessionId,
+                  knownBotIds
+                )
+              ) {
+                return sendJson(res, 403, { error: "access denied" });
+              }
+            }
             if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
               return sendJson(res, 404, { error: "source image file not found" });
             }
@@ -387,20 +405,33 @@ export async function handleMediaFilesRoutes(
         if (method === "GET" && pathname === "/api/workspace/file") {
           const requestedPath = url.searchParams.get("path") || "";
           const reqSessionId = String(url.searchParams.get("sessionId") || "").trim();
+          const knownBotIds = reqSessionId ? collectKnownBotSessionIds(ctx.store) : undefined;
+          const resolved = requestedPath ? canonicalizePathSync(requestedPath) : null;
+          const canonicalRoots = reqSessionId
+            ? (Array.isArray(ctx.finalConfig.writeRoots) ? ctx.finalConfig.writeRoots : [])
+                .map((r) => (typeof r === "string" && r ? canonicalizePathSync(r) : null))
+                .filter((r): r is string => Boolean(r))
+            : [];
           if (
             !requestedPath ||
+            !resolved ||
             !isInsideAllowedRoots(requestedPath, ctx.finalConfig.writeRoots) ||
             (reqSessionId &&
-              isOtherBotPrivateWorkspacePath(
+              (isOtherBotPrivateWorkspacePath(
                 requestedPath,
                 ctx.finalConfig.writeRoots,
                 reqSessionId,
-                collectKnownBotSessionIds(ctx.store)
-              ))
+                knownBotIds
+              ) ||
+                isOtherBotPrivateWorkspacePath(
+                  resolved,
+                  canonicalRoots,
+                  reqSessionId,
+                  knownBotIds
+                )))
           ) {
             return sendJson(res, 403, { error: "access denied" });
           }
-          const resolved = path.resolve(requestedPath);
           if (!fs.existsSync(resolved)) {
             return sendJson(res, 404, { error: "file not found" });
           }
@@ -435,12 +466,16 @@ export async function handleMediaFilesRoutes(
 
         // GET /api/files/meta?path=...
         if (method === "GET" && pathname === "/api/files/meta") {
+          if (!isLocalDesktopControlRequest(req)) {
+            return sendJson(res, 403, { error: "local desktop access required" });
+          }
           const requestedPath = url.searchParams.get("path") || "";
           const resolved = expandUserPath(requestedPath);
-          if (!resolved || isSensitiveFilePath(resolved)) {
+          const canonical = resolved ? canonicalizePathSync(resolved) : null;
+          if (!resolved || !canonical || isSensitiveFilePath(resolved) || isSensitiveFilePath(canonical)) {
             return sendJson(res, 403, { error: "access denied" });
           }
-          if (!fs.existsSync(resolved)) {
+          if (!fs.existsSync(canonical)) {
             return sendJson(res, 200, {
               ok: true,
               exists: false,
@@ -448,23 +483,26 @@ export async function handleMediaFilesRoutes(
               ext: path.extname(resolved).toLowerCase(),
             });
           }
-          const stat = fs.statSync(resolved);
-          const ext = path.extname(resolved).toLowerCase();
+          const stat = fs.statSync(canonical);
+          const ext = path.extname(canonical).toLowerCase();
           return sendJson(res, 200, {
             ok: true,
             exists: stat.isFile(),
             name: path.basename(resolved),
-            path: resolved,
+            path: canonical,
             size: stat.size,
             mtime: stat.mtime.toISOString(),
             ext,
             mimeType: inferFileMimeType(ext),
-            inWorkspace: isInsideAllowedRoots(resolved, ctx.finalConfig.writeRoots),
+            inWorkspace: isInsideAllowedRoots(canonical, ctx.finalConfig.writeRoots),
           });
         }
 
         // POST /api/files/open
         if (method === "POST" && pathname === "/api/files/open") {
+          if (!isLocalDesktopControlRequest(req)) {
+            return sendJson(res, 403, { error: "local desktop access required" });
+          }
           let body;
           try {
             body = await parseJsonBody(req);
@@ -473,14 +511,15 @@ export async function handleMediaFilesRoutes(
           }
           const rawPath = String(body?.path || "").trim();
           const resolved = expandUserPath(rawPath);
-          if (!resolved || isSensitiveFilePath(resolved)) {
+          const canonical = resolved ? canonicalizePathSync(resolved) : null;
+          if (!resolved || !canonical || isSensitiveFilePath(resolved) || isSensitiveFilePath(canonical)) {
             return sendJson(res, 403, { error: "access denied" });
           }
-          if (!fs.existsSync(resolved)) {
+          if (!fs.existsSync(canonical)) {
             return sendJson(res, 404, { error: "file not found" });
           }
           const reveal = Boolean(body?.reveal);
-          const args = reveal ? ["-R", resolved] : [resolved];
+          const args = reveal ? ["-R", canonical] : [canonical];
           try {
             await new Promise<void>((resolve, reject) => {
               execFile("/usr/bin/open", args, { timeout: 10000 }, (err) => {
@@ -488,7 +527,7 @@ export async function handleMediaFilesRoutes(
                 else resolve();
               });
             });
-            return sendJson(res, 200, { ok: true, path: resolved, reveal });
+            return sendJson(res, 200, { ok: true, path: canonical, reveal });
           } catch (err: any) {
             return sendJson(res, 500, {
               error: err?.message || "failed to open file",

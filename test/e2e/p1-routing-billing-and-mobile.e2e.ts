@@ -8,7 +8,7 @@ import path from "node:path";
 import { launchHeadlessChrome, type HeadlessChromeSession } from "../helpers/cdp-browser-harness.js";
 import { SAMPLE_PNG_BUFFER } from "../helpers/e2e-protocol-fixtures.js";
 import { createSuiteCollector, EnvSkipSignal, PROJECT_ROOT } from "../helpers/e2e-report-collector.js";
-import { createE2EWorkspace } from "../helpers/e2e-workspace-harness.js";
+import { createE2EWorkspace, mintE2EDeviceToken } from "../helpers/e2e-workspace-harness.js";
 
 test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context Compression, Billing & Mobile App Bundle", async (t) => {
   const collector = createSuiteCollector("p1-routing-billing-and-mobile");
@@ -753,9 +753,10 @@ test("P1 Suite 6: Multi-Provider Routing Failover, Image/SVG Fallback, Context C
       t.after(() => mobTab?.close());
       await mobTab.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, mobile: true, touch: true });
 
+      const mobDeviceToken = mintE2EDeviceToken(ws.dataDir, { deviceName: "E2E Mobile" });
       const accountsJson = JSON.stringify({
         activeAccountId: "cloud-e2e-mob",
-        accounts: [{ id: "cloud-e2e-mob", type: "cloud", name: "E2E Node", baseUrl: ws.baseUrl, authToken: "" }],
+        accounts: [{ id: "cloud-e2e-mob", type: "cloud", name: "E2E Node", baseUrl: ws.baseUrl, authToken: mobDeviceToken }],
       });
       await mobTab.addInitScript(`
         window.__e2eCapCalls = { orientation: [], minimizeCount: 0, backListeners: [] };

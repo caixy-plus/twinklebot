@@ -7,6 +7,7 @@ import path from "node:path";
 import { createModel } from "../../src/agent/model.js";
 import { createRunner } from "../../src/agent/runner.js";
 import { createScheduler } from "../../src/agent/scheduler.js";
+import { createDeviceAuthManager } from "../../src/lib/device-auth.js";
 import { createServer } from "../../src/server/index.js";
 import { createStore } from "../../src/store/index.js";
 import { SAMPLE_PNG_BASE64, startMockLlmServer } from "./e2e-protocol-fixtures.js";
@@ -332,4 +333,23 @@ export async function createE2EWorkspace(opts: E2EWorkspaceOptions = {}) {
     waitUntil,
     close,
   };
+}
+
+export function mintE2EDeviceToken(
+  dataDir: string,
+  opts: { deviceName?: string; platform?: string; deviceId?: string } = {}
+): string {
+  const mgr = createDeviceAuthManager(null, { dataDir });
+  const req = mgr.createPairingRequest({
+    deviceName: opts.deviceName || "E2E Mobile",
+    platform: opts.platform || "android",
+    deviceId: opts.deviceId || `e2e-dev-${crypto.randomUUID().slice(0, 8)}`,
+  });
+  const verified = mgr.verifyPairing({
+    pairingId: req.pairingId,
+    code: req.code,
+    deviceName: opts.deviceName || "E2E Mobile",
+    platform: opts.platform || "android",
+  });
+  return verified.deviceToken;
 }

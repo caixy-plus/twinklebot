@@ -2,7 +2,11 @@ import http from "node:http";
 import os from "node:os";
 import type { ServerContext } from "../context.js";
 import { parseJsonBody, sendJson } from "../http-utils.js";
-import { isLoopbackAddress } from "../../lib/device-auth.js";
+import {
+  isLoopbackAddress,
+  isLoopbackHostHeader,
+  isSameOriginRequest,
+} from "../../lib/device-auth.js";
 import { renderQrSvg } from "../../shared/qr-svg.js";
 import {
   LOCAL_ACCOUNT_ID,
@@ -24,7 +28,7 @@ export function isRelayIngressRequest(req: http.IncomingMessage | any): boolean 
 export function isLocalDesktopControlRequest(req: http.IncomingMessage | any): boolean {
   if (isRelayIngressRequest(req)) return false;
   const remoteAddr = req?.socket?.remoteAddress || req?.connection?.remoteAddress || "";
-  return isLoopbackAddress(remoteAddr);
+  return isLoopbackAddress(remoteAddr) && isLoopbackHostHeader(req) && isSameOriginRequest(req);
 }
 
 function resolveBestLanUrl(port: number): string {
@@ -149,8 +153,12 @@ export function createAccountDirectoryActions({
     let inlineToken = "";
     try {
       const u = new URL(rawUrl);
-      const qTok = u.searchParams.get("token") || "";
-      u.searchParams.delete("token");
+      let qTok = "";
+      for (const [k, v] of u.searchParams.entries()) {
+        if (/^(?:token|access_token|auth_token|relay_token)$/i.test(k) && v && !qTok) {
+          qTok = v;
+        }
+      }
       cleanUrl = normalizeBaseUrl(u.toString());
       inlineToken = qTok.trim();
     } catch (err: any) {
@@ -515,7 +523,7 @@ export async function handleRelayAndAccountsRoutes(
   const dirActions = ctx.accountDirectoryActions;
   if (pathname === "/api/accounts" && method === "GET") {
     if (!dirActions) return sendJson(res, 200, { ok: true, accounts: [] });
-    const wantSync = url.searchParams.get("sync") === "1" && !isRelayIngressRequest(req);
+    const wantSync = url.searchParams.get("sync") === "1" && isLocalDesktopControlRequest(req);
     return sendJson(res, 200, {
       ok: true,
       accounts: dirActions.list({ includeSecrets: wantSync }),
