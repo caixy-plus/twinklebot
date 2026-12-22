@@ -183,7 +183,14 @@ if [ -z "$NEW_APP" ]; then
   exit 1
 fi
 
-# 2. Swap app bundle atomically with rollback protection
+# 2. Verify macOS code signature on staged app bundle before swapping
+if [ "\${TWINKLEBOT_VERIFY_CODESIGN:-1}" = "1" ]; then
+  if ! codesign --verify --strict --deep "$NEW_APP" >/dev/null 2>&1; then
+    exit 1
+  fi
+fi
+
+# 3. Swap app bundle atomically with rollback protection
 HAD_TARGET=0
 if [ -d "$TARGET_APP" ]; then
   HAD_TARGET=1
@@ -284,13 +291,16 @@ export function stageAndLaunchShellUpdate(opts: {
   oldPid: number;
   tmpDir?: string;
   cleanInstaller?: boolean;
+  verifyCodesign?: boolean;
   launchCmdOverride?: string;
   spawnFn?: typeof spawn;
 }): { ok: true; helperPid: number; scriptPath: string; logPath: string } {
   const baseTmp = opts.tmpDir || os.tmpdir();
-  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const workDir = path.join(baseTmp, `twinklebot-shell-upd-${stamp}`);
-  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(baseTmp, { recursive: true });
+  const workDir = fs.mkdtempSync(path.join(baseTmp, "twinklebot-shell-upd-"));
+  if (process.platform !== "win32") {
+    fs.chmodSync(workDir, 0o700);
+  }
 
   const scriptPath = path.join(workDir, "update.sh");
   const logPath = path.join(workDir, "update.log");
@@ -308,6 +318,7 @@ export function stageAndLaunchShellUpdate(opts: {
     TWINKLEBOT_TARGET_PATH: opts.plan.targetPath,
     TWINKLEBOT_WORK_DIR: workDir,
     TWINKLEBOT_CLEAN_INSTALLER: opts.cleanInstaller === false ? "0" : "1",
+    TWINKLEBOT_VERIFY_CODESIGN: opts.verifyCodesign === false ? "0" : "1",
     ...(opts.launchCmdOverride ? { TWINKLEBOT_LAUNCH_CMD: opts.launchCmdOverride } : {}),
   };
 

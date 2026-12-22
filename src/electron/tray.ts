@@ -10,6 +10,7 @@ import {
 } from "electron";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { computeTrayPopoverPosition } from "./desktop-prefs.js";
 
 export interface TrayStatusSnapshot {
@@ -40,11 +41,41 @@ export interface TrayManagerOptions {
 const POPOVER_WIDTH = 332;
 const POPOVER_HEIGHT = 508;
 
+function isSameTrayFileUrl(rawUrl: string, trayHtmlUrl: URL): boolean {
+  const parsed = URL.parse(rawUrl);
+  if (!parsed || parsed.protocol !== "file:") return false;
+  if (parsed.host.toLowerCase() !== trayHtmlUrl.host.toLowerCase()) return false;
+  try {
+    return (
+      decodeURIComponent(parsed.pathname).toLowerCase() ===
+      decodeURIComponent(trayHtmlUrl.pathname).toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function createTrayManager(options: TrayManagerOptions) {
   let tray: Tray | null = null;
   let popoverWindow: BrowserWindow | null = null;
   let lastHiddenAt = 0;
   let disposed = false;
+  const trayHtmlPath = path.join(options.appRoot, "electron", "tray.html");
+  const trayHtmlUrl = pathToFileURL(trayHtmlPath);
+
+  function isTrustedTraySender(event: Electron.IpcMainInvokeEvent): boolean {
+    if (!popoverWindow || popoverWindow.isDestroyed()) return false;
+    if (event.sender !== popoverWindow.webContents) return false;
+    const frame = event.senderFrame;
+    if (!frame || frame !== event.sender.mainFrame) return false;
+    return isSameTrayFileUrl(frame.url, trayHtmlUrl);
+  }
+
+  function assertTrustedTraySender(event: Electron.IpcMainInvokeEvent): void {
+    if (!isTrustedTraySender(event)) {
+      throw new Error("Untrusted tray IPC sender");
+    }
+  }
 
   function loadTrayIcon() {
     const buildDir = path.join(options.appRoot, "build");
@@ -131,7 +162,14 @@ export function createTrayManager(options: TrayManagerOptions) {
       }
     });
 
-    win.loadFile(path.join(options.appRoot, "electron", "tray.html"));
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    win.webContents.on("will-navigate", (event, targetUrl) => {
+      if (!isSameTrayFileUrl(targetUrl, trayHtmlUrl)) {
+        event.preventDefault();
+      }
+    });
+
+    win.loadFile(trayHtmlPath);
     popoverWindow = win;
     return win;
   }
@@ -239,8 +277,12 @@ export function createTrayManager(options: TrayManagerOptions) {
     ipcMain.removeHandler("twinklebot-tray:copy-text");
     ipcMain.removeHandler("twinklebot-tray:quit");
 
-    ipcMain.handle("twinklebot-tray:get-state", () => options.getStatusSnapshot());
-    ipcMain.handle("twinklebot-tray:action", (_ev, action: string) => {
+    ipcMain.handle("twinklebot-tray:get-state", (ev) => {
+      assertTrustedTraySender(ev);
+      return options.getStatusSnapshot();
+    });
+    ipcMain.handle("twinklebot-tray:action", (ev, action: string) => {
+      assertTrustedTraySender(ev);
       hidePopover();
       if (action === "show-window") {
         options.onShowWindow();
@@ -255,21 +297,25 @@ export function createTrayManager(options: TrayManagerOptions) {
       }
       return { ok: true };
     });
-    ipcMain.handle("twinklebot-tray:set-keep-background", (_ev, enabled: boolean) => {
+    ipcMain.handle("twinklebot-tray:set-keep-background", (ev, enabled: boolean) => {
+      assertTrustedTraySender(ev);
       options.onSetKeepInBackground(Boolean(enabled));
       pushStateToPopover();
       return { ok: true };
     });
-    ipcMain.handle("twinklebot-tray:set-launch-at-login", (_ev, enabled: boolean) => {
+    ipcMain.handle("twinklebot-tray:set-launch-at-login", (ev, enabled: boolean) => {
+      assertTrustedTraySender(ev);
       options.onSetLaunchAtLogin?.(Boolean(enabled));
       pushStateToPopover();
       return { ok: true };
     });
-    ipcMain.handle("twinklebot-tray:copy-text", (_ev, text: string) => {
+    ipcMain.handle("twinklebot-tray:copy-text", (ev, text: string) => {
+      assertTrustedTraySender(ev);
       clipboard.writeText(String(text || ""));
       return { ok: true };
     });
-    ipcMain.handle("twinklebot-tray:quit", () => {
+    ipcMain.handle("twinklebot-tray:quit", (ev) => {
+      assertTrustedTraySender(ev);
       hidePopover();
       options.onQuit();
       return { ok: true };

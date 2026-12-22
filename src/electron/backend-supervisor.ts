@@ -20,6 +20,7 @@ export interface BackendSupervisorOptions {
   isPackaged?: boolean;
   bootTimeoutMs?: number;
   gracefulStopMs?: number;
+  crashResetWindowMs?: number;
   coreOtaManager: CoreOtaManager;
   getDesktopConfig: () => Record<string, any>;
   getWindowVisible?: () => boolean;
@@ -39,10 +40,19 @@ const DEFAULT_TRAY_SNAPSHOT: BackendTraySnapshot = {
   relayConfigured: false,
 };
 
+export const DEFAULT_GRACEFUL_STOP_MS = 2500;
+export const DEFAULT_FORCE_KILL_GRACE_MS = 1500;
+export const DEFAULT_CRASH_RESET_WINDOW_MS = 30_000;
+
 export function createBackendSupervisor(options: BackendSupervisorOptions) {
   const nodeExec = options.nodeExecPath || process.execPath;
   const bootTimeoutMs = Math.max(500, Number(options.bootTimeoutMs ?? 8000));
-  const gracefulStopMs = Math.max(200, Number(options.gracefulStopMs ?? 2500));
+  const gracefulStopMs = Math.max(200, Number(options.gracefulStopMs ?? DEFAULT_GRACEFUL_STOP_MS));
+  const forceKillTimeoutMs = gracefulStopMs + DEFAULT_FORCE_KILL_GRACE_MS;
+  const crashResetWindowMs = Math.max(
+    100,
+    Number(options.crashResetWindowMs ?? DEFAULT_CRASH_RESET_WINDOW_MS)
+  );
 
   let child: ChildProcess | null = null;
   let currentUrl = "";
@@ -60,7 +70,15 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
   let lastSnapshot: BackendTraySnapshot = { ...DEFAULT_TRAY_SNAPSHOT };
   let crashWindowStart = 0;
   let consecutiveCrashes = 0;
+  let stabilityTimer: ReturnType<typeof setTimeout> | null = null;
   let startGeneration = 0;
+
+  function clearStabilityTimer() {
+    if (stabilityTimer) {
+      clearTimeout(stabilityTimer);
+      stabilityTimer = null;
+    }
+  }
 
   const pendingWorkerReqs = new Map<
     string,
@@ -109,8 +127,9 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
 
   async function stopChild(proc: ChildProcess | null): Promise<void> {
     if (!proc) return;
+    clearStabilityTimer();
     clearPendingReqs();
-    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return;
 
     await new Promise<void>((resolve) => {
       let finished = false;
@@ -142,7 +161,7 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
           } catch {}
         }
         done();
-      }, gracefulStopMs + 1500);
+      }, forceKillTimeoutMs);
       killTimer.unref?.();
     });
   }
@@ -183,6 +202,9 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
     coreBuild: string;
     coreVersion: string;
   }> {
+    if (disposed) {
+      throw new Error("后端监督器已停止，拒绝启动后端子进程");
+    }
     startGeneration += 1;
     const myGen = startGeneration;
     expectedShutdown = false;
@@ -282,6 +304,11 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
             deferredTimer = setTimeout(() => {
               deferredTimer = null;
               if (!switchingInFlight && !disposed) {
+                if (rb.mode === "builtin") {
+                  options.coreOtaManager.rollbackToBuiltIn({ notifyRollback: false });
+                } else {
+                  options.coreOtaManager.rollback(rb.reason, { notifyRollback: false });
+                }
                 void applyRollbackAndRestart(rb.reason).catch((err) => {
                   console.warn("[TwinkleBot] Deferred rollback restart failed:", err);
                 });
@@ -382,10 +409,6 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
           void (async () => {
             const reason = msg.reason || "Bot 触发回滚";
             try {
-              const status =
-                msg.mode === "builtin"
-                  ? options.coreOtaManager.rollbackToBuiltIn()
-                  : options.coreOtaManager.rollback(reason);
               if (msg.restart) {
                 const activeRuns = await queryActiveRunCount();
                 if (activeRuns > 0) {
@@ -400,10 +423,14 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
                     ok: true,
                     queuedForIdle: true,
                     activeRunCount: activeRuns,
-                    status,
+                    status: options.coreOtaManager.getStatus(),
                   });
                   return;
                 }
+                const status =
+                  msg.mode === "builtin"
+                    ? options.coreOtaManager.rollbackToBuiltIn({ notifyRollback: false })
+                    : options.coreOtaManager.rollback(reason, { notifyRollback: false });
                 sendToChild(spawned, {
                   type: "ota_rollback_result",
                   reqId: msg.reqId,
@@ -421,6 +448,10 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
                 });
                 return;
               }
+              const status =
+                msg.mode === "builtin"
+                  ? options.coreOtaManager.rollbackToBuiltIn({ notifyRollback: false })
+                  : options.coreOtaManager.rollback(reason, { notifyRollback: false });
               sendToChild(spawned, {
                 type: "ota_rollback_result",
                 reqId: msg.reqId,
@@ -440,7 +471,20 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
         }
       };
 
+      const onSpawnError = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`无法启动后端子进程: ${err?.message || String(err)}`));
+          return;
+        }
+        console.error("[TwinkleBot] Backend worker process error:", err);
+      };
+
       const onExitBeforeReady = (code: number | null, sig: NodeJS.Signals | null) => {
+        if (child === spawned) {
+          clearStabilityTimer();
+        }
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -482,6 +526,7 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
         }
       };
 
+      spawned.on("error", onSpawnError);
       spawned.on("message", onMsg);
       spawned.on("exit", onExitBeforeReady);
 
@@ -506,7 +551,15 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
     const prevUrl = currentUrl;
     currentUrl = readyInfo.url;
     currentPort = readyInfo.port;
-    consecutiveCrashes = 0;
+    clearStabilityTimer();
+    stabilityTimer = setTimeout(() => {
+      stabilityTimer = null;
+      if (!disposed && !expectedShutdown && child === spawned && myGen === startGeneration) {
+        consecutiveCrashes = 0;
+        crashWindowStart = 0;
+      }
+    }, crashResetWindowMs);
+    stabilityTimer.unref?.();
     if (prevUrl && prevUrl !== currentUrl) {
       options.onBackendUrlChanged?.(currentUrl, currentPort);
     }
@@ -517,6 +570,9 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
     try {
       return await spawnAndWaitReady(preferredPort ?? (currentPort || undefined));
     } catch (err: any) {
+      if (disposed || expectedShutdown) {
+        throw err;
+      }
       const pending = options.coreOtaManager.getStatus().pendingBuild;
       if (pending) {
         expectedShutdown = true;
@@ -687,6 +743,7 @@ export function createBackendSupervisor(options: BackendSupervisorOptions) {
     applyRollbackAndRestart,
     getBackendUrl: () => currentUrl,
     getPort: () => currentPort,
+    getStopTimeoutMs: () => forceKillTimeoutMs,
     getTraySnapshot: () => ({ ...lastSnapshot }),
     getDeferredSwitch: () => (deferredSwitch ? { ...deferredSwitch } : null),
     queryActiveRunCount,

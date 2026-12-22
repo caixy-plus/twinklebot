@@ -368,7 +368,10 @@ export function createCoreOtaManager(options: CoreOtaManagerOptions) {
     return getStatus();
   }
 
-  function rollback(reason = "用户手动触发回滚"): DesktopCoreOtaStatus {
+  function rollback(
+    reason = "用户手动触发回滚",
+    opts?: { notifyRollback?: boolean }
+  ): DesktopCoreOtaStatus {
     clearWatchdog();
     const failed = state.pendingBuild || state.activeBuild;
     const fallback =
@@ -399,11 +402,13 @@ export function createCoreOtaManager(options: CoreOtaManagerOptions) {
       coreBuild: status.activeCoreBuild,
       webBuild: status.activeCoreBuild,
     });
-    void Promise.resolve(options.onRollbackApplied?.(status, reason)).catch(() => {});
+    if (opts?.notifyRollback !== false) {
+      void Promise.resolve(options.onRollbackApplied?.(status, reason)).catch(() => {});
+    }
     return status;
   }
 
-  function rollbackToBuiltIn(): DesktopCoreOtaStatus {
+  function rollbackToBuiltIn(opts?: { notifyRollback?: boolean }): DesktopCoreOtaStatus {
     clearWatchdog();
     saveState({
       ...state,
@@ -419,9 +424,11 @@ export function createCoreOtaManager(options: CoreOtaManagerOptions) {
       fs.mkdirSync(releasesDir, { recursive: true });
     } catch {}
     const status = getStatus();
-    void Promise.resolve(
-      options.onRollbackApplied?.(status, "已恢复随包内置基线核心版本")
-    ).catch(() => {});
+    if (opts?.notifyRollback !== false) {
+      void Promise.resolve(
+        options.onRollbackApplied?.(status, "已恢复随包内置基线核心版本")
+      ).catch(() => {});
+    }
     return status;
   }
 
@@ -499,6 +506,12 @@ export function createCoreOtaManager(options: CoreOtaManagerOptions) {
       await extractTarGzSafely(tmpArchive, tmpExtract);
       if (!hasValidCoreFilesInDir(tmpExtract)) {
         throw new Error("核心热更新包不完整，或当前桌面原生壳版本过低无法兼容该 Core 包");
+      }
+      const extractedMeta = readJsonSafe<Record<string, any>>(path.join(tmpExtract, "core-meta.json"));
+      if (extractedMeta?.coreBuild && String(extractedMeta.coreBuild).trim() !== cleanBuild) {
+        throw new Error(
+          `核心热更新包元数据不匹配 (expected ${cleanBuild}, got ${String(extractedMeta.coreBuild).trim()})`
+        );
       }
       const targetDir = releaseDirFor(cleanBuild);
       fs.rmSync(targetDir, { recursive: true, force: true });

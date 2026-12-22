@@ -23,16 +23,20 @@ try:
         DisplayManager,
         ExecutorHandler,
         ExecutorServer,
+        MAX_REQUEST_BODY_BYTES,
         MAX_SHELL_OUTPUT,
         MAX_TRANSFER_CHUNK_BYTES,
         TabManager,
         _JS_SNAPSHOT_HELPER,
+        _cmdline_uses_profile_dir,
         _default_tcp_open,
         _read_proc_listening_ports,
         _scrub_secrets_deep,
         _scrub_secrets_text,
         cdp_ws_call,
+        check_read_path_allowed,
         close_redundant_blank_tabs,
+        default_run,
         display_resources,
         make_server,
         normalize_element_ref,
@@ -46,16 +50,20 @@ except ImportError:
         DisplayManager,
         ExecutorHandler,
         ExecutorServer,
+        MAX_REQUEST_BODY_BYTES,
         MAX_SHELL_OUTPUT,
         MAX_TRANSFER_CHUNK_BYTES,
         TabManager,
         _JS_SNAPSHOT_HELPER,
+        _cmdline_uses_profile_dir,
         _default_tcp_open,
         _read_proc_listening_ports,
         _scrub_secrets_deep,
         _scrub_secrets_text,
         cdp_ws_call,
+        check_read_path_allowed,
         close_redundant_blank_tabs,
+        default_run,
         display_resources,
         make_server,
         normalize_element_ref,
@@ -2779,6 +2787,194 @@ assert.strictEqual(snap.focused.name, '');
         )
         self.assertNotIn("b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ", shell_out["stdout"])
         self.assertIn("[REDACTED_SECRET]", shell_out["stdout"])
+
+
+class TestSecurityAndHardeningBatch6(unittest.TestCase):
+    def test_check_read_path_allowed_blocks_dotenv_variants_but_allows_templates(self):
+        for denied in [
+            "/tmp/proj/.env",
+            "/tmp/proj/.env.local",
+            "/tmp/proj/.env.production",
+            "/tmp/proj/app.env",
+            "/tmp/proj/.ENV.SECRET",
+        ]:
+            with self.assertRaises(PermissionError, msg=denied):
+                check_read_path_allowed(denied)
+
+        for allowed in [
+            "/tmp/proj/.env.example",
+            "/tmp/proj/.env.sample",
+            "/tmp/proj/.env.template",
+        ]:
+            check_read_path_allowed(allowed)
+
+    def test_check_read_path_allowed_blocks_auth_case_insensitive_and_allows_env_templates(self):
+        for denied in [
+            "/tmp/proj/AUTH.json",
+            "/tmp/proj/MyAuthTokens.JSON",
+            "/tmp/proj/oauth.Json",
+        ]:
+            with self.assertRaises(PermissionError, msg=denied):
+                check_read_path_allowed(denied)
+
+        for allowed in [
+            "/tmp/proj/example.env",
+            "/tmp/proj/sample.env",
+            "/tmp/proj/template.env",
+            "/tmp/proj/EXAMPLE.ENV",
+        ]:
+            check_read_path_allowed(allowed)
+
+    def test_cmdline_uses_profile_dir_exact_match_avoids_prefix_collision(self):
+        pdir = "/opt/twinklebot/chrome-profile"
+        self.assertTrue(_cmdline_uses_profile_dir([f"--user-data-dir={pdir}"], pdir))
+        self.assertTrue(_cmdline_uses_profile_dir([f"--user-data-dir={pdir}/"], pdir))
+        self.assertTrue(_cmdline_uses_profile_dir(["--user-data-dir", pdir], pdir))
+        self.assertFalse(_cmdline_uses_profile_dir([f"--user-data-dir={pdir}-2"], pdir))
+        self.assertFalse(_cmdline_uses_profile_dir(["--user-data-dir", f"{pdir}-extra"], pdir))
+        self.assertFalse(_cmdline_uses_profile_dir([f"--other={pdir}"], pdir))
+
+    def test_key_and_focus_window_reject_option_injection(self):
+        run = FakeRun()
+        with self.assertRaises(ValueError):
+            Actions(run).key("--help")
+        with self.assertRaises(ValueError):
+            Actions(run).key("ctrl+l --window 1")
+        with self.assertRaises(ValueError):
+            Actions(run).focus_window("--help")
+        with self.assertRaises(ValueError):
+            Actions(run).focus_window("-i")
+        self.assertEqual(len(run.calls), 0)
+
+    def test_read_file_streams_slices_and_preserves_metadata(self):
+        with tempfile.TemporaryDirectory() as td:
+            empty_path = os.path.join(td, "empty.txt")
+            with open(empty_path, "w", encoding="utf-8"):
+                pass
+            empty_res = Actions(FakeRun()).read_file(empty_path, start_line=1, end_line=10)
+            self.assertEqual(
+                empty_res,
+                {
+                    "content": "",
+                    "truncated": False,
+                    "startLine": 1,
+                    "endLine": 0,
+                    "totalLines": 0,
+                    "hasMore": False,
+                },
+            )
+
+            sample_path = os.path.join(td, "sample.txt")
+            with open(sample_path, "w", encoding="utf-8") as f:
+                for i in range(1, 11):
+                    f.write(f"line-{i}\n")
+            mid_res = Actions(FakeRun()).read_file(sample_path, start_line=3, end_line=5)
+            self.assertEqual(mid_res["startLine"], 3)
+            self.assertEqual(mid_res["endLine"], 5)
+            self.assertEqual(mid_res["totalLines"], 10)
+            self.assertTrue(mid_res["hasMore"])
+            self.assertFalse(mid_res["truncated"])
+            self.assertEqual(mid_res["content"], "3: line-3\n4: line-4\n5: line-5")
+
+            past_res = Actions(FakeRun()).read_file(sample_path, start_line=99)
+            self.assertEqual(past_res["startLine"], 10)
+            self.assertEqual(past_res["endLine"], 10)
+            self.assertEqual(past_res["totalLines"], 10)
+            self.assertFalse(past_res["hasMore"])
+            self.assertEqual(past_res["content"], "10: line-10")
+
+            huge_line_path = os.path.join(td, "huge.txt")
+            with open(huge_line_path, "w", encoding="utf-8") as f:
+                for i in range(1, 60):
+                    f.write(f"{i:02d}-" + ("x" * 5000) + "\n")
+            trunc_res = Actions(FakeRun()).read_file(huge_line_path, start_line=1, end_line=59)
+            self.assertTrue(trunc_res["truncated"])
+            self.assertEqual(trunc_res["totalLines"], 59)
+            self.assertEqual(len(trunc_res["content"]), 200000)
+
+    def test_parse_body_and_check_auth_reject_invalid_requests(self):
+        server = ExecutorServer(("127.0.0.1", 0), ExecutorHandler, Actions(FakeRun()), "tok-abc")
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            # Negative Content-Length -> HTTP 400
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(
+                    b"POST /windows HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\n"
+                    b"Authorization: Bearer tok-abc\r\n"
+                    b"Content-Length: -5\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+                resp_neg = sock.recv(4096).decode("utf-8", errors="replace")
+            self.assertTrue(resp_neg.startswith("HTTP/1.0 400 ") or resp_neg.startswith("HTTP/1.1 400 "), resp_neg)
+
+            # Excessive Content-Length -> HTTP 413
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                oversize = MAX_REQUEST_BODY_BYTES + 1
+                sock.sendall(
+                    (
+                        f"POST /windows HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1\r\n"
+                        f"Authorization: Bearer tok-abc\r\n"
+                        f"Content-Length: {oversize}\r\n"
+                        f"Connection: close\r\n\r\n"
+                    ).encode("ascii")
+                )
+                resp_big = sock.recv(4096).decode("utf-8", errors="replace")
+            self.assertTrue(resp_big.startswith("HTTP/1.0 413 ") or resp_big.startswith("HTTP/1.1 413 "), resp_big)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # Empty / whitespace token must always fail auth
+        for empty_tok in ("", "   ", None):
+            empty_srv = ExecutorServer(("127.0.0.1", 0), ExecutorHandler, Actions(FakeRun()), empty_tok)
+            eport = empty_srv.server_address[1]
+            eth = threading.Thread(target=empty_srv.serve_forever, daemon=True)
+            eth.start()
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{eport}/health",
+                    headers={"Authorization": f"Bearer {empty_tok or ''}"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 401)
+            finally:
+                empty_srv.shutdown()
+                empty_srv.server_close()
+
+    def test_default_run_timeout_kills_grandchild_process_group(self):
+        if not hasattr(os, "killpg"):
+            self.skipTest("POSIX process groups required")
+        with tempfile.TemporaryDirectory() as td:
+            pid_file = os.path.join(td, "grandchild.pid")
+            cmd = (
+                f"python3 -c \"import os, time; "
+                f"open({pid_file!r}, 'w').write(str(os.getpid())); "
+                f"time.sleep(30)\" & wait"
+            )
+            t0 = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                default_run(["bash", "-lc", cmd], timeout=0.6)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 5.0, f"default_run hung too long on timeout: {elapsed:.2f}s")
+            self.assertTrue(os.path.exists(pid_file), "grandchild should have started before timeout")
+            with open(pid_file, "r", encoding="utf-8") as f:
+                gc_pid = int(f.read().strip())
+            # Give kernel a brief moment to reap the SIGKILLed grandchild
+            deadline = time.monotonic() + 2.0
+            alive = True
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(gc_pid, 0)
+                    time.sleep(0.05)
+                except ProcessLookupError:
+                    alive = False
+                    break
+            self.assertFalse(alive, f"grandchild PID {gc_pid} leaked after timeout")
 
 
 if __name__ == "__main__":

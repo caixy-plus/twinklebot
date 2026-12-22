@@ -391,7 +391,12 @@ export async function buildOtaPackages({
   if (baseManifestPath && fs.existsSync(baseManifestPath)) {
     try {
       baseManifest = JSON.parse(fs.readFileSync(baseManifestPath, "utf8"));
-    } catch {}
+    } catch (err) {
+      throw new Error(`Invalid JSON in base manifest (${baseManifestPath}): ${err?.message || err}`);
+    }
+    if (!baseManifest || typeof baseManifest !== "object") {
+      throw new Error(`Invalid base manifest payload in ${baseManifestPath}`);
+    }
   }
 
   try {

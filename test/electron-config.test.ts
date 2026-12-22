@@ -633,6 +633,7 @@ test("shell-updater executes real wait-for-exit, atomic replace, and auto-relaun
         oldPid: dummyMacOld.pid!,
         tmpDir: macTmp,
         cleanInstaller: true,
+        verifyCodesign: false,
         launchCmdOverride: path.join(oldBundle, "Contents", "MacOS", "TwinkleBot"),
       });
 

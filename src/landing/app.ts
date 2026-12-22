@@ -184,11 +184,17 @@ async function hydrateLatestReleaseLinks(platform) {
     const releases = await res.json();
     if (!Array.isArray(releases) || releases.length === 0) return;
 
+    const installerReleases = releases.filter((r) => {
+      if (!r || r.draft) return false;
+      const tag = String(r.tag_name || "");
+      return !/^(ota-|prompts-|ota-channel)/i.test(tag);
+    });
     const desktopRel =
-      releases.find((r) => /^v\d+\.\d+\.\d+/.test(r.tag_name || "") && Array.isArray(r.assets) && r.assets.length > 0) ||
-      releases.find((r) => r.tag_name === "latest") ||
-      releases[0];
-    const allAssets = releases.flatMap((r) => (Array.isArray(r.assets) ? r.assets : []));
+      installerReleases.find((r) => /^v\d+\.\d+\.\d+/.test(r.tag_name || "") && Array.isArray(r.assets) && r.assets.length > 0) ||
+      installerReleases.find((r) => r.tag_name === "latest") ||
+      installerReleases[0] ||
+      null;
+    const allAssets = installerReleases.flatMap((r) => (Array.isArray(r.assets) ? r.assets : []));
 
     const pickAsset = (regex, preferred = desktopRel?.assets || []) =>
       preferred.find((a) => regex.test(a.name || "")) ||
@@ -198,7 +204,7 @@ async function hydrateLatestReleaseLinks(platform) {
     const winExe = pickAsset(/\.exe$/i);
     const winZip = pickAsset(/win\.zip$/i);
     const linuxApp = pickAsset(/\.AppImage$/i);
-    const linuxTar = pickAsset(/\.tar\.gz$/i);
+    const linuxTar = pickAsset(/linux.*\.tar\.gz$/i);
     const androidApk = pickAsset(/release\.apk$/i) || pickAsset(/\.apk$/i);
 
     const bind = (id, asset, fallbackUrl = desktopRel?.html_url || RELEASES_PAGE) => {

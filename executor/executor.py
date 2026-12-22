@@ -45,8 +45,21 @@ DENIED_DIRS = tuple(
 
 MAX_SHELL_OUTPUT = 20000
 MAX_FILE_CHARS = 200000
+MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
 MAX_TRANSFER_FILE_BYTES = 100 * 1024 * 1024
 MAX_TRANSFER_CHUNK_BYTES = 512 * 1024
+_ALLOWED_ENV_TEMPLATES = frozenset({
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    "example.env",
+    "sample.env",
+    "template.env",
+})
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an HTTP request body exceeds MAX_REQUEST_BODY_BYTES."""
 DEFAULT_BROWSER = "/usr/local/bin/google-chrome"
 DEFAULT_CDP_PORT = 9222
 
@@ -356,17 +369,67 @@ def default_run(
                 raise ValueError(f"extra_env[{k}] must be a string")
             env[k] = v
     run_cwd = cwd if (cwd and os.path.isdir(cwd)) else None
-    if input is not None:
-        return subprocess.run(
-            argv,
-            input=input,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout or 10,
-            env=env,
-            cwd=run_cwd,
-        )
-    return subprocess.run(argv, input=input, capture_output=True, timeout=timeout or 15, env=env, cwd=run_cwd)
+    eff_timeout = timeout or (10 if input is not None else 15)
+    popen_kwargs = {
+        "env": env,
+        "cwd": run_cwd,
+        "stdin": subprocess.PIPE if input is not None else None,
+        "stdout": subprocess.DEVNULL if input is not None else subprocess.PIPE,
+        "stderr": subprocess.DEVNULL if input is not None else subprocess.PIPE,
+    }
+    if hasattr(os, "killpg"):
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(argv, **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(input=input, timeout=eff_timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_group(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=1.5)
+        except Exception:
+            for stream in (proc.stdout, proc.stderr, proc.stdin):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+            stdout, stderr = (None, None) if input is not None else (b"", b"")
+        raise subprocess.TimeoutExpired(argv, eff_timeout, output=stdout, stderr=stderr)
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
+def _terminate_process_group(proc: subprocess.Popen, grace_sec: float = 0.5) -> None:
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            proc.wait(timeout=grace_sec)
+        except Exception:
+            pass
+        # Always send SIGKILL to the process group to reap grandchildren keeping pipes open
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    else:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=grace_sec)
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
 
 def default_spawn(argv, start_new_session=True, display: str = None, cdp_port: int = None, profile_dir: str = None):
@@ -399,9 +462,12 @@ def check_read_path_allowed(path: str):
             raise PermissionError(f"access to {path} is denied")
 
         base = os.path.basename(p)
-        if base == ".env":
+        base_lower = base.lower()
+        if base_lower not in _ALLOWED_ENV_TEMPLATES and (
+            base_lower == ".env" or base_lower.startswith(".env.") or base_lower.endswith(".env")
+        ):
             raise PermissionError(f"access to {path} is denied")
-        if fnmatch.fnmatch(base, "*auth*.json"):
+        if fnmatch.fnmatch(base_lower, "*auth*.json"):
             raise PermissionError(f"access to {path} is denied")
 
 
@@ -1056,11 +1122,27 @@ def navigate_cdp_target(
         return False
 
 
+def _cmdline_uses_profile_dir(args: list, profile_dir: str) -> bool:
+    pdir = str(profile_dir or "").strip()
+    if not pdir:
+        return False
+    target = os.path.normpath(pdir)
+    for idx, arg in enumerate(args):
+        if arg.startswith("--user-data-dir="):
+            val = arg[len("--user-data-dir="):]
+            if val and os.path.normpath(val) == target:
+                return True
+        elif arg == "--user-data-dir" and idx + 1 < len(args):
+            val = args[idx + 1]
+            if val and os.path.normpath(val) == target:
+                return True
+    return False
+
+
 def _find_profile_chrome_pids(profile_dir: str) -> list:
     pdir = str(profile_dir or "").strip()
     if not pdir or not os.path.isdir("/proc"):
         return []
-    needle = f"--user-data-dir={pdir}"
     my_pid = os.getpid()
     matched = []
     try:
@@ -1081,7 +1163,7 @@ def _find_profile_chrome_pids(profile_dir: str) -> list:
                 exe_base = os.path.basename(parts[0]).lower()
                 if not any(tok in exe_base for tok in ("chrome", "chromium")):
                     continue
-                if any(needle in arg for arg in parts[1:]):
+                if _cmdline_uses_profile_dir(parts[1:], pdir):
                     matched.append(pid)
             except OSError:
                 continue
@@ -1719,16 +1801,27 @@ class TabManager:
                 cwid = self._get_target_window_id(ctid) if ctid else None
                 if cwid is not None:
                     with self._lock:
+                        other_targets = [
+                            (bk, otid)
+                            for bk, otid in self._bot_targets.items()
+                            if bk != bot_key and otid and otid != ctid
+                        ]
+                    # Perform blocking CDP window lookups outside self._lock
+                    other_tids_in_same_win = [
+                        (bk, otid)
+                        for bk, otid in other_targets
+                        if self._get_target_window_id(otid) == cwid
+                    ]
+                    with self._lock:
                         other_owned_wids = {
                             w for bk, w in self._bot_windows.items() if bk != bot_key and w is not None
                         }
-                        # Also check if another bound bot's target is sitting in the same window
-                        other_tids_in_same_win = [
+                        active_same_win = [
                             bk
-                            for bk, otid in self._bot_targets.items()
-                            if bk != bot_key and otid and otid != ctid and self._get_target_window_id(otid) == cwid
+                            for bk, otid in other_tids_in_same_win
+                            if self._bot_targets.get(bk) == otid
                         ]
-                        shared_conflict = (cwid in other_owned_wids) or (bool(other_tids_in_same_win) and not is_admin)
+                        shared_conflict = (cwid in other_owned_wids) or (bool(active_same_win) and not is_admin)
                         if not shared_conflict:
                             if self._bot_windows.get(bot_key) != cwid:
                                 self._bot_windows[bot_key] = cwid
@@ -3001,7 +3094,10 @@ class Actions:
     def key(self, combo):
         if not isinstance(combo, str) or not combo.strip():
             raise ValueError("combo must be a non-empty string")
-        self.run(["xdotool", "key", "--clearmodifiers", combo])
+        clean_combo = combo.strip()
+        if clean_combo.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in clean_combo):
+            raise ValueError("invalid key combo")
+        self.run(["xdotool", "key", "--clearmodifiers", clean_combo])
         return {"ok": True}
 
     def scroll(self, x, y, direction, amount=3):
@@ -3054,7 +3150,10 @@ class Actions:
     def focus_window(self, win_id):
         if not win_id:
             raise ValueError("window id is required")
-        self.run(["wmctrl", "-i", "-a", str(win_id)])
+        clean_id = str(win_id).strip()
+        if not re.fullmatch(r"0x[0-9a-fA-F]+", clean_id):
+            raise ValueError("invalid window id")
+        self.run(["wmctrl", "-i", "-a", clean_id])
         return {"ok": True}
 
     def shell(self, command, timeout=120, extra_env=None, extra_files=None):
@@ -3186,18 +3285,42 @@ class Actions:
 
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             if start_line is not None or end_line is not None:
-                all_lines = f.read().splitlines()
-                total_lines = len(all_lines)
-                eff_start = min(start_line or 1, max(total_lines, 1))
-                eff_end = min(end_line or min(eff_start + 399, total_lines), total_lines)
-                sliced = [] if total_lines == 0 else all_lines[eff_start - 1 : eff_end]
-                numbered = "\n".join(f"{eff_start + i}: {line}" for i, line in enumerate(sliced))
-                truncated = len(numbered) > MAX_FILE_CHARS
+                req_start = start_line or 1
+                req_end = end_line if end_line is not None else (req_start + 399)
+                total_lines = 0
+                selected = []
+                selected_chars = 0
+                truncated_while_reading = False
+                last_line = ""
+                for line_no, raw_line in enumerate(f, start=1):
+                    total_lines = line_no
+                    clean_line = raw_line.rstrip("\r\n")
+                    last_line = clean_line
+                    if req_start <= line_no <= req_end:
+                        entry = f"{line_no}: {clean_line}"
+                        if selected_chars <= MAX_FILE_CHARS:
+                            selected.append(entry)
+                            selected_chars += len(entry) + 1
+                        else:
+                            truncated_while_reading = True
+                if total_lines == 0:
+                    eff_start = 1
+                    eff_end = 0
+                    numbered = ""
+                elif req_start > total_lines:
+                    eff_start = total_lines
+                    eff_end = total_lines
+                    numbered = f"{total_lines}: {last_line}"
+                else:
+                    eff_start = req_start
+                    eff_end = min(req_end, total_lines)
+                    numbered = "\n".join(selected)
+                truncated = truncated_while_reading or (len(numbered) > MAX_FILE_CHARS)
                 return {
                     "content": numbered[:MAX_FILE_CHARS],
                     "truncated": truncated,
                     "startLine": eff_start,
-                    "endLine": 0 if total_lines == 0 else eff_end,
+                    "endLine": eff_end,
                     "totalLines": total_lines,
                     "hasMore": eff_end < total_lines,
                 }
@@ -4481,8 +4604,11 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def check_auth(self) -> bool:
+        token = getattr(self.server, "token", None)
+        if not isinstance(token, str) or not token.strip():
+            return False
         auth_header = self.headers.get("Authorization", "")
-        expected = f"Bearer {self.server.token}"
+        expected = f"Bearer {token}"
         return hmac.compare_digest(auth_header, expected)
 
     def parse_body(self) -> dict:
@@ -4493,6 +4619,10 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
             length = int(cl)
         except ValueError:
             raise ValueError("invalid Content-Length")
+        if length < 0:
+            raise ValueError("invalid Content-Length")
+        if length > MAX_REQUEST_BODY_BYTES:
+            raise PayloadTooLargeError(f"request body exceeds {MAX_REQUEST_BODY_BYTES} bytes")
         raw = self.rfile.read(length)
         if not raw:
             return {}
@@ -4904,6 +5034,8 @@ class ExecutorHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self.send_json(200, res)
 
+        except PayloadTooLargeError as e:
+            self.send_json(413, {"error": str(e)})
         except (ValueError, TypeError, KeyError) as e:
             secrets = self._collect_request_secrets(body)
             exact_secrets = self._collect_request_exact_secrets(body)

@@ -93,6 +93,43 @@ function persistRuntimeState() {
   }
 }
 
+function isLoopbackHttpUrl(rawUrl: string): boolean {
+  const parsed = URL.parse(rawUrl);
+  if (!parsed || parsed.protocol !== "http:" || parsed.username || parsed.password) {
+    return false;
+  }
+  const h = parsed.hostname.toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
+function isSameOriginUrl(candidateUrl: string, baseUrl: string): boolean {
+  const candidate = URL.parse(candidateUrl);
+  const base = URL.parse(baseUrl);
+  if (!candidate || !base) return false;
+  if (candidate.protocol !== "http:" && candidate.protocol !== "https:") return false;
+  return candidate.origin === base.origin;
+}
+
+function isTrustedMainIpcSender(event: Electron.IpcMainInvokeEvent): boolean {
+  const win = mainWindow;
+  const frame = event.senderFrame;
+  return Boolean(
+    win &&
+      !win.isDestroyed() &&
+      backendUrl &&
+      event.sender === win.webContents &&
+      frame &&
+      frame === event.sender.mainFrame &&
+      isSameOriginUrl(frame.url, backendUrl)
+  );
+}
+
+function assertTrustedMainIpcSender(event: Electron.IpcMainInvokeEvent): void {
+  if (!isTrustedMainIpcSender(event)) {
+    throw new Error("Untrusted IPC sender");
+  }
+}
+
 function isPidAlive(pid: number): boolean {
   if (!Number.isFinite(pid) || pid <= 0) return false;
   try {
@@ -127,9 +164,13 @@ async function handleSecondInstanceFallback(userDataDir: string, beforeAckAt: nu
   const runtime = readDesktopRuntime(userDataDir);
   const localToken = readSavedLocalControlToken(userDataDir);
   let wakeSucceeded = false;
-  if (runtime?.backendUrl && localToken) {
+  const hasTrustedLoopbackRuntime = Boolean(
+    runtime?.backendUrl && isLoopbackHttpUrl(runtime.backendUrl)
+  );
+  if (hasTrustedLoopbackRuntime && runtime && localToken) {
     try {
-      const wakeRes = await fetch(`${runtime.backendUrl}/api/desktop/wake`, {
+      const wakeUrl = new URL("/api/desktop/wake", runtime.backendUrl).toString();
+      const wakeRes = await fetch(wakeUrl, {
         method: "POST",
         headers: { "x-local-token": localToken },
         signal: AbortSignal.timeout(2500),
@@ -157,8 +198,9 @@ async function handleSecondInstanceFallback(userDataDir: string, beforeAckAt: nu
       });
       if (response === 0) {
         try {
-          if (localToken) {
-            await fetch(`${runtime.backendUrl}/api/desktop/quit`, {
+          if (localToken && hasTrustedLoopbackRuntime) {
+            const quitUrl = new URL("/api/desktop/quit", runtime.backendUrl).toString();
+            await fetch(quitUrl, {
               method: "POST",
               headers: { "x-local-token": localToken },
               signal: AbortSignal.timeout(1500),
@@ -173,7 +215,7 @@ async function handleSecondInstanceFallback(userDataDir: string, beforeAckAt: nu
           await waitForPidExit(runtime.pid, 1000);
         }
         app.relaunch();
-      } else if (response === 1) {
+      } else if (response === 1 && hasTrustedLoopbackRuntime) {
         await shell.openExternal(runtime.backendUrl).catch(() => {});
       }
       app.exit(0);
@@ -659,23 +701,46 @@ function createMainWindow() {
   });
   win.on("blur", () => emitScrollTouch("end"));
 
-  // Handle target="_blank" / window.open safely
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (backendUrl && url.startsWith(backendUrl)) {
-      return {
-        action: "allow",
-        overrideBrowserWindowOptions: {
-          width: 980,
-          height: 720,
-          title: "TwinkleBot 预览",
-          autoHideMenuBar: true,
-        },
-      };
-    }
-    if (url.startsWith("http://") || url.startsWith("https://")) {
-      shell.openExternal(url).catch(() => {});
-    }
-    return { action: "deny" };
+  // Handle target="_blank" / window.open safely with exact origin comparison
+  const attachNavigationGuards = (wc: Electron.WebContents) => {
+    wc.setWindowOpenHandler(({ url }) => {
+      if (backendUrl && isSameOriginUrl(url, backendUrl)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: 980,
+            height: 720,
+            title: "TwinkleBot 预览",
+            autoHideMenuBar: true,
+            webPreferences: {
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+            },
+          },
+        };
+      }
+      const parsed = URL.parse(url);
+      if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+        shell.openExternal(parsed.toString()).catch(() => {});
+      }
+      return { action: "deny" };
+    });
+
+    wc.on("will-navigate", (event, targetUrl) => {
+      if (targetUrl === "about:blank") return;
+      if (backendUrl && isSameOriginUrl(targetUrl, backendUrl)) return;
+      event.preventDefault();
+      const parsed = URL.parse(targetUrl);
+      if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+        shell.openExternal(parsed.toString()).catch(() => {});
+      }
+    });
+  };
+
+  attachNavigationGuards(win.webContents);
+  win.webContents.on("did-create-window", (childWin) => {
+    attachNavigationGuards(childWin.webContents);
   });
 
   win.on("close", (event) => {
@@ -729,11 +794,8 @@ function createMainWindow() {
 
 ipcMain.handle("twinklebot:show-activity-notification", (event, input: unknown) => {
   const win = mainWindow;
-  const frame = event.senderFrame;
   if (
-    !win || win.isDestroyed() || isQuitting || !backendUrl ||
-    event.sender !== win.webContents || !frame || frame !== event.sender.mainFrame ||
-    URL.parse(frame.url)?.origin !== URL.parse(backendUrl)?.origin ||
+    !win || win.isDestroyed() || isQuitting || !isTrustedMainIpcSender(event) ||
     (win.isVisible() && !win.isMinimized() && win.isFocused()) ||
     !Notification.isSupported()
   ) return false;
@@ -784,20 +846,24 @@ ipcMain.handle("twinklebot:show-activity-notification", (event, input: unknown) 
   }
 });
 
-ipcMain.handle("twinklebot:get-desktop-info", () => ({
-  platform: process.platform,
-  arch: process.arch,
-  platformArch: `${process.platform}-${process.arch}`,
-  appVersion: app.getVersion(),
-  backendUrl,
-  localControlToken: desktopConfig?.localControlToken || "",
-  deployEnv: desktopConfig?.deployEnv || "local",
-  dataDir: desktopConfig?.dataDir || "",
-  isConfigured: Boolean(desktopConfig?.isConfigured),
-  launchAtLogin,
-}));
+ipcMain.handle("twinklebot:get-desktop-info", (event) => {
+  assertTrustedMainIpcSender(event);
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    platformArch: `${process.platform}-${process.arch}`,
+    appVersion: app.getVersion(),
+    backendUrl,
+    localControlToken: desktopConfig?.localControlToken || "",
+    deployEnv: desktopConfig?.deployEnv || "local",
+    dataDir: desktopConfig?.dataDir || "",
+    isConfigured: Boolean(desktopConfig?.isConfigured),
+    launchAtLogin,
+  };
+});
 
-ipcMain.handle("twinklebot:accounts-load", () => {
+ipcMain.handle("twinklebot:accounts-load", (event) => {
+  assertTrustedMainIpcSender(event);
   const userDataDir = desktopConfig?.userDataDir || app.getPath("userData");
   const filePath = path.join(userDataDir, "accounts.json");
   let raw = null;
@@ -811,7 +877,8 @@ ipcMain.handle("twinklebot:accounts-load", () => {
   return normalizeAccountsState(raw, backendUrl || "");
 });
 
-ipcMain.handle("twinklebot:accounts-save", (_event, nextState) => {
+ipcMain.handle("twinklebot:accounts-save", (event, nextState) => {
+  assertTrustedMainIpcSender(event);
   const userDataDir = desktopConfig?.userDataDir || app.getPath("userData");
   const filePath = path.join(userDataDir, "accounts.json");
   const normalized = normalizeAccountsState(nextState, backendUrl || "");
@@ -827,22 +894,26 @@ ipcMain.handle("twinklebot:accounts-save", (_event, nextState) => {
   return normalized;
 });
 
-ipcMain.handle("twinklebot:quit-app", () => {
+ipcMain.handle("twinklebot:quit-app", (event) => {
+  assertTrustedMainIpcSender(event);
   quitAppCleanly();
   return { ok: true };
 });
 
-ipcMain.handle("twinklebot:get-auto-launch", () => {
+ipcMain.handle("twinklebot:get-auto-launch", (event) => {
+  assertTrustedMainIpcSender(event);
   const status = getAutoLaunchStatus();
   launchAtLogin = status.enabled;
   return status;
 });
 
-ipcMain.handle("twinklebot:set-auto-launch", (_event, enabled: boolean) => {
+ipcMain.handle("twinklebot:set-auto-launch", (event, enabled: boolean) => {
+  assertTrustedMainIpcSender(event);
   return setLaunchAtLoginPref(Boolean(enabled));
 });
 
-ipcMain.handle("twinklebot:get-ota-status", () => {
+ipcMain.handle("twinklebot:get-ota-status", (event) => {
+  assertTrustedMainIpcSender(event);
   const st = coreOtaManager?.getStatus() || null;
   return st
     ? {
@@ -853,7 +924,8 @@ ipcMain.handle("twinklebot:get-ota-status", () => {
     : null;
 });
 
-ipcMain.handle("twinklebot:check-github-manifest", async (_event, opts) => {
+ipcMain.handle("twinklebot:check-github-manifest", async (event, opts) => {
+  assertTrustedMainIpcSender(event);
   try {
     const res = await fetchLatestGithubManifest({
       projectRoot: desktopConfig?.projectRoot,
@@ -894,15 +966,18 @@ async function handleApplyDesktopOta(payload: any) {
   };
 }
 
-ipcMain.handle("twinklebot:apply-web-ota", async (_event, payload) => {
+ipcMain.handle("twinklebot:apply-web-ota", async (event, payload) => {
+  assertTrustedMainIpcSender(event);
   return await handleApplyDesktopOta(payload);
 });
 
-ipcMain.handle("twinklebot:apply-core-ota", async (_event, payload) => {
+ipcMain.handle("twinklebot:apply-core-ota", async (event, payload) => {
+  assertTrustedMainIpcSender(event);
   return await handleApplyDesktopOta(payload);
 });
 
-ipcMain.handle("twinklebot:force-switch-core-ota", async () => {
+ipcMain.handle("twinklebot:force-switch-core-ota", async (event) => {
+  assertTrustedMainIpcSender(event);
   if (!backendSupervisor) throw new Error("Backend supervisor unavailable");
   const result = await backendSupervisor.forceSwitchDeferred();
   return {
@@ -911,7 +986,8 @@ ipcMain.handle("twinklebot:force-switch-core-ota", async () => {
   };
 });
 
-ipcMain.handle("twinklebot:cancel-deferred-core-ota", () => {
+ipcMain.handle("twinklebot:cancel-deferred-core-ota", (event) => {
+  assertTrustedMainIpcSender(event);
   if (!backendSupervisor) return { ok: true, deferredSwitch: null };
   backendSupervisor.cancelDeferredSwitch();
   return {
@@ -920,11 +996,13 @@ ipcMain.handle("twinklebot:cancel-deferred-core-ota", () => {
   };
 });
 
-ipcMain.handle("twinklebot:confirm-web-ota", (_event, webBuild) => {
+ipcMain.handle("twinklebot:confirm-web-ota", (event, webBuild) => {
+  assertTrustedMainIpcSender(event);
   return coreOtaManager?.confirmReady(typeof webBuild === "string" ? webBuild : undefined) || null;
 });
 
-ipcMain.handle("twinklebot:rollback-web-ota", (_event, mode) => {
+ipcMain.handle("twinklebot:rollback-web-ota", (event, mode) => {
+  assertTrustedMainIpcSender(event);
   if (!coreOtaManager) return null;
   if (mode === "builtin") {
     return coreOtaManager.rollbackToBuiltIn();
@@ -932,14 +1010,23 @@ ipcMain.handle("twinklebot:rollback-web-ota", (_event, mode) => {
   return coreOtaManager.rollback("用户手动触发回滚上一稳定版本");
 });
 
-ipcMain.handle("twinklebot:download-full-installer", async (_event, payload) => {
+ipcMain.handle("twinklebot:download-full-installer", async (event, payload) => {
+  assertTrustedMainIpcSender(event);
   const url = String(payload?.downloadUrl || "").trim();
   if (!isTrustedGithubReleaseUrl(url)) {
     throw new Error(`未受信任的 GitHub 安装包地址: ${url}`);
   }
-  const safeName = String(payload?.fileName || path.basename(new URL(url).pathname) || "TwinkleBot-update")
+  const rawSafeName = path
+    .basename(String(payload?.fileName || path.basename(new URL(url).pathname) || "TwinkleBot-update"))
     .replace(/[^a-zA-Z0-9._-]/g, "_");
+  const safeName =
+    rawSafeName && rawSafeName !== "." && rawSafeName !== ".." && !rawSafeName.startsWith(".")
+      ? rawSafeName
+      : "TwinkleBot-update";
   const expectedSha = String(payload?.sha256 || "").trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(expectedSha)) {
+    throw new Error("安装包缺少有效的 SHA-256 校验摘要，已终止安装");
+  }
   const userDataDir = desktopConfig?.userDataDir || app.getPath("userData");
   const downloadsDir = app.getPath("downloads");
   const stagedPath = path.join(userDataDir, "shell-updates", safeName);
@@ -970,6 +1057,10 @@ ipcMain.handle("twinklebot:download-full-installer", async (_event, payload) => 
   if (!res.ok) {
     throw new Error(`下载安装包失败: HTTP ${res.status}`);
   }
+  const finalUrl = res.url || url;
+  if (!isTrustedGithubReleaseUrl(finalUrl)) {
+    throw new Error(`安装包重定向到了未受信任地址: ${finalUrl}`);
+  }
 
   let buf: Buffer;
   const totalBytes = Number(res.headers.get("content-length") || 0);
@@ -998,12 +1089,10 @@ ipcMain.handle("twinklebot:download-full-installer", async (_event, payload) => 
     buf = Buffer.from(await res.arrayBuffer());
   }
 
-  if (expectedSha && /^[a-f0-9]{64}$/.test(expectedSha)) {
-    emit("verifying", 82, "正在校验安装包完整性…");
-    const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
-    if (actualSha !== expectedSha) {
-      throw new Error("安装包 SHA-256 校验失败，已终止安装");
-    }
+  emit("verifying", 82, "正在校验安装包完整性…");
+  const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
+  if (actualSha !== expectedSha) {
+    throw new Error("安装包 SHA-256 校验失败，已终止安装");
   }
 
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -1016,6 +1105,7 @@ ipcMain.handle("twinklebot:download-full-installer", async (_event, payload) => 
       oldPid: process.pid,
       tmpDir: os.tmpdir(),
       cleanInstaller: true,
+      verifyCodesign: true,
     });
     emit("restarting", 100, "更新程序已就绪，正在重启 TwinkleBot…");
     setTimeout(() => {
@@ -1093,7 +1183,7 @@ if (gotSingleLock) {
           sendMenuCommand(command, payload);
         },
         onOpenInBrowser: () => {
-          if (backendUrl) {
+          if (backendUrl && isLoopbackHttpUrl(backendUrl)) {
             shell.openExternal(backendUrl).catch(() => {});
           }
         },
@@ -1157,9 +1247,10 @@ if (gotSingleLock) {
     if (backendSupervisor && !supervisorStopped) {
       event.preventDefault();
       if (!supervisorStopPromise) {
+        const stopWaitMs = Math.max(5000, backendSupervisor.getStopTimeoutMs() + 1000);
         supervisorStopPromise = Promise.race([
           backendSupervisor.stop().catch(() => {}),
-          new Promise<void>((resolve) => setTimeout(resolve, 2600)),
+          new Promise<void>((resolve) => setTimeout(resolve, stopWaitMs)),
         ]).finally(() => {
           supervisorStopped = true;
           app.quit();
