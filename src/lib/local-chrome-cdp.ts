@@ -238,6 +238,9 @@ function validateHttpUrl(
     host === "127.0.0.1" ||
     host === "localhost" ||
     host === "::1" ||
+    host === "::" ||
+    host === "0:0:0:0:0:0:0:1" ||
+    host === "0:0:0:0:0:0:0:0" ||
     host === "0.0.0.0" ||
     host.startsWith("127.") ||
     host === "::ffff:7f00:1" ||
@@ -380,6 +383,9 @@ async function withCdpSocket<T>(
   const WSImpl = globalThis.WebSocket;
   if (typeof WSImpl !== "function") {
     throw new Error("Node.js WebSocket API is unavailable (requires Node 22+)");
+  }
+  if (signal?.aborted) {
+    throw new Error("aborted");
   }
   return await new Promise<T>((resolve, reject) => {
     const ws = new WSImpl(wsUrl);
@@ -666,7 +672,10 @@ function isSensitiveLocalUploadPath(rawPath: string): boolean {
 
 export class LocalChromeManager {
   private sessions = new Map<string, ManagedBrowserSession>();
-  private inflightLaunches = new Map<string, Promise<ManagedBrowserSession>>();
+  private inflightLaunches = new Map<
+    string,
+    { promise: Promise<ManagedBrowserSession>; ctrl: AbortController; waiters: number }
+  >();
   private reaperTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
@@ -721,6 +730,12 @@ export class LocalChromeManager {
   }
 
   async closeAll(): Promise<void> {
+    for (const entry of this.inflightLaunches.values()) {
+      entry.ctrl.abort();
+    }
+    if (this.inflightLaunches.size > 0) {
+      await Promise.allSettled([...this.inflightLaunches.values()].map((e) => e.promise));
+    }
     const keys = [...this.sessions.keys()];
     await Promise.all(keys.map((k) => this.closeSession(k, true)));
     if (this.reaperTimer) {
@@ -729,9 +744,59 @@ export class LocalChromeManager {
     }
   }
 
+  private async waitForInflightLaunch(
+    entry: { promise: Promise<ManagedBrowserSession>; ctrl: AbortController; waiters: number },
+    signal?: AbortSignal
+  ): Promise<ManagedBrowserSession> {
+    if (signal?.aborted) {
+      throw new Error("aborted");
+    }
+    entry.waiters += 1;
+    let released = false;
+    let onAbort: (() => void) | null = null;
+    const release = (aborted: boolean) => {
+      if (released) return;
+      released = true;
+      if (signal && onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      if (aborted && entry.waiters === 0) {
+        entry.ctrl.abort();
+      }
+    };
+    if (!signal) {
+      try {
+        return await entry.promise;
+      } finally {
+        release(false);
+      }
+    }
+    return await new Promise<ManagedBrowserSession>((resolve, reject) => {
+      onAbort = () => {
+        release(true);
+        reject(new Error("aborted"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      entry.promise.then(
+        (sess) => {
+          release(false);
+          resolve(sess);
+        },
+        (err) => {
+          release(false);
+          reject(err);
+        }
+      );
+    });
+  }
+
   private async ensureSession(
     opts: LocalBrowserExecutionOptions
   ): Promise<ManagedBrowserSession> {
+    if (opts.signal?.aborted) {
+      throw new Error("aborted");
+    }
     const norm = normalizeBrowserAutomationSettings(opts.settings);
     const key = opts.mode === "local_debug"
       ? `debug:${norm.debugPort}`
@@ -746,16 +811,36 @@ export class LocalChromeManager {
       await this.closeSession(key, true);
     }
 
-    const inflight = this.inflightLaunches.get(key);
-    if (inflight) {
-      return await inflight;
+    if (opts.signal?.aborted) {
+      throw new Error("aborted");
     }
-
-    const launchPromise = this.launchSessionInternal(key, norm, opts).finally(() => {
-      this.inflightLaunches.delete(key);
-    });
-    this.inflightLaunches.set(key, launchPromise);
-    return await launchPromise;
+    let entry = this.inflightLaunches.get(key);
+    if (!entry) {
+      const launchCtrl = new AbortController();
+      const newEntry: {
+        promise: Promise<ManagedBrowserSession>;
+        ctrl: AbortController;
+        waiters: number;
+      } = {
+        promise: undefined as unknown as Promise<ManagedBrowserSession>,
+        ctrl: launchCtrl,
+        waiters: 0,
+      };
+      const launchPromise = this.launchSessionInternal(key, norm, {
+        ...opts,
+        signal: launchCtrl.signal,
+      }).finally(() => {
+        if (this.inflightLaunches.get(key) === newEntry) {
+          this.inflightLaunches.delete(key);
+        }
+      });
+      newEntry.promise = launchPromise;
+      // Avoid unhandledRejection when every waiter aborts early and detaches from the shared promise
+      launchPromise.catch(() => {});
+      this.inflightLaunches.set(key, newEntry);
+      entry = newEntry;
+    }
+    return await this.waitForInflightLaunch(entry, opts.signal);
   }
 
   private async spawnChromeAndWaitReady(
@@ -764,6 +849,7 @@ export class LocalChromeManager {
     port: number,
     signal?: AbortSignal
   ): Promise<ChildProcess> {
+    if (signal?.aborted) throw new Error("aborted");
     const child = spawn(chromePath, args, {
       stdio: "ignore",
       detached: false,
@@ -775,18 +861,26 @@ export class LocalChromeManager {
     child.unref?.();
 
     const deadline = Date.now() + CHROME_READY_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      if (signal?.aborted) throw new Error("aborted");
-      if (spawnErr) {
-        throw new Error(`启动本机 Chrome 失败 (${chromePath}): ${(spawnErr as Error).message}`);
+    try {
+      while (Date.now() < deadline) {
+        if (signal?.aborted) throw new Error("aborted");
+        if (spawnErr) {
+          throw new Error(`启动本机 Chrome 失败 (${chromePath}): ${(spawnErr as Error).message}`);
+        }
+        if (child.exitCode !== null) {
+          throw new Error(`本机 Chrome 进程提前退出 (exitCode=${child.exitCode})`);
+        }
+        if (await isCdpPortReachable(port, 450)) {
+          if (signal?.aborted) throw new Error("aborted");
+          return child;
+        }
+        await sleep(140, signal);
       }
-      if (child.exitCode !== null) {
-        throw new Error(`本机 Chrome 进程提前退出 (exitCode=${child.exitCode})`);
-      }
-      if (await isCdpPortReachable(port, 450)) {
-        return child;
-      }
-      await sleep(140, signal);
+    } catch (err) {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+      throw err;
     }
     try {
       child.kill("SIGTERM");
@@ -799,9 +893,11 @@ export class LocalChromeManager {
     norm: BrowserAutomationSettings,
     opts: LocalBrowserExecutionOptions
   ): Promise<ManagedBrowserSession> {
+    if (opts.signal?.aborted) throw new Error("aborted");
     if (opts.mode === "local_debug") {
       const port = norm.debugPort || DEFAULT_BROWSER_DEBUG_PORT;
       const alreadyListening = await isCdpPortReachable(port, 500);
+      if (opts.signal?.aborted) throw new Error("aborted");
       if (alreadyListening) {
         const attached: ManagedBrowserSession = {
           key,
@@ -868,6 +964,7 @@ export class LocalChromeManager {
       );
     }
     const port = await allocateFreeLocalPort();
+    if (opts.signal?.aborted) throw new Error("aborted");
     const safeSessionSlug = String(opts.sessionKey || "bot")
       .replace(/[^a-zA-Z0-9_-]/g, "")
       .slice(0, 24);
@@ -1022,7 +1119,7 @@ export class LocalChromeManager {
         snap &&
         typeof snap === "object" &&
         Number(snap.element_count || 0) === 0 &&
-        String(snap.text_excerpt || "").trim().length < 20
+        String(snap.text || "").trim().length < 20
       ) {
         await sleep(800, signal);
         snap = await evalOnce();
@@ -1466,15 +1563,28 @@ export class LocalChromeManager {
           : typeof params.path === "string"
             ? [params.path]
             : [];
+      const validatedFiles: string[] = [];
       for (const candidate of rawPaths) {
         const trimmed = String(candidate || "").trim();
-        if (trimmed && isSensitiveLocalUploadPath(trimmed)) {
+        if (!trimmed) continue;
+        const resolved = path.resolve(trimmed);
+        let canonical = resolved;
+        try {
+          canonical =
+            typeof fs.realpathSync.native === "function"
+              ? fs.realpathSync.native(trimmed)
+              : fs.realpathSync(trimmed);
+        } catch {
+          // Keep resolved path; non-existent or dangling paths are filtered by isRegularFile below.
+        }
+        if (isSensitiveLocalUploadPath(resolved) || isSensitiveLocalUploadPath(canonical)) {
           return { ok: false, error: `denied uploading sensitive local path: ${trimmed}` };
         }
+        if (isRegularFile(canonical)) {
+          validatedFiles.push(canonical);
+        }
       }
-      const files = rawPaths
-        .map((p: any) => String(p || "").trim())
-        .filter((p: string) => p && isRegularFile(p));
+      const files = validatedFiles;
       if (files.length === 0) {
         return { ok: false, error: "no existing local file paths provided for browser_upload_file" };
       }

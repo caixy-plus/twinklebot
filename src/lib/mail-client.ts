@@ -236,7 +236,9 @@ export function htmlToReadableText(html = ""): string {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&#(\d+);/g, (_, dec) => {
       const code = Number(dec);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
     });
   return s
     .replace(/[ \t]+\n/g, "\n")
@@ -735,14 +737,42 @@ function createProtocolConnection({
           currentSocket.removeAllListeners("error");
           currentSocket.removeAllListeners("close");
           buf = Buffer.alloc(0);
-          const tlsSock = tls.connect(
+          let upgraded = false;
+          let tlsSock: tls.TLSSocket;
+          const cleanupUpgradeListeners = () => {
+            tlsSock.off("error", onUpgradeErr);
+            tlsSock.off("close", onUpgradeClose);
+            tlsSock.off("timeout", onUpgradeTimeout);
+          };
+          const failUpgrade = (err: Error) => {
+            if (upgraded) return;
+            upgraded = true;
+            cleanupUpgradeListeners();
+            try {
+              tlsSock.destroy();
+            } catch {
+              // ignore
+            }
+            rejUpgrade(err);
+          };
+          const onUpgradeErr = (err: Error) => failUpgrade(err);
+          const onUpgradeClose = () =>
+            failUpgrade(new Error(`Connection closed during STARTTLS (${host}:${port})`));
+          const onUpgradeTimeout = () =>
+            failUpgrade(new Error(`STARTTLS handshake timed out (${host}:${port})`));
+          tlsSock = tls.connect(
             { socket: currentSocket, servername: host },
             () => {
+              if (upgraded) return;
+              upgraded = true;
+              cleanupUpgradeListeners();
               currentSocket = tlsSock;
               resUpgrade();
             }
           );
-          tlsSock.once("error", rejUpgrade);
+          tlsSock.once("error", onUpgradeErr);
+          tlsSock.once("close", onUpgradeClose);
+          tlsSock.once("timeout", onUpgradeTimeout);
           attachListeners(tlsSock);
         });
       },

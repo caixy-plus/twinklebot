@@ -100,12 +100,16 @@ export async function fetchDeepSeekBalance(
     throw new Error("DeepSeek 余额响应缺少 balance_infos 字段");
   }
   const respCurr = String(info.currency || preferredCurrency).toUpperCase() === "USD" ? "USD" : "CNY";
+  const toFiniteNonNeg = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
   return {
     available: Boolean(data?.is_available),
     currency: respCurr,
-    totalNative: Math.max(0, Number(info.total_balance) || 0),
-    grantedNative: Math.max(0, Number(info.granted_balance) || 0),
-    toppedUpNative: Math.max(0, Number(info.topped_up_balance) || 0),
+    totalNative: toFiniteNonNeg(info.total_balance),
+    grantedNative: toFiniteNonNeg(info.granted_balance),
+    toppedUpNative: toFiniteNonNeg(info.topped_up_balance),
   };
 }
 

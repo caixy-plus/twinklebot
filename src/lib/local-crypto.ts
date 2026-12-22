@@ -261,8 +261,14 @@ export function createLocalCrypto(
     const { key } = getKey();
     const iv = Buffer.from(envelope.iv, "base64");
     const tag = Buffer.from(envelope.tag, "base64");
+    if (iv.length !== 12) {
+      throw new Error(`Invalid AES-GCM IV length: expected 12 bytes, got ${iv.length}`);
+    }
+    if (tag.length !== 16) {
+      throw new Error(`Invalid AES-GCM auth tag length: expected 16 bytes, got ${tag.length}`);
+    }
     const ciphertext = Buffer.from(envelope.ciphertext, "base64");
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
     decipher.setAAD(AAD);
     decipher.setAuthTag(tag);
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);

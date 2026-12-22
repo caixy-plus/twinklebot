@@ -207,15 +207,26 @@ export function parseMcpFunctionName(
   };
 }
 
+const UNSAFE_SCHEMA_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_MCP_IMAGE_BASE64_CHARS = 32 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 function collectJsonSchemaDefs(
   rawSchema: any,
   inheritedDefs: Record<string, any>
 ): Record<string, any> {
-  const next: Record<string, any> = { ...inheritedDefs };
+  const next: Record<string, any> = Object.create(null);
+  if (inheritedDefs && typeof inheritedDefs === "object") {
+    for (const [k, v] of Object.entries(inheritedDefs)) {
+      if (UNSAFE_SCHEMA_KEYS.has(k)) continue;
+      next[k] = v;
+    }
+  }
   for (const key of ["definitions", "$defs"] as const) {
     const map = rawSchema?.[key];
     if (map && typeof map === "object" && !Array.isArray(map)) {
       for (const [k, v] of Object.entries(map)) {
+        if (UNSAFE_SCHEMA_KEYS.has(k)) continue;
         if (v && typeof v === "object" && !Array.isArray(v)) {
           next[k] = v;
         }
@@ -258,8 +269,22 @@ function sanitizeMcpSchemaNode(
   if (typeof rawSchema.$ref === "string" && rawSchema.$ref.trim()) {
     const refStr = rawSchema.$ref.trim();
     const refMatch = refStr.match(/^#\/(?:\$defs|definitions)\/([^/]+)$/);
-    const defName = refMatch ? decodeURIComponent(refMatch[1]) : "";
-    if (!defName || !defs[defName] || seenRefs.has(refStr)) {
+    let defName = "";
+    if (refMatch) {
+      try {
+        defName = decodeURIComponent(refMatch[1])
+          .replace(/~1/g, "/")
+          .replace(/~0/g, "~");
+      } catch {
+        defName = "";
+      }
+    }
+    if (
+      !defName ||
+      UNSAFE_SCHEMA_KEYS.has(defName) ||
+      !Object.prototype.hasOwnProperty.call(defs, defName) ||
+      seenRefs.has(refStr)
+    ) {
       return {
         type: "object",
         ...(outerDesc ? { description: outerDesc } : {}),
@@ -270,6 +295,59 @@ function sanitizeMcpSchemaNode(
     nextSeen.add(refStr);
     const resolved = sanitizeMcpSchemaNode(defs[defName], defs, nextSeen);
     return outerDesc ? { ...resolved, description: outerDesc } : resolved;
+  }
+
+  if (Array.isArray(rawSchema.allOf) && rawSchema.allOf.length > 0) {
+    const branches = rawSchema.allOf
+      .filter((v: any) => v && typeof v === "object" && !Array.isArray(v))
+      .map((v: any) => sanitizeMcpSchemaNode(v, defs, seenRefs));
+    const hasOuterProps =
+      rawSchema.properties &&
+      typeof rawSchema.properties === "object" &&
+      !Array.isArray(rawSchema.properties);
+    const allObjects =
+      branches.length > 0 &&
+      branches.every((b: Record<string, any>) => b.type === "object" || Boolean(b.properties));
+    if (allObjects) {
+      const mergedProps: Record<string, any> = {};
+      if (hasOuterProps) {
+        for (const [key, propSchema] of Object.entries(rawSchema.properties)) {
+          if (UNSAFE_SCHEMA_KEYS.has(key) || !propSchema || typeof propSchema !== "object") continue;
+          mergedProps[key] = sanitizeMcpSchemaNode(propSchema, defs, seenRefs);
+        }
+      }
+      const reqKeys: string[] = Array.isArray(rawSchema.required)
+        ? rawSchema.required.filter((k: unknown): k is string => typeof k === "string")
+        : [];
+      for (const b of branches) {
+        for (const [key, propSchema] of Object.entries(b.properties || {})) {
+          if (UNSAFE_SCHEMA_KEYS.has(key) || !propSchema || typeof propSchema !== "object") continue;
+          mergedProps[key] = mergedProps[key]
+            ? mergeSanitizedProperty(mergedProps[key], propSchema as Record<string, any>)
+            : { ...(propSchema as Record<string, any>) };
+        }
+        if (Array.isArray(b.required)) {
+          for (const k of b.required) {
+            if (typeof k === "string") reqKeys.push(k);
+          }
+        }
+      }
+      const validRequired = [...new Set(reqKeys)].filter((k) =>
+        Object.prototype.hasOwnProperty.call(mergedProps, k)
+      );
+      const outObj: Record<string, any> = {
+        type: "object",
+        ...(outerDesc ? { description: outerDesc } : {}),
+        properties: mergedProps,
+      };
+      if (validRequired.length > 0) {
+        outObj.required = validRequired;
+      }
+      return outObj;
+    }
+    if (branches.length === 1 && !hasOuterProps) {
+      return outerDesc ? { ...branches[0], description: outerDesc } : branches[0];
+    }
   }
 
   const rawVariants = Array.isArray(rawSchema.oneOf)
@@ -307,13 +385,13 @@ function sanitizeMcpSchemaNode(
       const mergedProps: Record<string, any> = {};
       if (hasOuterProps) {
         for (const [key, propSchema] of Object.entries(rawSchema.properties)) {
-          if (!propSchema || typeof propSchema !== "object") continue;
+          if (UNSAFE_SCHEMA_KEYS.has(key) || !propSchema || typeof propSchema !== "object") continue;
           mergedProps[key] = sanitizeMcpSchemaNode(propSchema, defs, seenRefs);
         }
       }
       for (const b of branches) {
         for (const [key, propSchema] of Object.entries(b.properties || {})) {
-          if (!propSchema || typeof propSchema !== "object") continue;
+          if (UNSAFE_SCHEMA_KEYS.has(key) || !propSchema || typeof propSchema !== "object") continue;
           mergedProps[key] = mergedProps[key]
             ? mergeSanitizedProperty(mergedProps[key], propSchema as Record<string, any>)
             : { ...(propSchema as Record<string, any>) };
@@ -396,7 +474,7 @@ function sanitizeMcpSchemaNode(
   ) {
     const cleanProps: Record<string, any> = {};
     for (const [key, propSchema] of Object.entries(rawSchema.properties)) {
-      if (!propSchema || typeof propSchema !== "object") continue;
+      if (UNSAFE_SCHEMA_KEYS.has(key) || !propSchema || typeof propSchema !== "object") continue;
       cleanProps[key] = sanitizeMcpSchemaNode(propSchema, defs, seenRefs);
     }
     out.properties = cleanProps;
@@ -429,7 +507,7 @@ function sanitizeMcpSchemaNode(
 }
 
 export function sanitizeMcpSchemaForGemini(rawSchema: any): Record<string, any> {
-  return sanitizeMcpSchemaNode(rawSchema, {}, new Set());
+  return sanitizeMcpSchemaNode(rawSchema, Object.create(null), new Set());
 }
 
 export function decodeMcpImageData(
@@ -439,18 +517,24 @@ export function decodeMcpImageData(
   let str = String(rawData || "").trim();
   if (!str) return null;
   let dataUriMime = "";
-  const dataUriMatch = str.match(/^data:([^;,\s]+)?(?:;charset=[^;,\s]+)?;base64,/i);
-  if (dataUriMatch) {
-    dataUriMime = String(dataUriMatch[1] || "").trim().toLowerCase();
-    str = str.slice(dataUriMatch[0].length);
+  if (str.slice(0, 5).toLowerCase() === "data:") {
+    const commaIdx = str.indexOf(",");
+    if (commaIdx === -1) return null;
+    const header = str.slice(5, commaIdx);
+    const parts = header.split(";").map((p) => p.trim());
+    const hasBase64 = parts.length >= 2 && parts[parts.length - 1].toLowerCase() === "base64";
+    if (!hasBase64) return null;
+    dataUriMime = (parts[0] || "").toLowerCase();
+    str = str.slice(commaIdx + 1);
   }
   const cleaned = str.replace(/\s+/g, "");
-  if (!cleaned) return null;
+  if (!cleaned || cleaned.length > MAX_MCP_IMAGE_BASE64_CHARS) return null;
+  if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
   const buffer = Buffer.from(cleaned, "base64");
   if (buffer.length === 0) return null;
 
   let detectedMime = "";
-  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
     detectedMime = "image/png";
   } else if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     detectedMime = "image/jpeg";
@@ -479,8 +563,12 @@ export function decodeMcpImageData(
     .trim()
     .toLowerCase();
   if (declared === "image/svg+xml") {
-    const headText = buffer.subarray(0, 256).toString("utf8").trimStart().toLowerCase();
-    if (headText.startsWith("<svg") || headText.startsWith("<?xml")) {
+    const headText = buffer.subarray(0, 1024).toString("utf8");
+    const withoutProlog = headText.replace(
+      /^(?:\uFEFF)?\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*/i,
+      ""
+    );
+    if (/^<svg(?:[\s>/]|$)/i.test(withoutProlog)) {
       return { buffer, mimeType: "image/svg+xml" };
     }
   }
@@ -564,11 +652,19 @@ function createStdioSession(
       } catch {}
       child = null;
     }
+    toolsCache = null;
+    toolsStale = false;
     connectPromise = null;
   }
 
   function sendJson(payload: unknown): void {
-    if (!child || !child.stdin || child.stdin.destroyed) {
+    if (
+      !child ||
+      child.exitCode !== null ||
+      !child.stdin ||
+      child.stdin.destroyed ||
+      child.stdin.writableEnded
+    ) {
       throw new Error(`MCP server "${serverId}" stdin is not writable`);
     }
     child.stdin.write(`${JSON.stringify(payload)}\n`);
@@ -668,13 +764,22 @@ function createStdioSession(
       });
       child = proc;
 
+      proc.stdin?.on("error", (err: Error) => {
+        if (child === proc) {
+          rejectAllPending(err);
+          cleanupChild();
+        }
+      });
+
       proc.stderr?.on("data", (chunk: Buffer) => {
         stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
       });
 
       proc.on("error", (err: Error) => {
-        rejectAllPending(err);
-        cleanupChild();
+        if (child === proc) {
+          rejectAllPending(err);
+          cleanupChild();
+        }
       });
 
       proc.on("exit", (code: number | null, sig: NodeJS.Signals | null) => {
@@ -685,8 +790,13 @@ function createStdioSession(
           )
         );
         if (child === proc) {
+          if (rl) {
+            try {
+              rl.close();
+            } catch {}
+            rl = null;
+          }
           child = null;
-          rl = null;
           toolsCache = null;
           toolsStale = false;
           connectPromise = null;
@@ -943,6 +1053,11 @@ export function createMcpManager({
     string,
     { sig: string; session: ReturnType<typeof createStdioSession> }
   >();
+  const inflightSessions = new Map<
+    string,
+    { sig: string; promise: Promise<ReturnType<typeof createStdioSession>> }
+  >();
+  const sessionGenerations = new Map<string, number>();
 
   function resolveConfigs(): Record<string, McpServerConfig> {
     const custom = getServersConfig?.() || {};
@@ -1010,13 +1125,42 @@ export function createMcpManager({
     if (existing && existing.sig === sig) {
       return existing.session;
     }
-    if (existing) {
-      await existing.session.close();
-      sessions.delete(serverId);
+    const inflight = inflightSessions.get(serverId);
+    if (inflight) {
+      if (inflight.sig === sig) {
+        return inflight.promise;
+      }
+      await inflight.promise.catch(() => {});
+      return getOrCreateSession(serverId);
     }
-    const session = createStdioSession(serverId, cfg, { spawnFn });
-    sessions.set(serverId, { sig, session });
-    return session;
+
+    const gen = (sessionGenerations.get(serverId) || 0) + 1;
+    sessionGenerations.set(serverId, gen);
+    const promise = (async () => {
+      const prev = sessions.get(serverId);
+      if (prev && prev.sig === sig) {
+        return prev.session;
+      }
+      if (prev) {
+        sessions.delete(serverId);
+        await prev.session.close();
+      }
+      const session = createStdioSession(serverId, cfg, { spawnFn });
+      if (sessionGenerations.get(serverId) !== gen) {
+        await session.close();
+        throw new Error(`MCP session "${serverId}" was stopped during creation`);
+      }
+      sessions.set(serverId, { sig, session });
+      return session;
+    })();
+    inflightSessions.set(serverId, { sig, promise });
+    try {
+      return await promise;
+    } finally {
+      if (inflightSessions.get(serverId)?.promise === promise) {
+        inflightSessions.delete(serverId);
+      }
+    }
   }
 
   return {
@@ -1204,6 +1348,12 @@ export function createMcpManager({
     },
 
     async stopServer(serverId: string) {
+      sessionGenerations.set(serverId, (sessionGenerations.get(serverId) || 0) + 1);
+      const inflight = inflightSessions.get(serverId);
+      inflightSessions.delete(serverId);
+      if (inflight) {
+        await inflight.promise.catch(() => {});
+      }
       const existing = sessions.get(serverId);
       if (existing) {
         sessions.delete(serverId);
@@ -1212,6 +1362,14 @@ export function createMcpManager({
     },
 
     async closeAll() {
+      for (const id of new Set([...sessions.keys(), ...inflightSessions.keys()])) {
+        sessionGenerations.set(id, (sessionGenerations.get(id) || 0) + 1);
+      }
+      const pending = [...inflightSessions.values()].map((e) => e.promise);
+      inflightSessions.clear();
+      if (pending.length > 0) {
+        await Promise.allSettled(pending);
+      }
       const entries = [...sessions.values()];
       sessions.clear();
       await Promise.allSettled(entries.map((e) => e.session.close()));

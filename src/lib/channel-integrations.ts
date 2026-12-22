@@ -999,11 +999,15 @@ export function createLarkClient(
   });
 }
 
+const MAX_PROXY_HANDSHAKE_BYTES = 64 * 1024;
+const MAX_PROXIED_RESPONSE_BYTES = 50 * 1024 * 1024;
+
 function readSocketBytes(
   socket: net.Socket,
   predicate: (buf: Buffer) => boolean,
   signal?: AbortSignal | null,
-  timeoutMs = 15_000
+  timeoutMs = 15_000,
+  maxBytes = MAX_PROXY_HANDSHAKE_BYTES
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let acc: Buffer<ArrayBufferLike> = Buffer.alloc(0);
@@ -1022,6 +1026,13 @@ function readSocketBytes(
       reject(err);
     };
     const onData = (chunk: Buffer) => {
+      if (acc.length + chunk.length > maxBytes) {
+        try {
+          socket.destroy();
+        } catch {}
+        finishErr(new Error(`Proxy handshake response exceeded ${maxBytes} bytes`));
+        return;
+      }
       acc = Buffer.concat([acc, chunk]);
       if (predicate(acc)) {
         settled = true;
@@ -1187,7 +1198,8 @@ async function openProxyTunnel(
   }
 
   // HTTP/HTTPS CONNECT tunnel
-  const connectTarget = `${targetHost}:${targetPort}`;
+  const connectHost = targetHost.includes(":") ? `[${targetHost}]` : targetHost;
+  const connectTarget = `${connectHost}:${targetPort}`;
   const headerLines = [
     `CONNECT ${connectTarget} HTTP/1.1`,
     `Host: ${connectTarget}`,
@@ -1315,6 +1327,12 @@ export function createProxiedFetch(
       };
       const transport = proxyProto === "https:" ? https : http;
       return await new Promise<Response>((resolve, reject) => {
+        let settled = false;
+        const rejectOnce = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
         const clientReq = transport.request(
           {
             hostname: proxyHost,
@@ -1327,8 +1345,25 @@ export function createProxiedFetch(
           },
           (res) => {
             const chunks: Buffer[] = [];
-            res.on("data", (c: Buffer) => chunks.push(c));
+            let totalBytes = 0;
+            res.on("data", (c: Buffer) => {
+              if (settled) return;
+              totalBytes += c.length;
+              if (totalBytes > MAX_PROXIED_RESPONSE_BYTES) {
+                try {
+                  res.destroy();
+                  clientReq.destroy();
+                } catch {}
+                rejectOnce(
+                  new Error(`Proxied response exceeded ${MAX_PROXIED_RESPONSE_BYTES} bytes`)
+                );
+                return;
+              }
+              chunks.push(c);
+            });
             res.on("end", () => {
+              if (settled) return;
+              settled = true;
               const status = res.statusCode || 200;
               const buf = Buffer.concat(chunks);
               const outHeaders = new Headers();
@@ -1348,10 +1383,10 @@ export function createProxiedFetch(
                 })
               );
             });
-            res.on("error", reject);
+            res.on("error", rejectOnce);
           }
         );
-        clientReq.on("error", reject);
+        clientReq.on("error", rejectOnce);
         if (bodyBuf) clientReq.write(bodyBuf);
         clientReq.end();
       });
@@ -1365,6 +1400,12 @@ export function createProxiedFetch(
 
     const transport = targetUrl.protocol === "https:" ? https : http;
     return await new Promise<Response>((resolve, reject) => {
+      let settled = false;
+      const rejectOnce = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
       const clientReq = transport.request(
         {
           hostname: targetHost,
@@ -1378,8 +1419,25 @@ export function createProxiedFetch(
         },
         (res) => {
           const chunks: Buffer[] = [];
-          res.on("data", (c: Buffer) => chunks.push(c));
+          let totalBytes = 0;
+          res.on("data", (c: Buffer) => {
+            if (settled) return;
+            totalBytes += c.length;
+            if (totalBytes > MAX_PROXIED_RESPONSE_BYTES) {
+              try {
+                res.destroy();
+                clientReq.destroy();
+              } catch {}
+              rejectOnce(
+                new Error(`Proxied response exceeded ${MAX_PROXIED_RESPONSE_BYTES} bytes`)
+              );
+              return;
+            }
+            chunks.push(c);
+          });
           res.on("end", () => {
+            if (settled) return;
+            settled = true;
             const status = res.statusCode || 200;
             const buf = Buffer.concat(chunks);
             const outHeaders = new Headers();
@@ -1399,10 +1457,10 @@ export function createProxiedFetch(
               })
             );
           });
-          res.on("error", reject);
+          res.on("error", rejectOnce);
         }
       );
-      clientReq.on("error", reject);
+      clientReq.on("error", rejectOnce);
       if (bodyBuf) clientReq.write(bodyBuf);
       clientReq.end();
     });

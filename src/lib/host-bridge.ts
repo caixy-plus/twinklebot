@@ -311,6 +311,8 @@ export function createHostBridge({
           command: resolved.command,
         };
         delete nextArgs.secret_refs;
+        delete nextArgs.extra_env;
+        delete nextArgs.extra_files;
         if (Object.keys(mergedExtraEnv).length > 0) {
           nextArgs.extraEnv = mergedExtraEnv;
         }
@@ -319,6 +321,20 @@ export function createHostBridge({
         }
         wireArgs = nextArgs;
         secretValues.push(...resolved.secretValues);
+      } else if (
+        (safeArgs as any).extra_env !== undefined ||
+        (safeArgs as any).extra_files !== undefined
+      ) {
+        const nextArgs: Record<string, unknown> = { ...safeArgs };
+        delete nextArgs.extra_env;
+        delete nextArgs.extra_files;
+        if (Object.keys(callerExtraEnv).length > 0) {
+          nextArgs.extraEnv = callerExtraEnv;
+        }
+        if (callerExtraFiles.length > 0) {
+          nextArgs.extraFiles = callerExtraFiles;
+        }
+        wireArgs = nextArgs;
       }
     } else {
       const unresolved = findUnresolvedSecretHandles(safeArgs);

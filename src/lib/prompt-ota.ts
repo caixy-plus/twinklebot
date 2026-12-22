@@ -155,9 +155,12 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
   const fetchFn = options.fetchImpl || globalThis.fetch;
   const allowLoopback = Boolean(options.allowLoopbackForTest);
 
+  const PROMPT_OTA_DOWNLOAD_TIMEOUT_MS = 30_000;
+  const MAX_PROMPT_OTA_BUNDLE_BYTES = 20 * 1024 * 1024;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let inFlightCheck: Promise<PromptOtaCheckResult> | null = null;
   let disposed = false;
+  let stateGeneration = 0;
 
   function releaseDirFor(buildId: string): string {
     return path.join(releasesDir, sanitizePromptBuildId(buildId));
@@ -294,7 +297,10 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
     } catch {}
   }
 
-  async function applyBundle(bundle: PromptOtaBundleInfo): Promise<PromptOtaCheckResult> {
+  async function applyBundle(
+    bundle: PromptOtaBundleInfo,
+    expectedGen = stateGeneration
+  ): Promise<PromptOtaCheckResult> {
     const nowIso = new Date().toISOString();
     if (!bundle || typeof bundle !== "object") {
       throw new Error("Missing bundles.prompts payload");
@@ -344,15 +350,69 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
       throw new Error(`Untrusted prompt OTA bundleUrl: ${bundleUrl}`);
     }
 
-    const res = await fetchFn(bundleUrl);
-    const finalUrl = res.url || bundleUrl;
-    if (!isAllowedPromptOtaUrl(finalUrl, allowLoopback)) {
-      throw new Error(`Prompt OTA redirected to untrusted URL: ${finalUrl}`);
+    const dlCtrl = new AbortController();
+    const dlTimer = setTimeout(() => dlCtrl.abort(new Error("Prompt OTA download timed out")), PROMPT_OTA_DOWNLOAD_TIMEOUT_MS);
+    dlTimer.unref?.();
+    let buf: Buffer;
+    try {
+      const res = await fetchFn(bundleUrl, { signal: dlCtrl.signal });
+      const finalUrl = res.url || bundleUrl;
+      if (!isAllowedPromptOtaUrl(finalUrl, allowLoopback)) {
+        throw new Error(`Prompt OTA redirected to untrusted URL: ${finalUrl}`);
+      }
+      if (!res.ok) {
+        throw new Error(`Prompt OTA download failed with HTTP ${res.status}`);
+      }
+      const contentLenHeader = res.headers?.get?.("content-length");
+      if (contentLenHeader) {
+        const declaredLen = Number(contentLenHeader);
+        if (Number.isFinite(declaredLen) && declaredLen > MAX_PROMPT_OTA_BUNDLE_BYTES) {
+          throw new Error(
+            `Prompt OTA bundle exceeds max size (${declaredLen} > ${MAX_PROMPT_OTA_BUNDLE_BYTES} bytes)`
+          );
+        }
+      }
+      if (res.body && typeof res.body.getReader === "function") {
+        const reader = res.body.getReader();
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            if (totalBytes > MAX_PROMPT_OTA_BUNDLE_BYTES) {
+              try {
+                await reader.cancel();
+              } catch {}
+              throw new Error(
+                `Prompt OTA bundle exceeds max size (${MAX_PROMPT_OTA_BUNDLE_BYTES} bytes)`
+              );
+            }
+            chunks.push(Buffer.from(value));
+          }
+        }
+        buf = Buffer.concat(chunks);
+      } else {
+        const ab = await res.arrayBuffer();
+        if (ab.byteLength > MAX_PROMPT_OTA_BUNDLE_BYTES) {
+          throw new Error(
+            `Prompt OTA bundle exceeds max size (${ab.byteLength} > ${MAX_PROMPT_OTA_BUNDLE_BYTES} bytes)`
+          );
+        }
+        buf = Buffer.from(ab);
+      }
+    } finally {
+      clearTimeout(dlTimer);
     }
-    if (!res.ok) {
-      throw new Error(`Prompt OTA download failed with HTTP ${res.status}`);
+    if (disposed || expectedGen !== stateGeneration) {
+      return {
+        ok: false,
+        updated: false,
+        reason: "superseded-by-rollback",
+        status: getStatus(),
+      };
     }
-    const buf = Buffer.from(await res.arrayBuffer());
     const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
     if (actualSha !== expectedSha) {
       throw new Error(`Prompt OTA SHA-256 mismatch: expected ${expectedSha}, got ${actualSha}`);
@@ -399,6 +459,14 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
       const preflight = preflightValidatePromptDir(tmpExtract, appVersion);
       if (!preflight.ok) {
         throw new Error(`Prompt OTA preflight validation failed: ${preflight.errors.join("; ")}`);
+      }
+      if (disposed || expectedGen !== stateGeneration) {
+        return {
+          ok: false,
+          updated: false,
+          reason: "superseded-by-rollback",
+          status: getStatus(),
+        };
       }
 
       const prevSkills = snapshotStoreSkillsCatalog(getActivePromptDir());
@@ -484,7 +552,9 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
     }
     if (inFlightCheck) return inFlightCheck;
 
-    const run = (async (): Promise<PromptOtaCheckResult> => {
+    const myGen = stateGeneration;
+    let run!: Promise<PromptOtaCheckResult>;
+    run = (async (): Promise<PromptOtaCheckResult> => {
       const nowIso = new Date().toISOString();
       try {
         let bundle = opts.bundle;
@@ -501,6 +571,14 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
           }
           bundle = manifest?.bundles?.prompts;
         }
+        if (disposed || myGen !== stateGeneration) {
+          return {
+            ok: false,
+            updated: false,
+            reason: "superseded-by-rollback",
+            status: getStatus(),
+          };
+        }
         if (!bundle) {
           saveState({
             ...state,
@@ -515,15 +593,17 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
             status: getStatus(),
           };
         }
-        return await applyBundle(bundle);
+        return await applyBundle(bundle, myGen);
       } catch (err: any) {
         const message = err?.message || String(err);
-        saveState({
-          ...state,
-          lastCheckAt: nowIso,
-          lastError: message,
-          updatedAt: nowIso,
-        });
+        if (!disposed && myGen === stateGeneration) {
+          saveState({
+            ...state,
+            lastCheckAt: nowIso,
+            lastError: message,
+            updatedAt: nowIso,
+          });
+        }
         options.onError?.(err instanceof Error ? err : new Error(message));
         return {
           ok: false,
@@ -532,7 +612,9 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
           status: getStatus(),
         };
       } finally {
-        inFlightCheck = null;
+        if (inFlightCheck === run) {
+          inFlightCheck = null;
+        }
       }
     })();
 
@@ -541,6 +623,8 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
   }
 
   function rollbackToBuiltIn(reason = ""): PromptOtaStatus {
+    stateGeneration += 1;
+    inFlightCheck = null;
     const prevSkills = snapshotStoreSkillsCatalog(getActivePromptDir());
     try {
       fs.rmSync(releasesDir, { recursive: true, force: true });
@@ -585,6 +669,8 @@ export function createPromptOtaManager(options: PromptOtaManagerOptions) {
 
   function dispose(): void {
     disposed = true;
+    stateGeneration += 1;
+    inFlightCheck = null;
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;

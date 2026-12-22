@@ -871,3 +871,249 @@ rl.on("line", (line) => {
   const badRes = await mgr.callTool("mcp__img__corrupt_shot", {});
   assert.equal(badRes.screenshot, null);
 });
+
+test("sanitizeMcpSchemaForGemini handles malformed $ref, prototype keys, RFC 6901 escapes, and allOf merging", () => {
+  const schema = {
+    type: "object",
+    $defs: {
+      constructor: { type: "object", properties: { bad: { type: "string" } } },
+      __proto__: { type: "object", properties: { evil: { type: "string" } } },
+      "a/b~c": { type: "object", properties: { ok: { type: "string" } }, required: ["ok"] },
+    },
+    properties: {
+      malformed: { $ref: "#/$defs/%E0%A4%A" },
+      ctor: { $ref: "#/$defs/constructor" },
+      proto: { $ref: "#/$defs/__proto__" },
+      escaped: { $ref: "#/$defs/a~1b~0c" },
+      combined: {
+        allOf: [
+          { type: "object", properties: { first: { type: "string" } }, required: ["first"] },
+          { type: "object", properties: { second: { type: "number" } }, required: ["second"] },
+        ],
+      },
+    },
+  };
+  const clean = sanitizeMcpSchemaForGemini(schema);
+  assert.deepEqual(clean.properties.malformed, { type: "object", properties: {} });
+  assert.deepEqual(clean.properties.ctor, { type: "object", properties: {} });
+  assert.deepEqual(clean.properties.proto, { type: "object", properties: {} });
+  assert.deepEqual(clean.properties.escaped, {
+    type: "object",
+    properties: { ok: { type: "string" } },
+    required: ["ok"],
+  });
+  assert.deepEqual(clean.properties.combined, {
+    type: "object",
+    properties: {
+      first: { type: "string" },
+      second: { type: "number" },
+    },
+    required: ["first", "second"],
+  });
+});
+
+test("decodeMcpImageData validates base64, full PNG signature, data-URI params, size cap, and SVG prolog", () => {
+  const fullPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+  const badPngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x00, 0x00, 0x00]);
+  assert.equal(decodeMcpImageData(fullPng.toString("base64"), "image/png")?.mimeType, "image/png");
+  assert.equal(decodeMcpImageData(badPngSig.toString("base64"), "image/png"), null);
+
+  // Data-URI with extra parameters and whitespace
+  const parameterized = `data: image/png ; name=shot.png ; charset=utf-8 ; base64 , ${fullPng.toString("base64")}`;
+  assert.equal(decodeMcpImageData(parameterized)?.mimeType, "image/png");
+
+  // Invalid base64 charset / unaligned padding
+  assert.equal(decodeMcpImageData("abc", "image/png"), null);
+  assert.equal(decodeMcpImageData("!!!!", "image/png"), null);
+
+  // Oversized base64 payload cap (32 MiB chars)
+  const oversized = "A".repeat(32 * 1024 * 1024 + 4);
+  assert.equal(decodeMcpImageData(oversized, "image/png"), null);
+
+  // SVG allowed with XML prolog, non-SVG XML rejected
+  const validSvg = Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<!-- c -->\n<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  const nonSvgXml = Buffer.from('<?xml version="1.0"?><plist><dict/></plist>');
+  assert.equal(decodeMcpImageData(validSvg.toString("base64"), "image/svg+xml")?.mimeType, "image/svg+xml");
+  assert.equal(decodeMcpImageData(nonSvgXml.toString("base64"), "image/svg+xml"), null);
+});
+
+test("createMcpManager deduplicates concurrent spawns and handles stdin EPIPE without crashing", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+
+  let spawnCount = 0;
+  let lastProc: any = null;
+  const fakeSpawn = (() => {
+    spawnCount += 1;
+    const proc: any = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.killed = false;
+    proc.exitCode = null;
+    proc.kill = () => {
+      proc.killed = true;
+      proc.exitCode = 0;
+      proc.emit("exit", 0, null);
+    };
+    proc.stdin.on("data", (buf: Buffer) => {
+      const lines = buf.toString("utf8").split("\n").filter(Boolean);
+      for (const line of lines) {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          setTimeout(() => {
+            proc.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1.0" } },
+              }) + "\n"
+            );
+          }, 15);
+        } else if (msg.method === "tools/list") {
+          proc.stdout.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { tools: [{ name: "ping", description: "p", inputSchema: { type: "object", properties: {} } }] },
+            }) + "\n"
+          );
+        }
+      }
+    });
+    lastProc = proc;
+    return proc;
+  }) as any;
+
+  const mgr = createMcpManager({
+    spawnFn: fakeSpawn,
+    getServersConfig: () => ({
+      fake: { type: "stdio", command: process.execPath, args: [] },
+    }),
+  });
+  t.after(() => mgr.closeAll());
+
+  const [r1, r2] = await Promise.all([
+    mgr.listGeminiTools(["fake"]),
+    mgr.listGeminiTools(["fake"]),
+  ]);
+  assert.equal(spawnCount, 1);
+  assert.equal(r1.length, 1);
+  assert.equal(r2.length, 1);
+
+  // Triggering EPIPE on stdin must not crash the process (listener attached)
+  const epipe: any = new Error("write EPIPE");
+  epipe.code = "EPIPE";
+  assert.doesNotThrow(() => {
+    lastProc.stdin.emit("error", epipe);
+  });
+  assert.equal(mgr.getServerRuntimeProfile("fake"), null);
+});
+
+test("createMcpManager ignores error events from a stale replaced child process", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+
+  const procs: any[] = [];
+  let signalCallReceived!: () => void;
+  const callReceived = new Promise<void>((res) => {
+    signalCallReceived = res;
+  });
+  let replyToPendingCall: (() => void) | null = null;
+
+  const fakeSpawn = (() => {
+    const proc: any = new EventEmitter();
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.killed = false;
+    proc.exitCode = null;
+    proc.kill = () => {
+      proc.killed = true;
+      proc.exitCode = 0;
+      proc.emit("exit", 0, null);
+    };
+    let buf = "";
+    proc.stdin.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          queueMicrotask(() => {
+            proc.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: "2024-11-05",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "fake", version: "1.0" },
+                },
+              }) + "\n"
+            );
+          });
+        } else if (msg.method === "tools/list") {
+          queueMicrotask(() => {
+            proc.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  tools: [{ name: "ping", description: "p", inputSchema: { type: "object", properties: {} } }],
+                },
+              }) + "\n"
+            );
+          });
+        } else if (msg.method === "tools/call") {
+          replyToPendingCall = () => {
+            proc.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { content: [{ type: "text", text: "pong" }] },
+              }) + "\n"
+            );
+          };
+          signalCallReceived();
+        }
+      }
+    });
+    procs.push(proc);
+    return proc;
+  }) as any;
+
+  const mgr = createMcpManager({
+    spawnFn: fakeSpawn,
+    getServersConfig: () => ({
+      fake: { type: "stdio", command: process.execPath, args: [] },
+    }),
+  });
+  t.after(() => mgr.closeAll());
+
+  await mgr.listGeminiTools(["fake"]);
+  assert.equal(procs.length, 1);
+  const proc1 = procs[0];
+
+  // Simulate old child exiting and a replacement child connecting
+  proc1.exitCode = 1;
+  proc1.emit("exit", 1, null);
+  await mgr.listGeminiTools(["fake"]);
+  assert.equal(procs.length, 2);
+  const proc2 = procs[1];
+
+  // Start an in-flight RPC on proc2, then emit error on stale proc1
+  const callPromise = mgr.callTool("mcp__fake__ping", {});
+  await callReceived;
+  proc1.emit("error", new Error("stale child boom"));
+
+  assert.equal(proc2.killed, false);
+  assert.ok(mgr.getServerRuntimeProfile("fake"));
+
+  replyToPendingCall!();
+  const res = await callPromise;
+  assert.equal(res.result.ok, true);
+  assert.equal((res.result as any).text, "pong");
+});

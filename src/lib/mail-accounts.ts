@@ -129,30 +129,49 @@ export async function upsertMailAccount(
     }
   }
 
+  const latestAccounts = readAccounts(store);
+  let latestIdx = -1;
+  if (existing.id) {
+    latestIdx = latestAccounts.findIndex((a) => a.id === existing.id);
+    if (latestIdx === -1 && targetId) {
+      return fail(404, "未找到指定的邮箱账号");
+    }
+  } else if (body.email && body.forceNew !== true) {
+    const lowerEmail = cfg.email.toLowerCase();
+    latestIdx = latestAccounts.findIndex(
+      (a) => a.email.toLowerCase() === lowerEmail && a.provider === provider
+    );
+  }
+  const latestExisting: Record<string, any> = latestIdx >= 0 ? latestAccounts[latestIdx] : existing;
+
   const nowIso = new Date().toISOString();
   const wantDefault =
-    body.isDefault === true ? true : body.isDefault === false ? false : Boolean(existing.isDefault);
+    body.isDefault === true
+      ? true
+      : body.isDefault === false
+        ? false
+        : Boolean(latestExisting.isDefault);
   if (wantDefault) {
-    for (const a of accounts) a.isDefault = false;
+    for (const a of latestAccounts) a.isDefault = false;
   }
 
   const record = {
-    id: existing.id || crypto.randomUUID(),
+    id: latestExisting.id || crypto.randomUUID(),
     ...cfg,
-    label: stripHeaderCrlf(body.label !== undefined ? body.label : existing.label || ""),
-    enabled: body.enabled !== undefined ? Boolean(body.enabled) : existing.enabled !== false,
+    label: stripHeaderCrlf(body.label !== undefined ? body.label : latestExisting.label || ""),
+    enabled: body.enabled !== undefined ? Boolean(body.enabled) : latestExisting.enabled !== false,
     isDefault: wantDefault,
-    createdAt: existing.createdAt || nowIso,
+    createdAt: latestExisting.createdAt || nowIso,
     updatedAt: nowIso,
     lastVerifiedAt,
     inboxStats,
   };
 
-  if (existingIdx >= 0) accounts[existingIdx] = record;
-  else accounts.push(record);
-  writeAccounts(store, accounts);
+  if (latestIdx >= 0) latestAccounts[latestIdx] = record;
+  else latestAccounts.push(record);
+  writeAccounts(store, latestAccounts);
 
-  return { ok: true as const, record, created: existingIdx < 0, inboxStats };
+  return { ok: true as const, record, created: latestIdx < 0, inboxStats };
 }
 
 export function setDefaultMailAccount(store: any, id: string) {

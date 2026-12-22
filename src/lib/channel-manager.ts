@@ -160,6 +160,7 @@ interface ActiveChannelTurn {
 interface TelegramConnEntry {
   bot: GrammyBot | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
+  pendingStop: Promise<void> | null;
   epoch: number;
   sig: string;
 }
@@ -1428,7 +1429,28 @@ export function createChannelManager({
       if (entry.bot) {
         const old = entry.bot;
         entry.bot = null;
-        void old.stop().catch(() => {});
+        const stopTask = (entry.pendingStop || Promise.resolve())
+          .then(
+            () =>
+              new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 8_000);
+                timer.unref?.();
+                Promise.resolve()
+                  .then(() => old.stop())
+                  .catch(() => {})
+                  .finally(() => {
+                    clearTimeout(timer);
+                    resolve();
+                  });
+              })
+          )
+          .catch(() => {});
+        entry.pendingStop = stopTask;
+        void stopTask.finally(() => {
+          if (entry.pendingStop === stopTask) {
+            entry.pendingStop = null;
+          }
+        });
       }
     }
   }
@@ -1439,6 +1461,7 @@ export function createChannelManager({
     const entry: TelegramConnEntry = tgConns.get(k) || {
       bot: null,
       retryTimer: null,
+      pendingStop: null,
       epoch: 0,
       sig: "",
     };
@@ -1514,14 +1537,30 @@ export function createChannelManager({
           notifyStateChange();
           entry.retryTimer = setTimeout(() => {
             entry.retryTimer = null;
-            launchOnce();
+            if (entry.pendingStop) {
+              void entry.pendingStop.then(() => {
+                if (myEpoch === entry.epoch) {
+                  launchOnce();
+                }
+              });
+            } else {
+              launchOnce();
+            }
           }, backoffMs);
           entry.retryTimer.unref?.();
           backoffMs = Math.min(30_000, backoffMs * 2);
         });
     };
 
-    launchOnce();
+    if (entry.pendingStop) {
+      void entry.pendingStop.then(() => {
+        if (myEpoch === entry.epoch) {
+          launchOnce();
+        }
+      });
+    } else {
+      launchOnce();
+    }
   }
 
   function stopFeishuWebSocket(accountId?: string): void {
@@ -1677,7 +1716,7 @@ export function createChannelManager({
           }
         } else {
           stopTelegramPolling(tgCfg.id);
-          const cur = tgConns.get(k) || { bot: null, retryTimer: null, epoch: 0, sig: "" };
+          const cur = tgConns.get(k) || { bot: null, retryTimer: null, epoch: 0, sig: "", pendingStop: null };
           cur.sig = sig;
           tgConns.set(k, cur);
           rt.connected = Boolean(tgCfg.webhookSecret);
@@ -1688,7 +1727,7 @@ export function createChannelManager({
         }
       } else {
         stopTelegramPolling(tgCfg.id);
-        const cur = tgConns.get(k) || { bot: null, retryTimer: null, epoch: 0, sig: "" };
+        const cur = tgConns.get(k) || { bot: null, retryTimer: null, epoch: 0, sig: "", pendingStop: null };
         cur.sig = "";
         tgConns.set(k, cur);
         rt.connected = false;
@@ -2375,6 +2414,7 @@ export function createChannelManager({
     pendingApprovals.clear();
     pendingChoices.clear();
     for (const turn of activeTurns.values()) {
+      clearTurnTimers(turn);
       turn.resolveDone();
     }
     activeTurns.clear();

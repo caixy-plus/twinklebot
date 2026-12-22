@@ -93,8 +93,7 @@ export function isTrustedGithubReleaseUrl(
     return (
       h === "objects.githubusercontent.com" ||
       h === "release-assets.githubusercontent.com" ||
-      h === "github-releases.githubusercontent.com" ||
-      h.endsWith(".githubusercontent.com")
+      h === "github-releases.githubusercontent.com"
     );
   } catch {
     return false;

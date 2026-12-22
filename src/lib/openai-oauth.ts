@@ -667,8 +667,12 @@ export function createOpenAiOAuthManager({
       const nextScope = extractScopesList(tokenJson.scope, nextAccess);
 
       const latest = readStore();
+      const currentAcc = latest.accounts[pid];
+      if (!currentAcc || currentAcc.refreshToken !== acc.refreshToken) {
+        throw new Error("ChatGPT 账号状态已变更，请重新登录授权。");
+      }
       const updatedAcc: ChatGptOAuthAccount = {
-        ...acc,
+        ...currentAcc,
         clientId: nextClientId,
         accessToken: nextAccess,
         refreshToken: nextRefresh,
@@ -693,7 +697,7 @@ export function createOpenAiOAuthManager({
     } catch (err: any) {
       const msg = `ChatGPT OAuth 令牌刷新失败，请重新登录授权：${err?.message || "unknown error"}`;
       const latest = readStore();
-      if (latest.accounts[pid]) {
+      if (latest.accounts[pid] && latest.accounts[pid].refreshToken === acc.refreshToken) {
         writeStore({
           hostId: latest.hostId || ensureHostId(),
           accounts: {

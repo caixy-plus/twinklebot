@@ -359,7 +359,7 @@ export function generateServerTemplates({
   const normSubpath = cleanSubpath.startsWith("/") ? cleanSubpath : `/${cleanSubpath}`;
   const cleanWsPath = sanitizeSingleLine(wsPath, 80) || "/~!frp";
   const port = normalizePort(remotePort, 13230);
-  const frpTok = sanitizeSingleLine(frpAuthToken, 200) || "<FRP_AUTH_TOKEN>";
+  const frpTok = escapeTomlString(sanitizeSingleLine(frpAuthToken, 200)) || "<FRP_AUTH_TOKEN>";
 
   const frpsToml = [
     `# /etc/frp/frps.toml (VPS)`,
@@ -476,8 +476,11 @@ export function createRelayManager({
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let frpcChild: ChildProcess | null = null;
+  let ephemeralRelayDir: string | null = null;
   let caffeinateChild: ChildProcess | null = null;
   let stopping = false;
+  let inflightStop: Promise<void> | null = null;
+  let pendingStartAfterStop = false;
   let logs: string[] = [];
 
   function readConfig(): RelayConfig {
@@ -641,6 +644,20 @@ export function createRelayManager({
     }
   }
 
+  function cleanupRelayDir(dir: string | null) {
+    if (!dir) return;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+    if (ephemeralRelayDir === dir) {
+      ephemeralRelayDir = null;
+    }
+  }
+
+  function cleanupEphemeralRelayDir() {
+    cleanupRelayDir(ephemeralRelayDir);
+  }
+
   function clearReconnectTimer() {
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -649,37 +666,58 @@ export function createRelayManager({
   }
 
   async function stop(): Promise<void> {
-    stopping = true;
-    clearReconnectTimer();
-    stopIdleSleepGuard();
-    const active = frpcChild;
-    frpcChild = null;
-    pid = null;
-    connectedAt = null;
-    if (active && !active.killed) {
-      await new Promise<void>((resolve) => {
-        const force = setTimeout(() => {
-          try {
-            active.kill("SIGKILL");
-          } catch {}
-          resolve();
-        }, 1500);
-        force.unref?.();
-        active.once("exit", () => {
-          clearTimeout(force);
-          resolve();
-        });
-        try {
-          active.kill("SIGTERM");
-        } catch {
-          clearTimeout(force);
-          resolve();
-        }
-      });
+    pendingStartAfterStop = false;
+    if (inflightStop) {
+      return inflightStop;
     }
-    runtimeState = "stopped";
-    stopping = false;
-    notifyChanged();
+    const runStop = (async () => {
+      stopping = true;
+      clearReconnectTimer();
+      stopIdleSleepGuard();
+      const active = frpcChild;
+      frpcChild = null;
+      pid = null;
+      connectedAt = null;
+      if (active && !active.killed) {
+        await new Promise<void>((resolve) => {
+          const force = setTimeout(() => {
+            try {
+              active.kill("SIGKILL");
+            } catch {}
+            resolve();
+          }, 1500);
+          force.unref?.();
+          active.once("exit", () => {
+            clearTimeout(force);
+            resolve();
+          });
+          try {
+            active.kill("SIGTERM");
+          } catch {
+            clearTimeout(force);
+            resolve();
+          }
+        });
+      }
+      cleanupEphemeralRelayDir();
+      stopping = false;
+      if (!pendingStartAfterStop) {
+        runtimeState = "stopped";
+        notifyChanged();
+      }
+    })();
+    inflightStop = runStop;
+    try {
+      await runStop;
+    } finally {
+      if (inflightStop === runStop) {
+        inflightStop = null;
+      }
+    }
+    if (pendingStartAfterStop) {
+      pendingStartAfterStop = false;
+      start();
+    }
   }
 
   function scheduleReconnect() {
@@ -731,27 +769,45 @@ export function createRelayManager({
       return { ok: true, status: runtimeState };
     }
 
+    if (inflightStop) {
+      pendingStartAfterStop = true;
+      runtimeState = "starting";
+      notifyChanged();
+      return { ok: true, status: runtimeState };
+    }
+
     stopping = false;
     clearReconnectTimer();
     const relayDir = resolvedDataDir
       ? path.join(path.resolve(resolvedDataDir), "relay")
       : fs.mkdtempSync(path.join(os.tmpdir(), "tb-relay-"));
-    fs.mkdirSync(relayDir, { recursive: true, mode: 0o700 });
-    const tomlPath = path.join(relayDir, "frpc.toml");
-    const rendered = renderFrpcToml(cfg, mainPort);
-    fs.writeFileSync(tomlPath, rendered, { encoding: "utf8", mode: 0o600 });
+    const childEphemeralDir = resolvedDataDir ? null : relayDir;
+    if (childEphemeralDir) {
+      cleanupEphemeralRelayDir();
+      ephemeralRelayDir = childEphemeralDir;
+    }
+    let child: ChildProcess;
     try {
-      fs.chmodSync(tomlPath, 0o600);
-    } catch {}
+      fs.mkdirSync(relayDir, { recursive: true, mode: 0o700 });
+      const tomlPath = path.join(relayDir, "frpc.toml");
+      const rendered = renderFrpcToml(cfg, mainPort);
+      fs.writeFileSync(tomlPath, rendered, { encoding: "utf8", mode: 0o600 });
+      try {
+        fs.chmodSync(tomlPath, 0o600);
+      } catch {}
 
-    runtimeState = "starting";
-    lastError = "";
-    pushLog(`[relay] starting frpc (${bin.path}) -> ${cfg.frpc.serverAddr}:${cfg.frpc.serverPort}`);
-    notifyChanged();
+      runtimeState = "starting";
+      lastError = "";
+      pushLog(`[relay] starting frpc (${bin.path}) -> ${cfg.frpc.serverAddr}:${cfg.frpc.serverPort}`);
+      notifyChanged();
 
-    const child = spawnFn(bin.path, ["-c", tomlPath], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+      child = spawnFn(bin.path, ["-c", tomlPath], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      cleanupRelayDir(childEphemeralDir);
+      throw err;
+    }
     frpcChild = child;
     pid = child.pid ?? null;
 
@@ -759,40 +815,68 @@ export function createRelayManager({
       startIdleSleepGuard(child.pid);
     }
 
-    const handleChunk = (chunk: Buffer | string) => {
-      const text = String(chunk || "");
-      for (const line of text.split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        pushLog(line);
-        if (/start proxy success/i.test(line) || /login to server success/i.test(line)) {
-          const prevState = runtimeState;
-          runtimeState = "connected";
-          connectedAt = connectedAt || new Date().toISOString();
-          lastError = "";
-          reconnectAttempt = 0;
-          if (prevState !== "connected") notifyChanged();
-        } else if (/login to server failed|start proxy error|connect: connection refused/i.test(line)) {
-          lastError = line.trim().slice(0, 220);
-          runtimeState = "reconnecting";
-          notifyChanged();
-        }
+    const processLogLine = (line: string) => {
+      if (frpcChild !== child) return;
+      if (!line.trim()) return;
+      pushLog(line);
+      if (/start proxy success/i.test(line) || /login to server success/i.test(line)) {
+        const prevState = runtimeState;
+        runtimeState = "connected";
+        connectedAt = connectedAt || new Date().toISOString();
+        lastError = "";
+        reconnectAttempt = 0;
+        if (prevState !== "connected") notifyChanged();
+      } else if (/login to server failed|start proxy error|connect: connection refused/i.test(line)) {
+        lastError = line.trim().slice(0, 220);
+        runtimeState = "reconnecting";
+        notifyChanged();
       }
     };
 
-    child.stdout?.on("data", handleChunk);
-    child.stderr?.on("data", handleChunk);
+    const makeStreamLineHandler = () => {
+      let remainder = "";
+      const MAX_LINE_CARRYOVER = 64 * 1024;
+      return {
+        onData(chunk: Buffer | string) {
+          const text = remainder + String(chunk || "");
+          const parts = text.split(/\r?\n/);
+          remainder = parts.pop() || "";
+          for (const line of parts) {
+            processLogLine(line);
+          }
+          if (remainder.length > MAX_LINE_CARRYOVER) {
+            processLogLine(remainder);
+            remainder = "";
+          }
+        },
+        onEnd() {
+          if (remainder) {
+            processLogLine(remainder);
+            remainder = "";
+          }
+        },
+      };
+    };
+
+    const stdoutHandler = makeStreamLineHandler();
+    const stderrHandler = makeStreamLineHandler();
+    child.stdout?.on("data", stdoutHandler.onData);
+    child.stdout?.on("end", stdoutHandler.onEnd);
+    child.stderr?.on("data", stderrHandler.onData);
+    child.stderr?.on("end", stderrHandler.onEnd);
     child.on("error", (err) => {
+      if (frpcChild !== child) return;
       lastError = err?.message || "frpc spawn error";
       pushLog(`[relay] process error: ${lastError}`);
-      if (frpcChild === child) {
-        frpcChild = null;
-        pid = null;
-        stopIdleSleepGuard();
-        scheduleReconnect();
-      }
+      frpcChild = null;
+      pid = null;
+      stopIdleSleepGuard();
+      cleanupRelayDir(childEphemeralDir);
+      scheduleReconnect();
     });
     child.on("exit", (code, signal) => {
       pushLog(`[relay] frpc exited (code=${code ?? "null"}, signal=${signal ?? "none"})`);
+      cleanupRelayDir(childEphemeralDir);
       if (frpcChild === child) {
         frpcChild = null;
         pid = null;
@@ -949,8 +1033,15 @@ export function createRelayManager({
       try {
         const res2 = await fetchImpl(pingUrl, { signal: ctrl2.signal });
         withoutTokenStatus = res2.status;
-        if (res2.status === 401 || res2.status === 403 || res2.status === 404) {
+        const authedReachable = withTokenStatus > 0 && withTokenStatus !== 404;
+        if (
+          res2.status === 401 ||
+          res2.status === 403 ||
+          (res2.status === 404 && authedReachable)
+        ) {
           authEnforced = true;
+        } else if (res2.status === 404) {
+          authEnforced = false;
         } else {
           const j2: any = await res2.json().catch(() => null);
           authEnforced = !j2?.ok;
