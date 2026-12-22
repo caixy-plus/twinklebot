@@ -103,15 +103,17 @@ export async function classifyExplicitMemoryIntentWithModel({
   recentContextExcerpt = "",
   config = {},
   timeoutMs = 3500,
+  signal,
 }: {
   model?: ModelAdapter | null;
   userText: string;
   recentContextExcerpt?: string;
   config?: Record<string, any>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<boolean> {
   const text = String(userText || "").trim();
-  if (!text || !model || typeof model.summarizeTurn !== "function") return false;
+  if (!text || signal?.aborted || !model || typeof model.summarizeTurn !== "function") return false;
   const { fastModel: targetModel, fallbackModel } = resolveUtilityModels(config);
   const ctxBlock = String(recentContextExcerpt || "").trim()
     ? `Previous turn context:\n${String(recentContextExcerpt).trim().slice(0, 800)}\n\n`
@@ -120,7 +122,17 @@ export async function classifyExplicitMemoryIntentWithModel({
 
   const timeoutCtrl = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onExternalAbort: (() => void) | undefined;
+  let onInternalAbort: (() => void) | undefined;
   try {
+    if (signal) {
+      onExternalAbort = () => timeoutCtrl.abort(signal.reason);
+      if (signal.aborted) {
+        onExternalAbort();
+        return false;
+      }
+      signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
     const turnPromise = model.summarizeTurn({
       model: targetModel,
       fallbackModel,
@@ -131,20 +143,32 @@ export async function classifyExplicitMemoryIntentWithModel({
       input: [{ type: "user_input", content: [{ type: "text", text: prompt }] }],
       signal: timeoutCtrl.signal,
     });
-    const timeoutPromise = new Promise<never>((_, reject) => {
+    const abortOrTimeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         timeoutCtrl.abort();
         reject(new Error("explicit memory classification timed out"));
       }, timeoutMs);
+      onInternalAbort = () => reject(new Error("explicit memory classification aborted"));
+      if (timeoutCtrl.signal.aborted) {
+        onInternalAbort();
+      } else {
+        timeoutCtrl.signal.addEventListener("abort", onInternalAbort, { once: true });
+      }
     });
     turnPromise.catch(() => {});
-    const turn = await Promise.race([turnPromise, timeoutPromise]).finally(() =>
-      clearTimeout(timer)
-    );
+    const turn = await Promise.race([turnPromise, abortOrTimeoutPromise]);
     const parsed = parseJsonPayload(turn?.text || "");
     return parsed?.explicit === true;
   } catch {
     return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (signal && onExternalAbort) {
+      signal.removeEventListener("abort", onExternalAbort);
+    }
+    if (onInternalAbort) {
+      timeoutCtrl.signal.removeEventListener("abort", onInternalAbort);
+    }
   }
 }
 
@@ -577,7 +601,7 @@ export async function runPostTurnMemoryExtraction({
           name: cand.name || prev.name,
           content: cand.content,
           category: cand.category || normalizeMemoryCategory(prev?.category),
-          source: prev?.source || "auto",
+          source: explicit ? "explicit" : prev?.source || "auto",
           reason: cand.reason || prev?.reason || (explicit ? "用户明确要求记住" : "自动提炼长期偏好"),
           updatedAt: nowIso,
         };

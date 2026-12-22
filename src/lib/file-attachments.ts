@@ -69,6 +69,65 @@ export function expandUserPath(rawPath: unknown): string {
   return path.resolve(trimmed);
 }
 
+export function resolveCanonicalPath(targetPath: string, maxHops = 40): string | null {
+  if (!targetPath || typeof targetPath !== "string") return null;
+  let current = path.resolve(targetPath);
+  const safeReal = (p: string): string | null => {
+    try {
+      return typeof fs.realpathSync.native === "function"
+        ? fs.realpathSync.native(p)
+        : fs.realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+
+  for (let hop = 0; hop < maxHops; hop += 1) {
+    const direct = safeReal(current);
+    if (direct) return direct;
+
+    // If the target itself does not exist, walk upward via lstat so dangling symlinks
+    // are followed before falling back to the nearest existing ancestor.
+    const suffix: string[] = [];
+    let cursor = current;
+    let followedLink = false;
+    while (true) {
+      let lst: fs.Stats | null = null;
+      try {
+        lst = fs.lstatSync(cursor);
+      } catch {
+        lst = null;
+      }
+      if (lst?.isSymbolicLink()) {
+        try {
+          const linkTarget = fs.readlinkSync(cursor);
+          const nextTarget = path.isAbsolute(linkTarget)
+            ? linkTarget
+            : path.resolve(path.dirname(cursor), linkTarget);
+          current = suffix.length > 0 ? path.join(nextTarget, ...suffix.reverse()) : nextTarget;
+          followedLink = true;
+          break;
+        } catch {
+          return null;
+        }
+      }
+      if (lst) {
+        const realBase = safeReal(cursor);
+        if (!realBase) return null;
+        return suffix.length > 0 ? path.join(realBase, ...suffix.reverse()) : realBase;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return suffix.length > 0 ? path.join(cursor, ...suffix.reverse()) : cursor;
+      }
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+    }
+    if (!followedLink) return null;
+  }
+  return null;
+}
+
 export function isSensitiveFilePath(targetPath: unknown): boolean {
   if (!targetPath || typeof targetPath !== "string") return true;
   const resolved = path.resolve(targetPath);
@@ -100,7 +159,10 @@ export function isSensitiveFilePath(targetPath: unknown): boolean {
     base === "frps.toml" ||
     base === "relay-token" ||
     base === "id_rsa" ||
+    base === "id_dsa" ||
+    base === "id_ecdsa" ||
     base === "id_ed25519" ||
+    base === ".netrc" ||
     base === "shadow" ||
     base === "sudoers" ||
     base.endsWith(".pem") ||
@@ -109,7 +171,11 @@ export function isSensitiveFilePath(targetPath: unknown): boolean {
   ) {
     return true;
   }
-  if (resolved.split(path.sep).some((seg) => seg.toLowerCase() === ".ssh")) {
+  const segments = resolved.split(/[\\/]+/).map((seg) => seg.toLowerCase());
+  if (segments.some((seg) => seg === ".ssh" || seg === ".aws" || seg === ".gnupg")) {
+    return true;
+  }
+  if (/(?:^|[\\/])library[\\/]keychains(?:[\\/]|$)/i.test(resolved)) {
     return true;
   }
   return false;
@@ -174,6 +240,8 @@ export function stageDeliveredFile({
 } = {}): StagedDeliveredFile {
   const root = workspaceRoot || path.join(os.tmpdir(), "twinklebot-generated");
   let resolvedSource = "";
+  let effectiveSource = "";
+  let realSource: string | null = null;
   let statSize = 0;
 
   if (!buffer) {
@@ -187,7 +255,12 @@ export function stageDeliveredFile({
     if (!fs.existsSync(resolvedSource)) {
       throw new Error(`file not found: ${resolvedSource}`);
     }
-    const st = fs.statSync(resolvedSource);
+    realSource = resolveCanonicalPath(resolvedSource);
+    if (realSource && realSource !== resolvedSource && isSensitiveFilePath(realSource)) {
+      throw new Error("access denied: sensitive file cannot be shared");
+    }
+    effectiveSource = realSource || resolvedSource;
+    const st = fs.statSync(effectiveSource);
     if (!st.isFile()) {
       throw new Error(`not a regular file: ${resolvedSource}`);
     }
@@ -216,9 +289,11 @@ export function stageDeliveredFile({
   }
 
   let destPath = resolvedSource;
+  const realRoot = resolveCanonicalPath(root) || root;
   const alreadyStaged =
     Boolean(resolvedSource) &&
-    isInsideSubdir(resolvedSource, root, ["deliverables", "generated", "uploads"]);
+    isInsideSubdir(resolvedSource, root, ["deliverables", "generated", "uploads"]) &&
+    (!realSource || isInsideSubdir(realSource, realRoot, ["deliverables", "generated", "uploads"]));
 
   if (!alreadyStaged) {
     const deliverablesDir = path.join(root, "deliverables");
@@ -230,7 +305,7 @@ export function stageDeliveredFile({
     if (buffer) {
       fs.writeFileSync(destPath, buffer);
     } else {
-      fs.copyFileSync(resolvedSource, destPath);
+      fs.copyFileSync(effectiveSource, destPath);
     }
   }
 

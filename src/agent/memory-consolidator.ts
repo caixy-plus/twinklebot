@@ -227,7 +227,8 @@ export function analyzeMergeFidelity(
   const isLossy =
     hasCriticalEntityLoss ||
     missingTokens.length >= 2 ||
-    (beforeChars >= 120 && shrinkPercent >= 60 && missingTokens.length >= 1);
+    (beforeChars > 0 && afterChars === 0) ||
+    (beforeChars >= 80 && shrinkPercent >= 60);
 
   return {
     beforeChars,

@@ -161,15 +161,49 @@ export async function handleSystemBotTool(
         }
       }
 
-      const settings = store.readSettings?.() || {};
-      const globalList = Array.isArray(settings.globalMemories)
-        ? [...settings.globalMemories]
-        : Array.isArray(settings.privateSkills)
-          ? [...settings.privateSkills]
+      const turnSignal: AbortSignal | undefined = ctx.signal ?? control?.signal;
+      const hadBotSession = Boolean(botSession?.id);
+
+      const readFreshMemoryState = () => {
+        const freshSettings = store.readSettings?.() || {};
+        const freshGlobalList = Array.isArray(freshSettings.globalMemories)
+          ? [...freshSettings.globalMemories]
+          : Array.isArray(freshSettings.privateSkills)
+            ? [...freshSettings.privateSkills]
+            : [];
+        const lookupId = botSession?.id || (hadBotSession ? targetBotId : "");
+        let freshBotSession = botSession;
+        let deleted = false;
+        if (lookupId && typeof store.getSession === "function") {
+          const loaded = store.getSession(lookupId);
+          if (loaded) {
+            freshBotSession = loaded;
+          } else {
+            freshBotSession = null;
+            deleted = true;
+          }
+        }
+        const freshBotList = Array.isArray(freshBotSession?.memories)
+          ? [...freshBotSession.memories]
           : [];
-      const botList = Array.isArray(botSession?.memories)
-        ? [...botSession.memories]
-        : [];
+        return { freshSettings, freshGlobalList, freshBotSession, freshBotList, deleted };
+      };
+
+      let {
+        freshGlobalList: globalList,
+        freshBotSession: activeBotSession,
+        freshBotList: botList,
+        deleted: botDeleted,
+      } = readFreshMemoryState();
+      botSession = activeBotSession;
+
+      const refreshMemoryState = () => {
+        const fresh = readFreshMemoryState();
+        globalList = fresh.freshGlobalList;
+        botSession = fresh.freshBotSession;
+        botList = fresh.freshBotList;
+        botDeleted = fresh.deleted;
+      };
 
       const slimMemory = (m: any, scopeTag?: string) => ({
         id: m.id,
@@ -183,16 +217,17 @@ export async function handleSystemBotTool(
       });
 
       const EXPLICIT_MEMORY_GOVERNANCE_RE =
-        /(整理|清理|合并|去重|删除|移除|修改|更新|编辑|覆盖|重写|恢复|治理|记忆|规则|consolidat|clean|merge|dedup|delete|remove|update|edit|memor(?:y|ies)|rule)/i;
+        /(?:(?:整理|清理|合并|去重|删除|移除|删掉|修改|更新|编辑|覆盖|重写|恢复|治理|停用|禁用|启用|关闭|打开|切换).{0,16}(?:记忆|规则|规范|偏好|备份)|(?:记忆|规则|规范|偏好|备份).{0,16}(?:整理|清理|合并|去重|删除|移除|删掉|修改|更新|编辑|覆盖|重写|恢复|治理|停用|禁用|启用|关闭|打开|切换)|全局记忆|长期记忆|专属记忆|记忆库|记忆备份|\b(?:consolidat(?:e|ion)|clean(?:\s+up)?|merge|dedup(?:licate)?|delete|remove|update|edit|overwrite|rewrite|restore|toggle|enable|disable)\b.{0,32}\b(?:memor(?:y|ies)|rule|rules|preference|preferences|backup)\b|\b(?:memor(?:y|ies)|rule|rules|preference|preferences|backup)\b.{0,32}\b(?:consolidat(?:e|ion)|clean(?:\s+up)?|merge|dedup(?:licate)?|delete|remove|update|edit|overwrite|rewrite|restore|toggle|enable|disable)\b|\b(?:global|bot|long-term)\s+memor(?:y|ies)\b)/i;
 
       const evaluateMemoryWriteGate = async (
-        writeAction: "save" | "patch" | "replace_all"
+        writeAction: "save" | "patch" | "replace_all" | "remove" | "toggle"
       ): Promise<{
         allowed: boolean;
         effectiveTrigger: "explicit" | "auto";
         blockedResult?: Record<string, any>;
       }> => {
-        const memorySettings = normalizeMemorySettings(settings.memorySettings);
+        const liveSettings = store.readSettings?.() || {};
+        const memorySettings = normalizeMemorySettings(liveSettings.memorySettings);
         const turnUserText = typeof ctx.userText === "string" ? ctx.userText.trim() : "";
         const recentContextExcerpt =
           typeof ctx.recentContextExcerpt === "string" ? ctx.recentContextExcerpt.trim() : "";
@@ -212,9 +247,9 @@ export async function handleSystemBotTool(
         }
 
         const layer1Explicit =
-          turnUserText.length === 0 ||
-          isExplicitMemoryTurn(turnUserText, recentContextExcerpt) ||
-          (writeAction !== "save" && EXPLICIT_MEMORY_GOVERNANCE_RE.test(turnUserText));
+          turnUserText.length > 0 &&
+          (isExplicitMemoryTurn(turnUserText, recentContextExcerpt) ||
+            (writeAction !== "save" && EXPLICIT_MEMORY_GOVERNANCE_RE.test(turnUserText)));
 
         let effectiveTrigger: "explicit" | "auto";
         if (layer1Explicit) {
@@ -230,6 +265,7 @@ export async function handleSystemBotTool(
             userText: turnUserText,
             recentContextExcerpt,
             config: ctx.config || {},
+            signal: turnSignal,
           });
           effectiveTrigger = semanticExplicit ? "explicit" : "auto";
         } else {
@@ -319,6 +355,12 @@ export async function handleSystemBotTool(
       }
 
       if (action === "backup") {
+        if (botDeleted && args.scope !== "global" && (args.scope === "bot" || hadBotSession)) {
+          return {
+            ok: false,
+            error: `目标 Bot（${targetBotId}）已不存在，无法备份其专属记忆`,
+          };
+        }
         const targetScope: "bot" | "global" =
           args.scope === "global" ? "global" : botSession ? "bot" : "global";
         const sourceList = targetScope === "bot" ? botList : globalList;
@@ -441,8 +483,18 @@ export async function handleSystemBotTool(
           };
         }
         const patchGate = await evaluateMemoryWriteGate("patch");
+        if (turnSignal?.aborted) {
+          return { ok: false, aborted: true, error: "Turn aborted before memory mutation" };
+        }
         if (!patchGate.allowed) {
           return patchGate.blockedResult;
+        }
+        refreshMemoryState();
+        if (botDeleted && args.scope !== "global" && (args.scope === "bot" || hadBotSession)) {
+          return {
+            ok: false,
+            error: `目标 Bot（${targetBotId}）已不存在，已跳过记忆修改`,
+          };
         }
         const targetScope: "bot" | "global" =
           args.scope === "global" ? "global" : botSession ? "bot" : "global";
@@ -501,8 +553,18 @@ export async function handleSystemBotTool(
           return { ok: false, error: "replace_all 需要提供完整的 memories 数组" };
         }
         const replaceGate = await evaluateMemoryWriteGate("replace_all");
+        if (turnSignal?.aborted) {
+          return { ok: false, aborted: true, error: "Turn aborted before memory mutation" };
+        }
         if (!replaceGate.allowed) {
           return replaceGate.blockedResult;
+        }
+        refreshMemoryState();
+        if (botDeleted && args.scope !== "global" && (args.scope === "bot" || hadBotSession)) {
+          return {
+            ok: false,
+            error: `目标 Bot（${targetBotId}）已不存在，已跳过记忆覆盖`,
+          };
         }
         const targetScope: "bot" | "global" =
           args.scope === "global" ? "global" : botSession ? "bot" : "global";
@@ -532,7 +594,17 @@ export async function handleSystemBotTool(
         if (normalizedPrev.length > 0 && args.allow_entity_drop !== true) {
           const combinedAfterText = sanitized.map((m) => `${m.name} ${m.content}`).join("\n");
           const fidelity = analyzeMergeFidelity(normalizedPrev, combinedAfterText);
-          if (fidelity.isLossy) {
+          const emptiedAll = sanitized.length === 0;
+          const severeShrinkWithDrop =
+            sanitized.length < normalizedPrev.length &&
+            fidelity.beforeChars >= 80 &&
+            fidelity.shrinkPercent >= 60;
+          if (fidelity.isLossy || emptiedAll || severeShrinkWithDrop) {
+            const errorMsg = emptiedAll
+              ? `检测到 replace_all 会清空全部原有记忆（共 ${normalizedPrev.length} 条），底层防丢护栏已拦截本次覆盖。若主人明确确认要全部清空，可传 allow_entity_drop: true。`
+              : fidelity.missingTokens.length > 0
+                ? `检测到整理结果遗漏了原有关键实体/账号/名单（${fidelity.missingTokens.slice(0, 6).join(", ")}），底层防丢护栏已拦截本次覆盖。请保留全部关键实体后重试；若主人明确确认要删除，可传 allow_entity_drop: true。`
+                : `检测到整理结果大幅缩减了原有记忆（${normalizedPrev.length} → ${sanitized.length} 条，缩减 ${fidelity.shrinkPercent}%，${fidelity.beforeChars} → ${fidelity.afterChars} 字），底层防丢护栏已拦截本次覆盖。请保留核心细节后重试；若主人明确确认要删除，可传 allow_entity_drop: true。`;
             return {
               ok: false,
               action: "replace_all",
@@ -543,7 +615,7 @@ export async function handleSystemBotTool(
               beforeChars: fidelity.beforeChars,
               afterChars: fidelity.afterChars,
               shrinkPercent: fidelity.shrinkPercent,
-              error: `检测到整理结果遗漏了原有关键实体/账号/名单（${fidelity.missingTokens.slice(0, 6).join(", ")}），底层防丢护栏已拦截本次覆盖。请保留全部关键实体后重试；若主人明确确认要删除，可传 allow_entity_drop: true。`,
+              error: errorMsg,
             };
           }
         }
@@ -569,6 +641,20 @@ export async function handleSystemBotTool(
         if (!rawContent) {
           return { ok: false, error: "请提供要保存的记忆内容（content）" };
         }
+        const saveGate = await evaluateMemoryWriteGate("save");
+        if (turnSignal?.aborted) {
+          return { ok: false, aborted: true, error: "Turn aborted before memory mutation" };
+        }
+        if (!saveGate.allowed) {
+          return saveGate.blockedResult;
+        }
+        refreshMemoryState();
+        if (botDeleted && args.scope !== "global" && (args.scope === "bot" || hadBotSession)) {
+          return {
+            ok: false,
+            error: `目标 Bot（${targetBotId}）已不存在，已跳过记忆保存`,
+          };
+        }
         const targetScope =
           args.scope === "global"
             ? "global"
@@ -580,11 +666,6 @@ export async function handleSystemBotTool(
                 ? "bot"
                 : "global";
         const activeList = targetScope === "bot" ? botList : globalList;
-
-        const saveGate = await evaluateMemoryWriteGate("save");
-        if (!saveGate.allowed) {
-          return saveGate.blockedResult;
-        }
         const effectiveTrigger = saveGate.effectiveTrigger;
         const rawReason =
           typeof args.reason === "string"
@@ -701,6 +782,20 @@ export async function handleSystemBotTool(
       }
 
       if (action === "remove" || action === "toggle") {
+        const manageGate = await evaluateMemoryWriteGate(action);
+        if (turnSignal?.aborted) {
+          return { ok: false, aborted: true, error: "Turn aborted before memory mutation" };
+        }
+        if (!manageGate.allowed) {
+          return manageGate.blockedResult;
+        }
+        refreshMemoryState();
+        if (botDeleted && args.scope !== "global" && (args.scope === "bot" || hadBotSession)) {
+          return {
+            ok: false,
+            error: `目标 Bot（${targetBotId}）已不存在，已跳过记忆操作`,
+          };
+        }
         const selector = args.memory || args.name || args.content || "";
         const resolveTarget = () => {
           if (args.scope === "bot") {

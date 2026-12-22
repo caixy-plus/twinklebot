@@ -4,6 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { buildScrubbedEnv } from "../lib/mcp-client.js";
+import { isSensitiveFilePath, resolveCanonicalPath } from "../lib/file-attachments.js";
+import {
+  BOTS_WORKSPACE_SUBDIR,
+  collectKnownBotSessionIds,
+  isOtherBotPrivateWorkspacePath,
+} from "../lib/bot-workspace.js";
 import {
   LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR,
   findUnresolvedSecretHandles,
@@ -624,6 +630,51 @@ export interface RunHostToolOptions {
   }) => Promise<void>;
 }
 
+function checkHostFileTargetAccess(
+  filePath: string,
+  workspaceRoot: string,
+  store: any
+): { error: string | null; effectivePath: string } {
+  if (isSensitiveFilePath(filePath)) {
+    return {
+      error: "access denied: sensitive system/credential files cannot be accessed",
+      effectivePath: filePath,
+    };
+  }
+  const canonical = resolveCanonicalPath(filePath);
+  if (!canonical) {
+    return {
+      error: "File access denied: unable to resolve symlink target",
+      effectivePath: "",
+    };
+  }
+  if (isSensitiveFilePath(canonical)) {
+    return {
+      error: "access denied: sensitive system/credential files cannot be accessed",
+      effectivePath: filePath,
+    };
+  }
+  const selfBotId =
+    workspaceRoot && path.basename(path.dirname(workspaceRoot)) === BOTS_WORKSPACE_SUBDIR
+      ? path.basename(workspaceRoot)
+      : "";
+  if (selfBotId) {
+    const baseRoot = path.dirname(path.dirname(workspaceRoot));
+    const canonicalBase = resolveCanonicalPath(baseRoot) || baseRoot;
+    const knownIds = collectKnownBotSessionIds(store);
+    if (
+      isOtherBotPrivateWorkspacePath(filePath, [baseRoot], selfBotId, knownIds) ||
+      isOtherBotPrivateWorkspacePath(canonical, [canonicalBase], selfBotId, knownIds)
+    ) {
+      return {
+        error: "access denied: path belongs to another Bot's private workspace",
+        effectivePath: filePath,
+      };
+    }
+  }
+  return { error: null, effectivePath: canonical };
+}
+
 export async function runHostTool(
   name: string,
   args: Record<string, any> = {},
@@ -865,6 +916,11 @@ export async function runHostTool(
     if (!filePath) {
       return { result: { ok: false, error: "path is required" }, screenshot: null };
     }
+    const access = checkHostFileTargetAccess(filePath, workspaceRoot, store);
+    if (access.error) {
+      return { result: { ok: false, path: filePath, error: access.error }, screenshot: null };
+    }
+    const targetPath = access.effectivePath;
     try {
       const startLine = parsePositiveLineNumber(safeArgs.start_line, "start_line");
       const endLine = parsePositiveLineNumber(safeArgs.end_line, "end_line");
@@ -874,7 +930,7 @@ export async function runHostTool(
           screenshot: null,
         };
       }
-      const raw = await fs.readFile(filePath, "utf8");
+      const raw = await fs.readFile(targetPath, "utf8");
       const maxLen = 100_000;
       if (startLine !== undefined || endLine !== undefined) {
         const lines = raw.split(/\r?\n/);
@@ -928,10 +984,15 @@ export async function runHostTool(
     if (!filePath) {
       return { result: { ok: false, error: "path is required" }, screenshot: null };
     }
+    const access = checkHostFileTargetAccess(filePath, workspaceRoot, store);
+    if (access.error) {
+      return { result: { ok: false, path: filePath, error: access.error }, screenshot: null };
+    }
+    const targetPath = access.effectivePath;
     const content = typeof safeArgs.content === "string" ? safeArgs.content : String(safeArgs.content ?? "");
     try {
-      await fs.mkdir(path.dirname(filePath), { recursive: true });
-      await fs.writeFile(filePath, content, "utf8");
+      await fs.mkdir(path.dirname(targetPath), { recursive: true });
+      await fs.writeFile(targetPath, content, "utf8");
       return {
         result: {
           ok: true,
@@ -953,6 +1014,11 @@ export async function runHostTool(
     if (!filePath) {
       return { result: { ok: false, error: "path is required" }, screenshot: null };
     }
+    const access = checkHostFileTargetAccess(filePath, workspaceRoot, store);
+    if (access.error) {
+      return { result: { ok: false, path: filePath, error: access.error }, screenshot: null };
+    }
+    const targetPath = access.effectivePath;
     const appendMode = Boolean(safeArgs.append);
     const replaceAll = Boolean(safeArgs.replace_all);
     const replacement =
@@ -960,10 +1026,10 @@ export async function runHostTool(
         ? safeArgs.replacement
         : String(safeArgs.replacement ?? "");
     try {
-      const res = await withHostFileLock(filePath, async () => {
+      const res = await withHostFileLock(targetPath, async () => {
         if (appendMode) {
-          await fs.mkdir(path.dirname(filePath), { recursive: true });
-          await fs.appendFile(filePath, replacement, "utf8");
+          await fs.mkdir(path.dirname(targetPath), { recursive: true });
+          await fs.appendFile(targetPath, replacement, "utf8");
           return {
             ok: true,
             path: filePath,
@@ -975,7 +1041,7 @@ export async function runHostTool(
         if (!target) {
           return { ok: false, path: filePath, error: "target is required unless append=true" };
         }
-        const existing = await fs.readFile(filePath, "utf8");
+        const existing = await fs.readFile(targetPath, "utf8");
         const occurrences = existing.split(target).length - 1;
         if (occurrences === 0) {
           return { ok: false, path: filePath, error: "target not found in file" };
@@ -990,7 +1056,7 @@ export async function runHostTool(
         const updated = replaceAll
           ? existing.split(target).join(replacement)
           : existing.replace(target, replacement);
-        await fs.writeFile(filePath, updated, "utf8");
+        await fs.writeFile(targetPath, updated, "utf8");
         return {
           ok: true,
           path: filePath,

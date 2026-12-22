@@ -22,6 +22,7 @@ import type { OpenAiOAuthManager } from "../lib/openai-oauth.js";
 import {
   createGeminiDriver,
   inferImageMimeType,
+  isBillingQuotaModelError,
   normalizeInlineImageData,
 } from "./providers/gemini-driver.js";
 
@@ -385,6 +386,7 @@ export function createModel({
         const res = await primary.driver.nextTurn({
           model: primary.model,
           fallbackModel: sameProviderFallback,
+          unavailableKey: model,
           prepareFallbackInput: sameProviderFallback && prepareFallbackInput
             ? () => prepareFallbackInput(fallbackModel)
             : undefined,
@@ -405,17 +407,9 @@ export function createModel({
       } catch (err) {
         if (signal?.aborted) throw err;
         if (hasDistinctFallback && !sameProviderFallback && isModelUnavailableError(err)) {
-          const errStatus = Number((err as any)?.status ?? (err as any)?.statusCode ?? 0);
-          const errMsg = String((err as any)?.message || err || "").toLowerCase();
-          const isBillingQuota =
-            errStatus === 402 ||
-            errMsg.includes("402") ||
-            errMsg.includes("payment required") ||
-            errMsg.includes("insufficient balance") ||
-            errMsg.includes("insufficient_quota");
           markModelUnavailable(model, {
             permanent: isPermanentModelError(err),
-            ...(isBillingQuota ? { cooldownMs: 15 * 60_000 } : {}),
+            ...(isBillingQuotaModelError(err) ? { cooldownMs: 15 * 60_000 } : {}),
           });
           const fb = resolveTargetDriver(fallbackModel);
           const fallbackInput = prepareFallbackInput ? await prepareFallbackInput(fallbackModel) : input;
@@ -457,6 +451,7 @@ export function createModel({
           const imgRes = await resolved.driver.generateImage({
             ...opts,
             model: resolved.model,
+            unavailableKey: explicitRef,
             fallbackModel:
               opts.fallbackModel && !String(opts.fallbackModel).includes("::")
                 ? opts.fallbackModel

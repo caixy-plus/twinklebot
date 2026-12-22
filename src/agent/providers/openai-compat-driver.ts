@@ -15,6 +15,7 @@ import {
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
 import {
   inferImageMimeType,
+  isBillingQuotaModelError,
   normalizeInlineImageData,
   parseToolArguments,
 } from "./gemini-driver.js";
@@ -516,6 +517,11 @@ export function openAiResponseToTurn(
       if (t) thinkBlocks.push(t);
       return "";
     });
+    text = text.replace(/<think>([\s\S]*)$/i, (_full, inner: string) => {
+      const t = String(inner || "").trim();
+      if (t) thinkBlocks.push(t);
+      return "";
+    });
     for (const t of thinkBlocks) {
       thoughts.push(t);
       outputSteps.push({ type: "thought", text: t });
@@ -691,6 +697,7 @@ export function createOpenAiCompatDriver({
     let reasoning = "";
     let content = "";
     let finishReason = "";
+    let sawDone = false;
     let usage: any = undefined;
     const toolCallMap = new Map<
       number,
@@ -702,7 +709,11 @@ export function createOpenAiCompatDriver({
       if (!line || line.startsWith(":")) return;
       if (!line.startsWith("data:")) return;
       const dataStr = line.slice(5).trim();
-      if (!dataStr || dataStr === "[DONE]") return;
+      if (!dataStr) return;
+      if (dataStr === "[DONE]") {
+        sawDone = true;
+        return;
+      }
       let chunk: any;
       try {
         chunk = JSON.parse(dataStr);
@@ -789,6 +800,7 @@ export function createOpenAiCompatDriver({
       }
     };
 
+    let completedNormally = false;
     try {
       while (true) {
         const { value, done } = await reader.read();
@@ -809,7 +821,11 @@ export function createOpenAiCompatDriver({
           handleSseLine(line);
         }
       }
+      completedNormally = true;
     } finally {
+      if (!completedNormally) {
+        void reader.cancel().catch(() => {});
+      }
       try {
         reader.releaseLock();
       } catch {
@@ -820,6 +836,31 @@ export function createOpenAiCompatDriver({
     const toolCalls = Array.from(toolCallMap.entries())
       .sort((a, b) => a[0] - b[0])
       .map(([, tc]) => tc);
+
+    if (!finishReason && !sawDone) {
+      const emptyOutput = !content && !reasoning && toolCalls.length === 0 && !usage;
+      const lowerContent = content.toLowerCase();
+      const lastThinkOpen = lowerContent.lastIndexOf("<think>");
+      const unclosedThink =
+        lastThinkOpen !== -1 && lastThinkOpen > lowerContent.lastIndexOf("</think>");
+      const hasIncompleteToolCallArgs = toolCalls.some((tc) => {
+        const rawArgs = tc?.function?.arguments;
+        if (typeof rawArgs !== "string") return false;
+        const trimmed = rawArgs.trim();
+        if (!trimmed) return true;
+        try {
+          JSON.parse(trimmed);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      if (emptyOutput || unclosedThink || hasIncompleteToolCallArgs) {
+        throw new Error(
+          "OpenAI Chat Completions stream ended with premature close before completion"
+        );
+      }
+    }
 
     return {
       model: resolvedModel,
@@ -947,6 +988,7 @@ export function createOpenAiCompatDriver({
     async nextTurn({
       model,
       fallbackModel,
+      unavailableKey,
       prepareFallbackInput,
       thinkingLevel = "low",
       timeoutMs: callTimeoutMs,
@@ -960,6 +1002,7 @@ export function createOpenAiCompatDriver({
     }: {
       model: string;
       fallbackModel?: string;
+      unavailableKey?: string;
       prepareFallbackInput?: () => Promise<any[]>;
       thinkingLevel?: string;
       timeoutMs?: number;
@@ -1114,16 +1157,20 @@ export function createOpenAiCompatDriver({
           ) {
             const retryPayload = { ...payload };
             delete retryPayload.reasoning_effort;
-            const json = await post(
-              "/chat/completions",
-              retryPayload,
-              signal,
-              perCallTimeoutMs,
-              onStreamProgress
-            );
-            return openAiResponseToTurn(json, targetModel, replayRoute, {
-            extractThinkTags: isMiniMaxEndpoint,
-          });
+            try {
+              const json = await post(
+                "/chat/completions",
+                retryPayload,
+                signal,
+                perCallTimeoutMs,
+                onStreamProgress
+              );
+              return openAiResponseToTurn(json, targetModel, replayRoute, {
+                extractThinkTags: isMiniMaxEndpoint,
+              });
+            } catch (retryErr: any) {
+              err = retryErr;
+            }
           }
           if (
             err?.status === 400 &&
@@ -1172,8 +1219,9 @@ export function createOpenAiCompatDriver({
             input = await prepareFallbackInput();
             signal?.throwIfAborted();
           }
-          markModelUnavailable(model, {
+          markModelUnavailable(unavailableKey || model, {
             permanent: isPermanentModelError(err),
+            ...(isBillingQuotaModelError(err) ? { cooldownMs: 15 * 60_000 } : {}),
           });
           return await executeWithTransientRetry({
             run: () => executeSingleModel(fallbackModel, Math.max(Number(callTimeoutMs) || 0, 90_000)),

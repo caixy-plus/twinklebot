@@ -8,8 +8,12 @@ import { handleCollabBotTool, UNHANDLED_BOT_TOOL as UNHANDLED_COLLAB_TOOL } from
 import { handleSystemBotTool } from "./bot-tools/system-tools.js";
 import { userStep, toolResultSteps } from "./model.js";
 import { redactSensitiveTokensInText } from "../lib/channel-integrations.js";
-import { expandUserPath, isSensitiveFilePath } from "../lib/file-attachments.js";
-import { collectKnownBotSessionIds, isOtherBotPrivateWorkspacePath } from "../lib/bot-workspace.js";
+import { expandUserPath, isSensitiveFilePath, resolveCanonicalPath } from "../lib/file-attachments.js";
+import {
+  collectKnownBotSessionIds,
+  isOtherBotPrivateWorkspacePath,
+  resolveBotWorkspaceRoot,
+} from "../lib/bot-workspace.js";
 import { renderPromptSection } from "./prompt-registry.js";
 import { findUnresolvedSecretHandles, LEGACY_SECRET_REF_OUTSIDE_TYPE_ERROR } from "./secret-resolver.js";
 
@@ -140,14 +144,38 @@ export async function runSubtask(
       if (isSensitiveFilePath(expanded)) {
         return { ok: false, error: "access denied: sensitive file path blocked" };
       }
+      const canonical = resolveCanonicalPath(expanded);
+      if (!canonical) {
+        return { ok: false, error: "access denied: unable to resolve symlink target" };
+      }
+      if (isSensitiveFilePath(canonical)) {
+        return { ok: false, error: "access denied: sensitive file path blocked" };
+      }
+      const knownBotIds = collectKnownBotSessionIds(ctx.store) ?? config?.knownBotSessionIds;
+      const canonicalBase =
+        typeof config?.baseWorkspaceRoot === "string" && config.baseWorkspaceRoot.trim()
+          ? resolveCanonicalPath(expandUserPath(config.baseWorkspaceRoot)) ||
+            expandUserPath(config.baseWorkspaceRoot)
+          : "";
+      const canonicalConfig = {
+        ...config,
+        ...(canonicalBase ? { baseWorkspaceRoot: canonicalBase } : {}),
+        ...(Array.isArray(config?.writeRoots)
+          ? {
+              writeRoots: config.writeRoots.map((r: any) => {
+                if (typeof r !== "string" || !r.trim()) return r;
+                const exp = expandUserPath(r);
+                return resolveCanonicalPath(exp) || exp;
+              }),
+            }
+          : {}),
+        ...(knownBotIds !== undefined ? { knownBotSessionIds: knownBotIds } : {}),
+      };
       if (
         workspaceSessionId &&
-        isOtherBotPrivateWorkspacePath(
-          expanded,
-          config,
-          workspaceSessionId,
-          collectKnownBotSessionIds(ctx.store) ?? config?.knownBotSessionIds
-        )
+        (isOtherBotPrivateWorkspacePath(expanded, config, workspaceSessionId, knownBotIds) ||
+          isOtherBotPrivateWorkspacePath(canonical, config, workspaceSessionId, knownBotIds) ||
+          isOtherBotPrivateWorkspacePath(canonical, canonicalConfig, workspaceSessionId, knownBotIds))
       ) {
         return { ok: false, error: "access denied: file belongs to another Bot's private workspace" };
       }
@@ -155,8 +183,13 @@ export async function runSubtask(
         if (config?.hostExecutionMode === "off") {
           return { ok: false, error: "host execution is disabled" };
         }
+        const workspaceRoot =
+          resolveBotWorkspaceRoot({ config, sessionId: workspaceSessionId }) ||
+          config?.writeRoots?.[0];
         const out = await runHostTool("host_read_file", callArgs, {
           signal: effectiveSignal,
+          workspaceRoot,
+          store: ctx.store,
         });
         return out?.result ?? out;
       }

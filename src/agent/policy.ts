@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { isHostTool } from "./host-tools.js";
 import { isMcpToolName } from "../lib/mcp-client.js";
+import { resolveCanonicalPath } from "../lib/file-attachments.js";
 import { isOtherBotPrivateWorkspacePath } from "../lib/bot-workspace.js";
 import {
   extractSuggestedCommandPattern,
@@ -710,6 +711,12 @@ function normalizeCandidatePath(filePath: unknown): string {
   return path.resolve(slashNormalized);
 }
 
+function getHostCanonicalPath(filePath: unknown): string | null {
+  const normalized = normalizeCandidatePath(filePath);
+  if (!normalized) return null;
+  return resolveCanonicalPath(normalized);
+}
+
 function isPathDenied(filePath: unknown, dataDir?: string): boolean {
   const resolved = normalizeCandidatePath(filePath);
   if (!resolved) return false;
@@ -909,6 +916,44 @@ export function assessToolCall(
         nonBypassable: true,
       };
     }
+    if (
+      name === "host_read_file" ||
+      name === "host_write_file" ||
+      name === "host_edit_file"
+    ) {
+      const canonicalPath = getHostCanonicalPath(safeArgs.path);
+      if (!canonicalPath) {
+        return {
+          decision: "confirm",
+          reason: `无法解析目标路径 '${safeArgs.path}' 的真实位置（可能存在过深或循环符号链接），需用户确认后方可访问`,
+          nonBypassable: true,
+        };
+      }
+      if (isPathDenied(canonicalPath, config?.dataDir)) {
+        return {
+          decision: "deny",
+          reason: `Access to sensitive path '${safeArgs.path}' is denied`,
+        };
+      }
+      if (config?.botWorkspaceSessionId && config?.baseWorkspaceRoot) {
+        const canonicalBase =
+          getHostCanonicalPath(config.baseWorkspaceRoot) || config.baseWorkspaceRoot;
+        if (
+          isOtherBotPrivateWorkspacePath(
+            canonicalPath,
+            [canonicalBase],
+            config.botWorkspaceSessionId,
+            config?.knownBotSessionIds
+          )
+        ) {
+          return {
+            decision: "confirm",
+            reason: "目标路径属于其他 Bot 的专属工作区/资料库，需用户确认后方可访问",
+            nonBypassable: true,
+          };
+        }
+      }
+    }
   }
 
   if (name === "browser_upload_file") {
@@ -937,31 +982,64 @@ export function assessToolCall(
           reason: `Uploading sensitive path '${p}' is denied`,
         };
       }
-      if (
-        config?.botWorkspaceSessionId &&
-        config?.baseWorkspaceRoot &&
-        isOtherBotPrivateWorkspacePath(
-          p,
-          [config.baseWorkspaceRoot],
-          config.botWorkspaceSessionId,
-          config?.knownBotSessionIds
-        )
-      ) {
+      const canonicalPath = getHostCanonicalPath(p);
+      if (!canonicalPath) {
         return {
           decision: "confirm",
-          reason: "待上传文件属于其他 Bot 的专属工作区/资料库，需用户确认后方可访问",
+          reason: `无法解析待上传文件 '${p}' 的真实位置（可能存在过深或循环符号链接），需用户确认后方可继续`,
           nonBypassable: true,
         };
+      }
+      if (isPathDenied(canonicalPath, config?.dataDir)) {
+        return {
+          decision: "deny",
+          reason: `Uploading sensitive path '${p}' is denied`,
+        };
+      }
+      if (config?.botWorkspaceSessionId && config?.baseWorkspaceRoot) {
+        const canonicalBase =
+          getHostCanonicalPath(config.baseWorkspaceRoot) || config.baseWorkspaceRoot;
+        if (
+          isOtherBotPrivateWorkspacePath(
+            p,
+            [config.baseWorkspaceRoot],
+            config.botWorkspaceSessionId,
+            config?.knownBotSessionIds
+          ) ||
+          isOtherBotPrivateWorkspacePath(
+            canonicalPath,
+            [config.baseWorkspaceRoot],
+            config.botWorkspaceSessionId,
+            config?.knownBotSessionIds
+          ) ||
+          isOtherBotPrivateWorkspacePath(
+            canonicalPath,
+            [canonicalBase],
+            config.botWorkspaceSessionId,
+            config?.knownBotSessionIds
+          )
+        ) {
+          return {
+            decision: "confirm",
+            reason: "待上传文件属于其他 Bot 的专属工作区/资料库，需用户确认后方可访问",
+            nonBypassable: true,
+          };
+        }
       }
       if (isLocalHostBrowser && hostMode === "ask") {
         const resolved = normalizeCandidatePath(p);
         const ownWs = config?.botWorkspaceRoot
           ? path.resolve(String(config.botWorkspaceRoot))
           : "";
-        const insideOwnWs =
+        const canonicalOwnWs = ownWs ? getHostCanonicalPath(ownWs) || ownWs : "";
+        const rawInsideOwnWs =
           Boolean(ownWs) &&
           (resolved === ownWs || resolved.startsWith(ownWs + path.sep));
-        if (!insideOwnWs) {
+        const canonicalInsideOwnWs =
+          Boolean(canonicalOwnWs) &&
+          (canonicalPath === canonicalOwnWs ||
+            canonicalPath.startsWith(canonicalOwnWs + path.sep));
+        if (!rawInsideOwnWs || !canonicalInsideOwnWs) {
           needsHostConfirm = true;
         }
       }
@@ -1104,7 +1182,11 @@ export function assessToolCall(
         name === "host_open" ||
         ((name === "host_write_file" || name === "host_edit_file") &&
           Boolean(normalizeCandidatePath(safeArgs.path)) &&
-          !isSensitiveConfigPath(safeArgs.path)) ||
+          !isSensitiveConfigPath(safeArgs.path) &&
+          (() => {
+            const cp = getHostCanonicalPath(safeArgs.path);
+            return Boolean(cp) && !isSensitiveConfigPath(cp);
+          })()) ||
         (name === "host_run_shell" &&
           (isHostShellSafeForAlwaysMode(safeArgs.command, config?.botWorkspaceRoot) ||
             isReadOnlyHostShellCommand(safeArgs.command)))));
@@ -1193,7 +1275,18 @@ export function assessToolCall(
     // outside writeRoots without prompting, while still confirming sensitive shell/system configs
     // (hardcoded credential paths remain strictly denied in step 1).
     if ((name === "host_write_file" || name === "host_edit_file") && hostExecutionMode === "always") {
-      if (isSensitiveConfigPath(filePath)) {
+      const canonicalHostPath = getHostCanonicalPath(filePath);
+      if (!canonicalHostPath) {
+        return {
+          decision: "confirm",
+          reason: `无法解析目标路径 '${filePath}' 的真实位置（可能存在过深或循环符号链接），需要确认`,
+          nonBypassable: true,
+        };
+      }
+      if (
+        isSensitiveConfigPath(filePath) ||
+        isSensitiveConfigPath(canonicalHostPath)
+      ) {
         return {
           decision: "confirm",
           reason: `修改敏感配置文件 '${filePath}' 需要确认`,

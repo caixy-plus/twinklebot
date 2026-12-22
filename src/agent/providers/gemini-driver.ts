@@ -71,6 +71,49 @@ function hasKnownImageMagicBase64Head(cleaned: string): boolean {
   );
 }
 
+const KNOWN_RASTER_DATA_URI_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+]);
+
+function matchesDeclaredDataUriMagic(cleaned: string, dataUriMime: string): boolean {
+  if (KNOWN_RASTER_DATA_URI_MIMES.has(dataUriMime)) {
+    return hasKnownImageMagicBase64Head(cleaned);
+  }
+  if (dataUriMime === "application/pdf") {
+    return cleaned.slice(0, 12).startsWith("JVBERi");
+  }
+  if (dataUriMime === "image/svg+xml") {
+    try {
+      const headText = Buffer.from(cleaned.slice(0, 1400), "base64").toString("utf8");
+      const withoutProlog = headText.replace(
+        /^(?:\uFEFF)?\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*/i,
+        ""
+      );
+      return /^<svg(?:[\s>/]|$)/i.test(withoutProlog);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function isBillingQuotaModelError(err: unknown): boolean {
+  const errStatus = Number((err as any)?.status ?? (err as any)?.statusCode ?? 0);
+  const errMsg = String((err as any)?.message || err || "").toLowerCase();
+  return (
+    errStatus === 402 ||
+    errMsg.includes("402") ||
+    errMsg.includes("payment required") ||
+    errMsg.includes("insufficient balance") ||
+    errMsg.includes("insufficient_quota")
+  );
+}
+
 export function inferImageMimeType(base64Data = "", explicitMime = ""): string {
   let cleaned = String(base64Data || "").trim();
   let dataUriMime = "";
@@ -117,6 +160,8 @@ export function normalizeInlineImageData(
       return null;
     }
     cleaned = rest;
+  } else if (dataUriMime && !matchesDeclaredDataUriMagic(cleaned, dataUriMime)) {
+    return null;
   }
 
   return {
@@ -591,10 +636,12 @@ function mergeTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   const input = (a?.input ?? 0) + (b?.input ?? 0);
   const output = (a?.output ?? 0) + (b?.output ?? 0);
   const thoughts = (a?.thoughts ?? 0) + (b?.thoughts ?? 0);
+  const cached =
+    a?.cached !== undefined && b?.cached !== undefined ? a.cached + b.cached : undefined;
   return {
     input,
     output,
-    ...(a.cached !== undefined && b.cached !== undefined ? { cached: a.cached + b.cached } : {}),
+    ...(cached !== undefined ? { cached } : {}),
     ...(thoughts > 0 ? { thoughts } : {}),
   };
 }
@@ -712,6 +759,7 @@ export function createGeminiDriver({
     async nextTurn({
       model,
       fallbackModel,
+      unavailableKey,
       prepareFallbackInput,
       thinkingLevel = "low",
       timeoutMs: callTimeoutMs,
@@ -723,6 +771,7 @@ export function createGeminiDriver({
     }: {
       model: string;
       fallbackModel?: string;
+      unavailableKey?: string;
       prepareFallbackInput?: () => Promise<any[]>;
       thinkingLevel?: string;
       timeoutMs?: number;
@@ -864,8 +913,9 @@ export function createGeminiDriver({
             input = await prepareFallbackInput();
             signal?.throwIfAborted();
           }
-          markModelUnavailable(model, {
+          markModelUnavailable(unavailableKey || model, {
             permanent: isPermanentModelError(err),
+            ...(isBillingQuotaModelError(err) ? { cooldownMs: 15 * 60_000 } : {}),
           });
           usedModel = fallbackModel;
           invocation = await executeWithTransientRetry({
@@ -966,6 +1016,7 @@ export function createGeminiDriver({
       prompt,
       model = "gemini-3.1-flash-image",
       fallbackModel = "gemini-2.5-flash-image",
+      unavailableKey,
       aspectRatio = "1:1",
       imageSize,
       referenceImages = [],
@@ -975,6 +1026,7 @@ export function createGeminiDriver({
       prompt?: string;
       model?: string;
       fallbackModel?: string;
+      unavailableKey?: string;
       aspectRatio?: string;
       imageSize?: string;
       referenceImages?: Array<{ data: string; mimeType?: string }>;
@@ -1040,8 +1092,9 @@ export function createGeminiDriver({
           throw err;
         }
         if (hasDistinctFallback && fallbackModel && isModelUnavailableError(err)) {
-          markModelUnavailable(model, {
+          markModelUnavailable(unavailableKey || model, {
             permanent: isPermanentModelError(err),
+            ...(isBillingQuotaModelError(err) ? { cooldownMs: 15 * 60_000 } : {}),
           });
           usedModel = fallbackModel;
           res = await invokeCreate(buildImageParams(fallbackModel), signal, 0);

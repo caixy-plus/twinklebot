@@ -15,6 +15,7 @@ import {
   stageDeliveredFile,
   expandUserPath,
   isSensitiveFilePath,
+  resolveCanonicalPath,
 } from "../../lib/file-attachments.js";
 import {
   collectKnownBotSessionIds,
@@ -321,6 +322,7 @@ export async function handleCollabBotTool(
       fallbackDir: path.join(os.tmpdir(), "twinklebot-generated"),
     });
     const expanded = expandUserPath(rawPath);
+    const knownBotIds = collectKnownBotSessionIds(store) ?? config?.knownBotSessionIds;
     if (isSensitiveFilePath(expanded)) {
       return {
         ok: false,
@@ -329,17 +331,57 @@ export async function handleCollabBotTool(
     }
     if (
       workspaceSessionId &&
-      isOtherBotPrivateWorkspacePath(
-        expanded,
-        config,
-        workspaceSessionId,
-        collectKnownBotSessionIds(store) ?? config?.knownBotSessionIds
-      )
+      isOtherBotPrivateWorkspacePath(expanded, config, workspaceSessionId, knownBotIds)
     ) {
       return {
         ok: false,
         error: "access denied: file belongs to another Bot's private workspace",
       };
+    }
+    const realTarget = resolveCanonicalPath(expanded);
+    if (!realTarget) {
+      return {
+        ok: false,
+        error: "send_file denied: unable to resolve symlink target",
+      };
+    }
+    if (realTarget !== expanded) {
+      if (isSensitiveFilePath(realTarget)) {
+        return {
+          ok: false,
+          error: "access denied: sensitive system/credential files cannot be sent",
+        };
+      }
+      if (workspaceSessionId) {
+        const canonicalBase =
+          typeof config?.baseWorkspaceRoot === "string" && config.baseWorkspaceRoot.trim()
+            ? resolveCanonicalPath(expandUserPath(config.baseWorkspaceRoot)) ||
+              expandUserPath(config.baseWorkspaceRoot)
+            : "";
+        const canonicalConfig = {
+          ...config,
+          ...(canonicalBase ? { baseWorkspaceRoot: canonicalBase } : {}),
+          ...(Array.isArray(config?.writeRoots)
+            ? {
+                writeRoots: config.writeRoots.map((r: any) => {
+                  if (typeof r !== "string" || !r.trim()) return r;
+                  const exp = expandUserPath(r);
+                  return resolveCanonicalPath(exp) || exp;
+                }),
+              }
+            : {}),
+          ...(knownBotIds !== undefined ? { knownBotSessionIds: knownBotIds } : {}),
+        };
+        if (
+          isOtherBotPrivateWorkspacePath(realTarget, config, workspaceSessionId, knownBotIds) ||
+          isOtherBotPrivateWorkspacePath(realTarget, canonicalConfig, workspaceSessionId, knownBotIds)
+        ) {
+          return {
+            ok: false,
+            error: "access denied: file belongs to another Bot's private workspace",
+          };
+        }
+      }
     }
 
     try {

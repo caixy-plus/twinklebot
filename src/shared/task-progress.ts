@@ -73,19 +73,25 @@ function parseTaskStepsFromCallStep(step: any): TaskProgressStep[] | null {
  * Extracts the latest `update_task_list` snapshot from the immediately preceding turn
  * (stopping at the previous `user_input` boundary).
  */
-export function extractLatestTaskListFromHistory(history: unknown[]): TaskProgressStep[] | null {
+export function extractLatestTaskListFromHistory(
+  history: unknown[],
+  opts: { allowInterruptedResumeWrapper?: boolean } = {}
+): TaskProgressStep[] | null {
   if (!Array.isArray(history) || history.length === 0) return null;
   for (let i = history.length - 1; i >= 0; i--) {
     const step = history[i] as any;
     const parsed = parseTaskStepsFromCallStep(step);
     if (parsed) return parsed;
     if (step?.type === "user_input") {
-      // Skip synthetic screenshot/notice user_input wrappers so we still inspect the full prior turn
+      // Skip synthetic screenshot/notice/steer user_input wrappers so we still inspect the full prior turn
       const firstText = String(step?.content?.[0]?.text || "").trim();
       const isSynthetic =
         firstText === "Current screen:" ||
         firstText === "Current desktop screen:" ||
-        firstText.startsWith("[System Notice");
+        firstText.startsWith("[System Notice") ||
+        firstText.startsWith("[The user sent new follow-up instructions") ||
+        (opts.allowInterruptedResumeWrapper === true &&
+          firstText.startsWith("[Previous Unfinished Task Checklist"));
       if (!isSynthetic) break;
     }
   }

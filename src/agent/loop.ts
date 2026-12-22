@@ -43,6 +43,7 @@ import {
   expandUserPath,
   inferFileMimeType,
   isSensitiveFilePath,
+  resolveCanonicalPath,
 } from "../lib/file-attachments.js";
 import {
   collectKnownBotSessionIds,
@@ -141,6 +142,7 @@ import {
 } from "./thinking-summarizer.js";
 import {
   hasExplicitMemoryIntent,
+  isMemoryConfirmationReply,
   runPostTurnMemoryExtraction,
 } from "./memory-extractor.js";
 import {
@@ -445,22 +447,61 @@ function loadVisualAttachmentImages(
     if (!rawPath) continue;
     const resolved = expandUserPath(rawPath);
     if (!resolved || isSensitiveFilePath(resolved)) continue;
+    const canonical = resolveCanonicalPath(resolved);
+    if (!canonical || isSensitiveFilePath(canonical)) continue;
     if (Array.isArray(writeRoots) && writeRoots.length > 0) {
+      const canonicalWriteRoots = writeRoots.map((root) =>
+        root ? resolveCanonicalPath(expandUserPath(root)) || root : root
+      );
       if (sessionId) {
         if (!isPathInsideBotAccessibleRoots(resolved, { config, writeRoots, sessionId })) {
           continue;
         }
-      } else if (!isPathInsideWriteRoots(resolved, writeRoots)) {
+        const canonicalConfig = config
+          ? {
+              ...config,
+              ...(typeof config.baseWorkspaceRoot === "string" && config.baseWorkspaceRoot.trim()
+                ? {
+                    baseWorkspaceRoot:
+                      resolveCanonicalPath(expandUserPath(config.baseWorkspaceRoot)) ||
+                      config.baseWorkspaceRoot,
+                  }
+                : {}),
+              ...(Array.isArray(config.writeRoots)
+                ? {
+                    writeRoots: config.writeRoots.map((r: any) =>
+                      typeof r === "string" && r.trim()
+                        ? resolveCanonicalPath(expandUserPath(r)) || r
+                        : r
+                    ),
+                  }
+                : {}),
+            }
+          : config;
+        if (
+          !isPathInsideBotAccessibleRoots(canonical, {
+            config: canonicalConfig,
+            writeRoots: canonicalWriteRoots,
+            sessionId,
+          })
+        ) {
+          continue;
+        }
+      } else if (
+        !isPathInsideWriteRoots(resolved, writeRoots) ||
+        !isPathInsideWriteRoots(canonical, canonicalWriteRoots)
+      ) {
         continue;
       }
     }
-    const ext = path.extname(resolved).toLowerCase();
+    const effectivePath = canonical;
+    const ext = path.extname(effectivePath).toLowerCase();
     if (!CHAT_INLINE_IMAGE_EXTS.has(ext)) continue;
     try {
-      if (!fs.existsSync(resolved)) continue;
-      const st = fs.statSync(resolved);
+      if (!fs.existsSync(effectivePath)) continue;
+      const st = fs.statSync(effectivePath);
       if (!st.isFile() || st.size <= 0 || st.size > 10 * 1024 * 1024) continue;
-      const buf = fs.readFileSync(resolved);
+      const buf = fs.readFileSync(effectivePath);
       images.push({
         data: buf.toString("base64"),
         mimeType: inferFileMimeType(ext),
@@ -983,17 +1024,33 @@ async function runTaskInner({
     if (resolvedSentAt) {
       cleanMeta.sentAt = resolvedSentAt;
     }
+    let maxSeqBeforeEmit = -1;
+    try {
+      const priorEvs = store?.readEvents?.(sessionId);
+      if (Array.isArray(priorEvs) && priorEvs.length > 0) {
+        for (const e of priorEvs) {
+          if (typeof e?.seq === "number" && e.seq > maxSeqBeforeEmit) {
+            maxSeqBeforeEmit = e.seq;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
     emit({ type: "user", text: userText, ...cleanMeta });
     try {
       const evs = store?.readEvents?.(sessionId);
       if (Array.isArray(evs) && evs.length > 0) {
         const lastUser = [...evs].reverse().find((e) => e.type === "user");
-        if (lastUser?.seq) emittedUserSeq = lastUser.seq;
+        if (typeof lastUser?.seq === "number" && lastUser.seq > maxSeqBeforeEmit) {
+          emittedUserSeq = lastUser.seq;
+        }
       }
     } catch {
       // ignore
     }
   }
+  const prevSessionStatus = String(store?.getSession?.(sessionId)?.status || "");
   setStatus("running");
   emitTagged({
     type: "thinking_summary",
@@ -1648,12 +1705,11 @@ async function runTaskInner({
           return true;
         }
       }
-      const prevStatus = String(store?.getSession?.(sessionId)?.status || "");
       return (
-        prevStatus === "error" ||
-        prevStatus === "interrupted" ||
-        prevStatus === "max_steps" ||
-        prevStatus === "stopped"
+        prevSessionStatus === "error" ||
+        prevSessionStatus === "interrupted" ||
+        prevSessionStatus === "max_steps" ||
+        prevSessionStatus === "stopped"
       );
     })();
     if (history.length === 0) {
@@ -1670,10 +1726,16 @@ async function runTaskInner({
         ],
       });
     }
-    const prevSessionStatus = String(store?.getSession?.(sessionId)?.status || "");
+    const prevTurnInterrupted =
+      prevSessionStatus === "error" ||
+      prevSessionStatus === "interrupted" ||
+      prevSessionStatus === "max_steps" ||
+      prevSessionStatus === "stopped";
     const priorUnfinishedTaskList: TaskProgressStep[] | null = (() => {
       if (isScheduledRun || isBotHandoff) return null;
-      let candidate = extractLatestTaskListFromHistory(history);
+      let candidate = extractLatestTaskListFromHistory(history, {
+        allowInterruptedResumeWrapper: prevTurnInterrupted,
+      });
       if (!candidate && typeof store?.readEvents === "function") {
         try {
           const evs = store.readEvents(sessionId) || [];
@@ -2629,6 +2691,7 @@ async function runTaskInner({
             if (ctrl.stopped || stepCtrl.signal.aborted || runEnded || ctrl.hasSteeredMessages()) {
               return;
             }
+            lastStreamLabel = "";
             const isEn = resolveEffectiveLocale(store?.readSettings?.()?.language) === "en";
             const retryLabel = isEn
               ? `Network hiccup, retrying (${attempt}/${maxRetries})`
@@ -3092,9 +3155,11 @@ async function runTaskInner({
           const postSettings = store?.readSettings?.() || {};
           const postRouting = normalizeRoutingSettings(postSettings?.routing);
           const turnUserTextForMemory = getTurnCombinedUserText();
-          const recentContextExcerpt = hasExplicitMemoryIntent(turnUserTextForMemory)
-            ? buildRecentMemoryContextExcerpt()
-            : "";
+          const recentContextExcerpt =
+            hasExplicitMemoryIntent(turnUserTextForMemory) ||
+            isMemoryConfirmationReply(turnUserTextForMemory)
+              ? buildRecentMemoryContextExcerpt()
+              : "";
           void runPostTurnMemoryExtraction({
             store,
             model,
@@ -3739,13 +3804,26 @@ async function runTaskInner({
                 store,
                 readVault: store?.readVault,
               });
+              const isWin = process.platform === "win32";
+              const rawWorkspaceRoot = botWorkspaceRoot ? path.resolve(botWorkspaceRoot) : "";
+              const normWorkspaceRoot = isWin
+                ? rawWorkspaceRoot.toLowerCase()
+                : rawWorkspaceRoot;
+              const normWorkspacePrefix =
+                normWorkspaceRoot && !normWorkspaceRoot.endsWith(path.sep)
+                  ? normWorkspaceRoot + path.sep
+                  : normWorkspaceRoot;
+              const rawWrittenPath =
+                typeof hostOut?.result?.path === "string" ? path.resolve(hostOut.result.path) : "";
+              const normWrittenPath = isWin ? rawWrittenPath.toLowerCase() : rawWrittenPath;
               if (
                 hostOut?.result?.ok &&
                 (call.name === "host_record_screen" ||
                   (call.name === "host_write_file" &&
-                    botWorkspaceRoot &&
-                    typeof hostOut.result.path === "string" &&
-                    hostOut.result.path.startsWith(botWorkspaceRoot)))
+                    normWorkspaceRoot &&
+                    normWrittenPath &&
+                    (normWrittenPath === normWorkspaceRoot ||
+                      normWrittenPath.startsWith(normWorkspacePrefix))))
               ) {
                 broadcastGlobal?.({
                   type: "library_updated",

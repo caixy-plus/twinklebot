@@ -1434,3 +1434,254 @@ test("Explicit memory persistence: natural phrasing, explicit_only confirmation,
   assert.equal(allowedSaveWithReason.ok, true);
   assert.equal(allowedSaveWithReason.memory.reason, "用户要求统一报表排版");
 });
+
+test("Memory Governance regressions: stale snapshot RMW, tightened governance regex, remove/toggle gating, empty userText, Chinese replace_all fidelity, and explicit update source", async (t) => {
+  resetMemoryExtractionCooldownForTests();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-mem-r1-fix-"));
+  t.after(() => {
+    resetMemoryExtractionCooldownForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const store = createStore(dir);
+  store.writeSettings({ memorySettings: { autoMode: "explicit_only" } });
+  const bot = store.createSession({
+    title: "回归校验助手",
+    memories: [
+      { id: "m-cn-1", name: "中文规范一", content: "每次撰写周报都需要先写核心结论，再按项目进度和风险分类列出关键行动项。", category: "rule", enabled: true, source: "explicit" },
+      { id: "m-cn-2", name: "中文规范二", content: "面向外部客户发送的任何文档都要检查语气是否专业克制，不要出现内部研发简称。", category: "rule", enabled: true, source: "explicit" },
+    ],
+  });
+
+  // 1. Generic verbs without memory/rule object must NOT bypass explicit_only gate
+  for (const casualTask of [
+    "帮我修改这段代码并更新一下 README",
+    "删除这个临时文件并清理目录",
+    "please clean up and update the README",
+  ]) {
+    const resPatch = await runBotCollabTool(
+      "memory_manage",
+      { action: "patch", scope: "bot", ops: { removals: [{ id: "m-cn-1" }] } },
+      { store, senderSessionId: bot.id, senderBot: bot, userText: casualTask }
+    );
+    assert.equal(resPatch.ok, false, `patch must be blocked for: ${casualTask}`);
+    assert.equal(resPatch.reason, "auto_memory_disabled");
+
+    const resRm = await runBotCollabTool(
+      "memory_manage",
+      { action: "remove", scope: "bot", memory: "m-cn-1" },
+      { store, senderSessionId: bot.id, senderBot: bot, userText: casualTask }
+    );
+    assert.equal(resRm.ok, false, `remove must be blocked for: ${casualTask}`);
+    assert.equal(resRm.reason, "auto_memory_disabled");
+
+    const resToggle = await runBotCollabTool(
+      "memory_manage",
+      { action: "toggle", scope: "bot", memory: "m-cn-1" },
+      { store, senderSessionId: bot.id, senderBot: bot, userText: casualTask }
+    );
+    assert.equal(resToggle.ok, false, `toggle must be blocked for: ${casualTask}`);
+    assert.equal(resToggle.reason, "auto_memory_disabled");
+  }
+
+  // Empty userText must NOT default to explicit in explicit_only mode
+  const emptyUserSave = await runBotCollabTool(
+    "memory_manage",
+    { action: "save", scope: "bot", trigger: "explicit", name: "空输入", content: "不应写入" },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "" }
+  );
+  assert.equal(emptyUserSave.ok, false);
+  assert.equal(emptyUserSave.reason, "auto_memory_disabled");
+
+  // Explicit governance phrasing with memory object IS allowed
+  const allowedToggle = await runBotCollabTool(
+    "memory_manage",
+    { action: "toggle", scope: "bot", memory: "m-cn-2", enabled: false },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "停用中文规范二这条记忆" }
+  );
+  assert.equal(allowedToggle.ok, true);
+  assert.equal(allowedToggle.memory.enabled, false);
+
+  // 2. Concurrent write during async evaluateMemoryWriteGate must NOT be clobbered
+  const concurrentSave = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      scope: "bot",
+      trigger: "explicit",
+      name: "新偏好",
+      content: "所有日期统一使用 ISO 格式",
+    },
+    {
+      store,
+      senderSessionId: bot.id,
+      senderBot: bot,
+      userText: "咱俩以后就这么定了",
+      model: {
+        summarizeTurn: async () => {
+          // Simulate concurrent modification while awaiting classifier
+          const current = store.getSession(bot.id)?.memories || [];
+          store.updateSession(bot.id, {
+            memories: [
+              ...current,
+              { id: "m-concurrent", name: "并发写入", content: "不能被覆盖", category: "context", enabled: true, source: "explicit" },
+            ],
+            touch: false,
+          });
+          return { text: '{"explicit": true}' };
+        },
+      } as any,
+    }
+  );
+  assert.equal(concurrentSave.ok, true);
+  const afterConcurrent = store.getSession(bot.id)?.memories || [];
+  assert.ok(afterConcurrent.some((m: any) => m.id === "m-concurrent"), "concurrent write must be preserved");
+  assert.ok(afterConcurrent.some((m: any) => m.name === "新偏好"), "new save must also be persisted");
+
+  // 3. Chinese-only replace_all wipe or severe shrink is blocked unless allow_entity_drop=true
+  const wipeBlocked = await runBotCollabTool(
+    "memory_manage",
+    { action: "replace_all", scope: "bot", memories: [] },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "帮我整理全局记忆" }
+  );
+  assert.equal(wipeBlocked.ok, false);
+  assert.equal(wipeBlocked.blockedByFidelityGuard, true);
+
+  const shrinkBlocked = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "replace_all",
+      scope: "bot",
+      memories: [{ name: "简版", content: "写简洁一点" }],
+    },
+    { store, senderSessionId: bot.id, senderBot: bot, userText: "帮我整理这些记忆" }
+  );
+  assert.equal(shrinkBlocked.ok, false);
+  assert.equal(shrinkBlocked.blockedByFidelityGuard, true);
+  assert.equal(store.getSession(bot.id)?.memories?.length, afterConcurrent.length);
+
+  // 4. analyzeMergeFidelity catches pure-Chinese severe shrink / wipe with 0 extracted tokens
+  const cnWipe = analyzeMergeFidelity(
+    [{ id: "c1", name: "纯中文", content: "这是一段没有英文也没有符号的长中文规则说明文字。", category: "rule", enabled: true }],
+    ""
+  );
+  assert.equal(cnWipe.isLossy, true);
+
+  const cnShrink = analyzeMergeFidelity(
+    [
+      {
+        id: "c2",
+        name: "纯中文长规范",
+        content: "请始终按照以下要求撰写文档：第一段写背景和目标，第二段写核心方案与权衡，第三段写风险评估与回滚预案，第四段写验证计划与验收标准，第五段写负责人和时间表，全部使用清晰简洁的中文表达。",
+        category: "rule",
+        enabled: true,
+      },
+    ],
+    "用中文写清楚方案。"
+  );
+  assert.equal(cnShrink.isLossy, true);
+
+  // 5. Post-turn explicit update upgrades source from "auto" to "explicit"
+  const autoBot = store.createSession({
+    title: "来源升级助手",
+    memories: [
+      { id: "m-auto-1", name: "回复格式", content: "默认用段落回复", category: "preference", enabled: true, source: "auto" },
+    ],
+  });
+  await runPostTurnMemoryExtraction({
+    store,
+    sessionId: autoBot.id,
+    botSession: autoBot,
+    userText: "记住以后统一用要点列表回复",
+    assistantText: "已记住。",
+    model: {
+      summarizeTurn: async () => ({
+        text: JSON.stringify({
+          operations: [
+            {
+              op: "update",
+              targetId: "m-auto-1",
+              scope: "bot",
+              category: "rule",
+              name: "回复格式",
+              content: "以后统一用要点列表回复",
+              confidence: 0.95,
+            },
+          ],
+        }),
+      }),
+    } as any,
+  });
+  const upgraded = store.getSession(autoBot.id)?.memories?.find((m: any) => m.id === "m-auto-1");
+  assert.equal(upgraded?.source, "explicit");
+});
+
+test("memory_manage aborts cleanly when signal aborts during write gate and does not mutate deleted sessions", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-mem-abort-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = createStore(dir);
+  store.writeSettings({ memorySettings: { autoMode: "explicit_only" } });
+  const bot = store.createSession({
+    title: "AbortGuardBot",
+    memories: [{ id: "m1", name: "旧偏好", content: "默认中文回复", category: "preference", enabled: true }],
+  });
+
+  // 1. Abort during classifyExplicitMemoryIntentWithModel
+  const abortCtrl = new AbortController();
+  const abortedRes = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "save",
+      trigger: "explicit",
+      name: "新偏好",
+      content: "以后用简洁要点回复",
+    },
+    {
+      store,
+      senderSessionId: bot.id,
+      senderBot: bot,
+      userText: "就按刚才说的来吧",
+      signal: abortCtrl.signal,
+      model: {
+        summarizeTurn: async ({ signal }: any) => {
+          abortCtrl.abort();
+          assert.equal(signal?.aborted, true);
+          return { text: JSON.stringify({ explicit: true }) };
+        },
+      } as any,
+    }
+  );
+  assert.equal(abortedRes.ok, false);
+  assert.equal(abortedRes.aborted, true);
+  assert.equal(store.getSession(bot.id)?.memories?.length, 1);
+
+  // 2. Bot session deleted while write gate awaits classification -> must fail without orphan backup or global write
+  const deletedBot = store.createSession({
+    title: "DeletedMidGateBot",
+    memories: [{ id: "m-del-1", name: "专属", content: "原始专属内容", category: "fact", enabled: true }],
+  });
+  const backupBefore = store.listMemoryBackups({ limit: 20 }).length;
+  const deletedRes = await runBotCollabTool(
+    "memory_manage",
+    {
+      action: "patch",
+      ops: { removals: [{ id: "m-del-1" }] },
+    },
+    {
+      store,
+      senderSessionId: deletedBot.id,
+      senderBot: deletedBot,
+      userText: "按刚才说的处理吧",
+      model: {
+        summarizeTurn: async () => {
+          store.deleteSession(deletedBot.id);
+          return { text: JSON.stringify({ explicit: true }) };
+        },
+      } as any,
+    }
+  );
+  assert.equal(deletedRes.ok, false);
+  assert.equal(store.listMemoryBackups({ limit: 20 }).length, backupBefore);
+  assert.equal((store.readSettings().globalMemories || []).length, 0);
+});

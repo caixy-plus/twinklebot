@@ -566,7 +566,11 @@ export function estimateModelCost(
   const pricing = getModelPricing(modelName);
   const catalogCurrency: BillingCurrency = pricing.currency || "USD";
   const nativeCurrency: BillingCurrency = providerCurrency || catalogCurrency;
-  const inputTokens = Math.max(0, Number(input) || 0);
+  const toFiniteNonNeg = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const inputTokens = toFiniteNonNeg(input);
   const currencyScale =
     nativeCurrency === catalogCurrency
       ? 1
@@ -582,10 +586,10 @@ export function estimateModelCost(
   const standardInputPer1MNative = pricing.standardInputPer1M * rateScale;
   const standardOutputPer1MNative = pricing.standardOutputPer1M * rateScale;
 
-  const cachedTokens = Math.min(inputTokens, Math.max(0, Number(cached) || 0));
+  const cachedTokens = Math.min(inputTokens, toFiniteNonNeg(cached));
   const uncachedInput = Math.max(0, inputTokens - cachedTokens);
-  const outputTokens = Math.max(0, Number(output) || 0);
-  const thoughtTokens = Math.max(0, Number(thoughts) || 0);
+  const outputTokens = toFiniteNonNeg(output);
+  const thoughtTokens = toFiniteNonNeg(thoughts);
 
   const appliedOffPeakDiscount =
     Boolean(pricing.supportsOffPeakDiscount) &&

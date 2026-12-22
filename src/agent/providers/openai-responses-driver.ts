@@ -8,6 +8,7 @@ import {
 import { isContextOverflowError, sanitizeSurrogates } from "../context.js";
 import {
   inferImageMimeType,
+  isBillingQuotaModelError,
   normalizeInlineImageData,
   parseToolArguments,
 } from "./gemini-driver.js";
@@ -514,7 +515,11 @@ export function createOpenAiResponsesDriver({
       }
       if (!line.startsWith("data:")) return;
       const dataStr = line.slice(5).trim();
-      if (!dataStr || dataStr === "[DONE]") return;
+      if (!dataStr) return;
+      if (dataStr === "[DONE]") {
+        sawDone = true;
+        return;
+      }
 
       let ev: any;
       try {
@@ -624,6 +629,8 @@ export function createOpenAiResponsesDriver({
       }
     };
 
+    let sawDone = false;
+    let completedNormally = false;
     try {
       while (true) {
         const { value, done } = await reader.read();
@@ -644,13 +651,20 @@ export function createOpenAiResponsesDriver({
         }
       }
       buffer += decoder.decode();
-      if (!isSse) return parseResponseJson(buffer);
+      if (!isSse) {
+        completedNormally = true;
+        return parseResponseJson(buffer);
+      }
       if (buffer.trim()) {
         for (const line of buffer.split("\n")) {
           handleSseLine(line);
         }
       }
+      completedNormally = true;
     } finally {
+      if (!completedNormally) {
+        void reader.cancel().catch(() => {});
+      }
       try {
         reader.releaseLock();
       } catch {
@@ -660,6 +674,10 @@ export function createOpenAiResponsesDriver({
 
     if (completedResponse) {
       return completedResponse;
+    }
+
+    if (!sawDone) {
+      throw new Error("OpenAI Responses stream ended with premature close before completion");
     }
 
     // Fallback synthesis if stream closed without final `response.completed` envelope
@@ -775,6 +793,7 @@ export function createOpenAiResponsesDriver({
     async nextTurn({
       model,
       fallbackModel,
+      unavailableKey,
       prepareFallbackInput,
       thinkingLevel = "low",
       timeoutMs: callTimeoutMs,
@@ -788,6 +807,7 @@ export function createOpenAiResponsesDriver({
     }: {
       model: string;
       fallbackModel?: string;
+      unavailableKey?: string;
       prepareFallbackInput?: () => Promise<any[]>;
       thinkingLevel?: string;
       timeoutMs?: number;
@@ -883,8 +903,9 @@ export function createOpenAiResponsesDriver({
             input = await prepareFallbackInput();
             signal?.throwIfAborted();
           }
-          markModelUnavailable(model, {
+          markModelUnavailable(unavailableKey || model, {
             permanent: isPermanentModelError(err),
+            ...(isBillingQuotaModelError(err) ? { cooldownMs: 15 * 60_000 } : {}),
           });
           return await executeWithTransientRetry({
             run: () => executeSingleModel(fallbackModel, Math.max(Number(callTimeoutMs) || 0, 90_000)),

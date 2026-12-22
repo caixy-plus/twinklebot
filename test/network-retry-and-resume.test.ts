@@ -283,7 +283,7 @@ test("task-progress helpers extract unfinished checklist from history and runTas
 
   assert.equal(res.status, "done", res.text);
   assert.equal(exposedUpdateTaskList, true, "update_task_list must remain available on resume");
-  assert.match(seenPromptText, /\[Previous Unfinished Task Checklist/);
+  assert.match(seenPromptText, /\[Previous Unfinished Task Checklist \(previous turn status: stopped\)\]/);
   assert.match(seenPromptText, /\[completed\] s1: 读取配置/);
   assert.match(seenPromptText, /\[in_progress\] s2: 更新代码/);
   assert.match(seenPromptText, /继续/);
@@ -322,4 +322,230 @@ test("task-progress helpers extract unfinished checklist from history and runTas
     control: createControl(),
   });
   assert.equal(nextPromptText.includes("[Previous Unfinished Task Checklist"), false);
+});
+
+test("unfinished task checklist survives mid-turn steer and failed resume turn, but not a completed resume turn", async (t) => {
+  const steps = [
+    { id: "s1", title: "分析问题", activeForm: "分析中", status: "completed" as const },
+    { id: "s2", title: "实施修复", activeForm: "修复中", status: "in_progress" as const },
+  ];
+  const steeredHistory = [
+    { type: "user_input", content: [{ type: "text", text: "帮我修复 bug" }] },
+    { type: "function_call", call_id: "c1", name: "update_task_list", arguments: JSON.stringify({ steps }) },
+    { type: "function_result", call_id: "c1", name: "update_task_list", result: '{"ok":true}' },
+    {
+      type: "user_input",
+      content: [{ type: "text", text: "[The user sent new follow-up instructions while you were working. Immediately adjust based on completed progress and the new instructions below, then continue.]\n顺便加个日志" }],
+    },
+  ];
+  assert.deepEqual(extractLatestTaskListFromHistory(steeredHistory), steps);
+
+  const failedResumeHistory = [
+    ...steeredHistory.slice(0, 3),
+    {
+      type: "user_input",
+      content: [{ type: "text", text: `${formatResumeTaskChecklistNotice(steps, "stopped")}\n\n继续` }],
+    },
+    {
+      type: "model_output",
+      content: [{ type: "text", text: "中途异常中断" }],
+    },
+  ];
+  assert.equal(extractLatestTaskListFromHistory(failedResumeHistory), null);
+  assert.deepEqual(
+    extractLatestTaskListFromHistory(failedResumeHistory, { allowInterruptedResumeWrapper: true }),
+    steps
+  );
+
+  // Integration: stopped resume turn followed by "继续" still injects the checklist with status "stopped"
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-resume-after-fail-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createStore(dir);
+  const bot = store.createSession({ title: "ResumeAfterFailBot" });
+  store.saveHistory(bot.id, failedResumeHistory);
+  store.updateSession(bot.id, { status: "stopped" });
+
+  let seenPromptText = "";
+  await runTask({
+    sessionId: bot.id,
+    userText: "继续",
+    deps: {
+      store,
+      enableBotTools: true,
+      config: { sandboxMode: "full", hostExecutionMode: "off", settleMs: 0, autoRoute: false, autoMemoryExtract: false, autoExperienceReflect: false },
+      emit: () => {},
+      executor: { async call() { return { exit_code: 0, stdout: "ok", stderr: "" }; } },
+      model: {
+        nextTurn: async ({ input }: any) => {
+          const lastUser = [...(input || [])].reverse().find((s: any) => s?.type === "user_input");
+          seenPromptText = String(lastUser?.content?.[0]?.text || "");
+          return { text: "继续完成", calls: [], outputSteps: [{ type: "model_output", text: "继续完成" }] };
+        },
+      },
+    },
+    control: createControl(),
+  });
+  assert.match(seenPromptText, /\[Previous Unfinished Task Checklist \(previous turn status: stopped\)\]/);
+  assert.match(seenPromptText, /\[in_progress\] s2: 实施修复/);
+
+  // Integration: when prior resume turn completed ("done"), do NOT keep re-injecting the old checklist
+  store.saveHistory(bot.id, failedResumeHistory);
+  store.updateSession(bot.id, { status: "done" });
+  let afterDonePromptText = "";
+  await runTask({
+    sessionId: bot.id,
+    userText: "换个话题",
+    deps: {
+      store,
+      enableBotTools: true,
+      config: { sandboxMode: "full", hostExecutionMode: "off", settleMs: 0, autoRoute: false, autoMemoryExtract: false, autoExperienceReflect: false },
+      emit: () => {},
+      executor: { async call() { return { exit_code: 0, stdout: "ok", stderr: "" }; } },
+      model: {
+        nextTurn: async ({ input }: any) => {
+          const lastUser = [...(input || [])].reverse().find((s: any) => s?.type === "user_input");
+          afterDonePromptText = String(lastUser?.content?.[0]?.text || "");
+          return { text: "好的", calls: [], outputSteps: [{ type: "model_output", text: "好的" }] };
+        },
+      },
+    },
+    control: createControl(),
+  });
+  assert.equal(afterDonePromptText.includes("[Previous Unfinished Task Checklist"), false);
+});
+
+test("runTask resets stream progress dedup label after onRetry", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-stream-retry-reset-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createStore(dir);
+  const bot = store.createSession({ title: "StreamResetBot" });
+  const summaries: Array<{ source: string; text: string }> = [];
+
+  const res = await runTask({
+    sessionId: bot.id,
+    userText: "测试重试后重新展示相同流式进度标签",
+    deps: {
+      store,
+      config: { sandboxMode: "full", hostExecutionMode: "off", settleMs: 0, autoRoute: false, autoMemoryExtract: false, autoExperienceReflect: false },
+      emit: (ev: any) => {
+        if (ev?.type === "thinking_summary") {
+          summaries.push({ source: String(ev.source || ""), text: String(ev.text || "") });
+        }
+      },
+      executor: { async call() { return { exit_code: 0, stdout: "ok", stderr: "" }; } },
+      model: {
+        nextTurn: async ({ onStreamProgress, onRetry }: any) => {
+          const progress = { phase: "thinking", elapsedMs: 3_000, reasoningChars: 120, contentChars: 0, toolArgChars: 0 };
+          onStreamProgress?.(progress);
+          onRetry?.({ attempt: 1, maxRetries: 4, delayMs: 1000, model: "gemini-4-argon", error: "fetch failed" });
+          onStreamProgress?.(progress);
+          return { text: "恢复完成", calls: [], outputSteps: [{ type: "model_output", text: "恢复完成" }] };
+        },
+      },
+    },
+    control: createControl(),
+  });
+
+  assert.equal(res.status, "done");
+  const streamEvents = summaries.filter((s) => s.source === "stream");
+  const retryIdx = summaries.findIndex((s) => s.source === "retry");
+  assert.ok(retryIdx >= 0, "Expected retry summary event");
+  assert.equal(streamEvents.length, 2, `Expected identical stream label to re-emit after retry, got: ${JSON.stringify(summaries)}`);
+  assert.equal(streamEvents[0].text, streamEvents[1].text);
+});
+
+test("runTask forwards recentContextExcerpt for multi-turn memory confirmation replies", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-mem-confirm-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createStore(dir);
+  const bot = store.createSession({ title: "MemoryConfirmBot" });
+  store.appendEvent(bot.id, { type: "user", text: "以后回答都用简洁要点" });
+  store.appendEvent(bot.id, { type: "answer", text: "要不要帮你把这条规则存到全局记忆还是当前 Bot？" });
+
+  let capturedSummarizePrompt = "";
+  const summarizeDone = new Promise<void>((resolve) => {
+    void runTask({
+      sessionId: bot.id,
+      userText: "存全局",
+      deps: {
+        store,
+        enableBotTools: true,
+        config: { sandboxMode: "full", hostExecutionMode: "off", settleMs: 0, autoRoute: false, autoMemoryExtract: true, autoExperienceReflect: false },
+        emit: () => {},
+        executor: { async call() { return { exit_code: 0, stdout: "ok", stderr: "" }; } },
+        model: {
+          nextTurn: async () => ({ text: "好的", calls: [], outputSteps: [{ type: "model_output", text: "好的" }] }),
+          summarizeTurn: async ({ input }: any) => {
+            capturedSummarizePrompt = String(input?.[0]?.content?.[0]?.text || "");
+            resolve();
+            return { text: '{"memories":[]}', calls: [], outputSteps: [] };
+          },
+        },
+      },
+      control: createControl(),
+    });
+  });
+
+  await Promise.race([
+    summarizeDone,
+    new Promise((_r, reject) => setTimeout(() => reject(new Error("summarizeTurn was not called for confirmation reply")), 2000)),
+  ]);
+  assert.match(capturedSummarizePrompt, /以后回答都用简洁要点/);
+  assert.match(capturedSummarizePrompt, /全局记忆/);
+});
+
+test("host_write_file to a sibling prefix path does not broadcast library_updated", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tb-sibling-prefix-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createStore(dir);
+  const bot = store.createSession({ title: "PrefixBot" });
+  const workspaceBase = path.join(dir, "workspaces");
+  const siblingDir = path.join(workspaceBase, `${bot.id}-sibling`);
+  fs.mkdirSync(siblingDir, { recursive: true });
+  const siblingFile = path.join(siblingDir, "note.txt");
+  const broadcasts: any[] = [];
+  let step = 0;
+
+  const res = await runTask({
+    sessionId: bot.id,
+    userText: "写文件",
+    deps: {
+      store,
+      enableBotTools: true,
+      broadcastGlobal: (ev: any) => broadcasts.push(ev),
+      config: {
+        sandboxMode: "full",
+        hostExecutionMode: "always",
+        writeRoots: [workspaceBase],
+        botWorkspaceBaseDir: workspaceBase,
+        settleMs: 0,
+        autoRoute: false,
+        autoMemoryExtract: false,
+        autoExperienceReflect: false,
+      },
+      emit: () => {},
+      executor: { async call() { return { exit_code: 0, stdout: "ok", stderr: "" }; } },
+      model: {
+        nextTurn: async () => {
+          step += 1;
+          if (step === 1) {
+            return {
+              text: "",
+              calls: [{ id: "w1", name: "host_write_file", args: { path: siblingFile, content: "hello" } }],
+              outputSteps: [{ type: "function_call", id: "w1", name: "host_write_file", arguments: { path: siblingFile, content: "hello" } }],
+            };
+          }
+          return { text: "完成", calls: [], outputSteps: [{ type: "model_output", text: "完成" }] };
+        },
+      },
+    },
+    control: createControl(),
+  });
+
+  assert.equal(res.status, "done");
+  assert.equal(
+    broadcasts.some((b) => b?.type === "library_updated"),
+    false,
+    `Sibling path ${siblingFile} must not trigger library_updated`
+  );
 });
