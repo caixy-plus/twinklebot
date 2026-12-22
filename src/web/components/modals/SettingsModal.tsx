@@ -1193,6 +1193,7 @@ const SettingsModalBody = memo(function SettingsModalBody({
     lanNodeOffline,
   } as any);
 
+  const accountEpoch = useStore((s) => s.accountEpoch);
   const relayStatus = useStore((s) => s.relayStatus);
   const relayInvite = useStore((s) => s.relayInvite);
   const [relayRevealToken, setRelayRevealToken] = useState(false);
@@ -1251,8 +1252,12 @@ const SettingsModalBody = memo(function SettingsModalBody({
   useEffect(() => {
     if (!settingsModal.open || activeTab !== "relay" || !showRelaySettingsCard) return;
     void refreshRelayStatus({ reveal: relayRevealToken }).catch(() => {});
+  }, [settingsModal.open, activeTab, showRelaySettingsCard, relayRevealToken, accountEpoch]);
+
+  useEffect(() => {
+    if (!settingsModal.open || activeTab !== "relay" || !showRelaySettingsCard) return;
     void fetchRelayInvite().catch(() => {});
-  }, [settingsModal.open, activeTab, showRelaySettingsCard, relayRevealToken]);
+  }, [settingsModal.open, activeTab, showRelaySettingsCard, accountEpoch]);
 
   const copyRelayText = async (text: string) => {
     const clean = String(text || "").trim();

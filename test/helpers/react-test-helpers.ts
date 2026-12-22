@@ -84,6 +84,7 @@ export interface SsrTestModule {
   selectSession: (sessionId: string) => Promise<void>;
   reloadWorkspaceForActiveAccount: (epoch?: number) => Promise<void>;
   disconnectRealtimeTransport: () => void;
+  connectGlobalSse: (epoch: number) => void;
   clearNetworkMonitorTimers: () => void;
   renderEmptyState: () => void;
   switchAccount: (accountId: string, opts?: any) => Promise<void>;

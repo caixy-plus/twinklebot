@@ -14,7 +14,7 @@ import {
   openVaultItemInSettings,
   showToast,
 } from "../../services/actions.js";
-import { apiFetch, apiUrl } from "../../services/api-client.js";
+import { apiFetch, apiUrl, isActiveBackendFileUrl } from "../../services/api-client.js";
 import { useI18n } from "../../services/i18n.js";
 import { useStore } from "../../state/store.js";
 import {
@@ -294,9 +294,17 @@ function AsyncSvgAttachment({ name, url }: { name: string; url: string }) {
   const { t } = useI18n();
   const [svgText, setSvgText] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const canFetchSvg = isActiveBackendFileUrl(url);
 
   useEffect(() => {
+    if (!canFetchSvg) {
+      setFailed(true);
+      setSvgText(null);
+      return;
+    }
     let cancelled = false;
+    setFailed(false);
+    setSvgText(null);
     apiFetch(url)
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error("fetch failed"))))
       .then((txt) => {
@@ -308,7 +316,7 @@ function AsyncSvgAttachment({ name, url }: { name: string; url: string }) {
     return () => {
       cancelled = true;
     };
-  }, [url]);
+  }, [url, canFetchSvg]);
 
   if (failed) {
     return <img className="msg-inline-img" src={url} alt={name} loading="lazy" />;
@@ -484,7 +492,7 @@ function ProseSegment({ text }: { text: string }) {
         return;
       }
       if (dedupKey) seenImageUrls.add(dedupKey);
-      if (/\.svg$/i.test(attName)) {
+      if (/\.svg$/i.test(attName) && isActiveBackendFileUrl(attUrl)) {
         flushMediaBatch(`pre-svg-${idx}`);
         rendered.push(<AsyncSvgAttachment key={`svg-${idx}`} name={attName} url={attUrl} />);
       } else {

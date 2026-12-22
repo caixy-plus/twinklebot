@@ -154,6 +154,7 @@ function resetSettingsDataCaches() {
   inflightBillingRefresh = null;
   lastDisplaysFetchedAt = 0;
   inflightDisplaysRefresh = null;
+  deferredSettingsTasks.clear();
   invalidateLocalUpdateMetadataCache();
 }
 
@@ -895,8 +896,10 @@ export async function selectSession(sessionId: string) {
   const opts = runtimeRefs.nextSelectOpts || {};
   runtimeRefs.nextSelectOpts = null;
   const sBefore = getState();
+  const beforeRenderedSeqs = new Set(sBefore.renderedSeqs);
   const wasSameSession = sBefore.activeSessionId === sessionId;
   const isSilentReconnectSync = Boolean(opts.preserveScrollIfUnpinned && wasSameSession);
+  const beforeStreamItems = isSilentReconnectSync ? new Set(sBefore.streamItems) : null;
   const prevUnread =
     Number(sBefore.sessions.find((s) => s.id === sessionId)?.unreadCount) || 0;
 
@@ -925,11 +928,13 @@ export async function selectSession(sessionId: string) {
   const events: any[] = Array.isArray(data.events) ? data.events : [];
   const liveProgress = getState();
   const newestHistorySeq = events.reduce((max, event) => Math.max(max, Number(event?.seq) || 0), 0);
-  // A delivery can reach the live stream after the server snapshots chat history.
-  const newerFileDeliveries = liveProgress.streamItems.filter(item =>
-    item.kind === "message" && item.fileDeliveryId && (item.seq ?? 0) > newestHistorySeq &&
-    (!isSilentReconnectSync || !sBefore.streamItems.includes(item))
-  );
+  // Live events can arrive after the server snapshots chat history.
+  const newerLiveItems = liveProgress.streamItems.filter((item) => {
+    const itemSeq = "seq" in item && typeof item.seq === "number" ? item.seq : 0;
+    if (!Number.isFinite(itemSeq) || itemSeq <= newestHistorySeq) return false;
+    if (!isSilentReconnectSync) return true;
+    return !beforeStreamItems!.has(item) && !beforeRenderedSeqs.has(itemSeq);
+  });
   const preserveNewerProgress = liveProgress.taskProgressSeq > newestHistorySeq &&
     (liveProgress.liveTaskList !== null || events.some((event) => event?.type === "task_progress"));
   const nextQueuedCount = Math.max(0, Number(data.queueLength) || 0);
@@ -974,13 +979,15 @@ export async function selectSession(sessionId: string) {
   let canSkipRebuild = false;
   let appendableNewEvents: any[] | null = null;
   if (isSilentReconnectSync) {
+    const isInFlightNewerSeq = (seq: number) =>
+      seq > newestHistorySeq && !beforeRenderedSeqs.has(seq);
     const allHaveSeq = events.every((ev) => ev && ev.seq !== undefined);
     if (events.length === 0 && sMid.streamItems.length === 0 && sMid.renderedSeqs.size === 0) {
       canSkipRebuild = true;
     } else if (events.length > 0 && allHaveSeq) {
       const serverSeqSet = new Set(events.map((ev) => ev.seq));
-      const allRenderedStillPresent = Array.from(sMid.renderedSeqs).every((seq) =>
-        serverSeqSet.has(seq)
+      const allRenderedStillPresent = Array.from(sMid.renderedSeqs).every(
+        (seq) => serverSeqSet.has(seq) || isInFlightNewerSeq(Number(seq))
       );
       if (allRenderedStillPresent) {
         const missing = events.filter((ev) => !sMid.renderedSeqs.has(ev.seq));
@@ -992,6 +999,10 @@ export async function selectSession(sessionId: string) {
             appendableNewEvents = missing;
           }
         }
+      }
+    } else if (events.length === 0 && sMid.renderedSeqs.size > 0) {
+      if (Array.from(sMid.renderedSeqs).every((seq) => isInFlightNewerSeq(Number(seq)))) {
+        canSkipRebuild = true;
       }
     }
   }
@@ -1105,10 +1116,10 @@ export async function selectSession(sessionId: string) {
       }
       working = reduceSessionEvent(working, ev, { replay: true, resolveApiUrl: apiUrl }).next;
     });
-    for (const item of newerFileDeliveries) {
-      if (item.kind === "message" && item.seq !== undefined) working.renderedSeqs.add(item.seq);
+    for (const item of newerLiveItems) {
+      if ("seq" in item && typeof item.seq === "number") working.renderedSeqs.add(item.seq);
     }
-    working.streamItems = [...working.streamItems, ...newerFileDeliveries];
+    working.streamItems = [...working.streamItems, ...newerLiveItems];
     if (!isSessionCurrentlyBusy(effectiveSessionStatus)) {
       working = {
         ...working,
@@ -2313,6 +2324,9 @@ export async function loadProviderBillingSummary(opts: { force?: boolean } = {})
       billingCacheEpoch = reqEpoch;
       lastBillingFetchedAt = Date.now();
       runWhenSettingsScrollIdle("provider-billing", () => {
+        if (reqEpoch !== getState().accountEpoch || fetchSeq !== runtimeRefs.providerBillingFetchSeq) {
+          return;
+        }
         setState({ providerBilling: data });
       });
       return data;
@@ -2498,6 +2512,9 @@ export async function refreshUsageAndHealth(opts: { force?: boolean } = {}) {
         lastGlobalUsageFetchedAt = Date.now();
       }
       runWhenSettingsScrollIdle("usage-view", () => {
+        if (reqEpoch !== getState().accountEpoch || fetchSeq !== runtimeRefs.usageFetchSeq) {
+          return;
+        }
         setState((prev) => ({
           ...(isSessionScope
             ? {
@@ -3450,6 +3467,11 @@ export async function switchAccount(accountId: string, opts: any = {}) {
     uploadingAttachments: [],
     sessionLoading: false,
     diagnostics: null,
+    relayStatus: null,
+    relayInvite: null,
+    providerBilling: null,
+    lastGlobalUsagePayload: null,
+    lastSessionUsagePayloads: {},
     onlineCloudHosts: [],
     selectedCloudHostId: null,
   });

@@ -143,8 +143,10 @@ export function handleRealtimePayload(payload: any) {
   }
 
   if (payload.type === "billing_updated") {
+    const reqEpoch = getState().accountEpoch;
     if (payload.summary && typeof payload.summary === "object") {
       runWhenSettingsScrollIdle("provider-billing", () => {
+        if (reqEpoch !== getState().accountEpoch) return;
         setState({ providerBilling: payload.summary });
       });
     } else {
@@ -491,8 +493,12 @@ export function connectGlobalSse(epoch = getState().accountEpoch) {
   }
   if (runtimeRefs.eventSource) {
     try {
+      runtimeRefs.eventSource.onopen = null;
+      runtimeRefs.eventSource.onmessage = null;
+      runtimeRefs.eventSource.onerror = null;
       runtimeRefs.eventSource.close();
     } catch {}
+    runtimeRefs.eventSource = null;
   }
   let sseUrl = apiUrl("/api/events");
   if (cur.activeAuthToken) {
@@ -526,9 +532,13 @@ export function connectGlobalSse(epoch = getState().accountEpoch) {
       clearTimeout(runtimeRefs.sseConnectTimeoutTimer);
       runtimeRefs.sseConnectTimeoutTimer = null;
     }
-    if (epoch !== getState().accountEpoch) {
+    if (epoch !== getState().accountEpoch || runtimeRefs.eventSource !== es) {
       es.close();
       return;
+    }
+    if (runtimeRefs.wsReconnectTimer) {
+      clearTimeout(runtimeRefs.wsReconnectTimer);
+      runtimeRefs.wsReconnectTimer = null;
     }
     const curNetStatus = getState().networkHealth?.status;
     const wasDisrupted =
@@ -547,21 +557,21 @@ export function connectGlobalSse(epoch = getState().accountEpoch) {
     }
   };
   es.onmessage = (msg) => {
-    if (epoch !== getState().accountEpoch) return;
+    if (epoch !== getState().accountEpoch || runtimeRefs.eventSource !== es) return;
     try {
       handleRealtimePayload(JSON.parse(msg.data));
     } catch {}
   };
   es.onerror = () => {
-    if (runtimeRefs.sseConnectTimeoutTimer) {
-      clearTimeout(runtimeRefs.sseConnectTimeoutTimer);
-      runtimeRefs.sseConnectTimeoutTimer = null;
-    }
-    if (epoch !== getState().accountEpoch) {
+    if (epoch !== getState().accountEpoch || runtimeRefs.eventSource !== es) {
       try {
         es.close();
       } catch {}
       return;
+    }
+    if (runtimeRefs.sseConnectTimeoutTimer) {
+      clearTimeout(runtimeRefs.sseConnectTimeoutTimer);
+      runtimeRefs.sseConnectTimeoutTimer = null;
     }
     if (!sseOpened) {
       try {
@@ -676,9 +686,13 @@ export function connectRealtimeTransport() {
         clearTimeout(runtimeRefs.wsConnectTimeoutTimer);
         runtimeRefs.wsConnectTimeoutTimer = null;
       }
-      if (epoch !== getState().accountEpoch) {
+      if (epoch !== getState().accountEpoch || runtimeRefs.wsSocket !== ws) {
         ws.close();
         return;
+      }
+      if (runtimeRefs.wsReconnectTimer) {
+        clearTimeout(runtimeRefs.wsReconnectTimer);
+        runtimeRefs.wsReconnectTimer = null;
       }
       const curNetStatus = getState().networkHealth?.status;
       const wasDisrupted =
@@ -748,21 +762,22 @@ export function connectRealtimeTransport() {
     };
 
     ws.onerror = () => {
+      if (epoch !== getState().accountEpoch || runtimeRefs.wsSocket !== ws) return;
       if (runtimeRefs.wsConnectTimeoutTimer) {
         clearTimeout(runtimeRefs.wsConnectTimeoutTimer);
         runtimeRefs.wsConnectTimeoutTimer = null;
       }
-      if (!openedOnce && epoch === getState().accountEpoch && !runtimeRefs.eventSource) {
+      if (!openedOnce && !runtimeRefs.eventSource) {
         connectGlobalSse(epoch);
       }
     };
 
     ws.onclose = () => {
+      if (epoch !== getState().accountEpoch || runtimeRefs.wsSocket !== ws) return;
       if (runtimeRefs.wsConnectTimeoutTimer) {
         clearTimeout(runtimeRefs.wsConnectTimeoutTimer);
         runtimeRefs.wsConnectTimeoutTimer = null;
       }
-      if (epoch !== getState().accountEpoch) return;
       clearHeartbeatTimers();
       runtimeRefs.wsSocket = null;
       if (!runtimeRefs.eventSource) {

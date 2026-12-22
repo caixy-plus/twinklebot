@@ -169,7 +169,7 @@ export function useMobileViewport(chatStageRef: RefObject<HTMLElement | null>) {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    initKeyboardViewportSync({
+    const disposeKeyboardViewportSync = initKeyboardViewportSync({
       onKeyboardOpen: () => {
         scrollChatStreamToBottom({ guardMs: 320 });
       },
@@ -466,6 +466,7 @@ export function useMobileViewport(chatStageRef: RefObject<HTMLElement | null>) {
     });
 
     return () => {
+      disposeKeyboardViewportSync?.();
       chatStage?.removeEventListener("touchstart", handleTouchStart);
       chatStage?.removeEventListener("touchmove", handleTouchMove);
       chatStage?.removeEventListener("touchend", handleTouchEnd);

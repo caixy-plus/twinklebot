@@ -24,6 +24,35 @@ export function isSafeMarkdownUrl(rawUrl = "") {
 }
 
 /**
+ * Checks whether a URL is safe to use as an `<img src="...">` / `attachment_image` target.
+ * Allows `http:`, `https:`, relative paths (excluding protocol-relative `//`, `/\`, `\\`,
+ * or backslashes before `?`/`#`), and base64 raster `data:image/(png|jpeg|jpg|webp|gif);base64,`
+ * URLs. Rejects `javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`, `file:`,
+ * `blob:`, and unknown schemes.
+ */
+export function isSafeMarkdownImageUrl(rawUrl = ""): boolean {
+  const cleaned = String(rawUrl || "")
+    .trim()
+    .replace(/[\u0000-\u001F\u007F-\u009F\s]+/g, "");
+  if (!cleaned) return false;
+  if (cleaned.startsWith("//") || cleaned.startsWith("/\\") || cleaned.startsWith("\\\\")) {
+    return false;
+  }
+  if (/^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(cleaned)) return true;
+  if (/^(?:javascript|vbscript|data|file|blob):/i.test(cleaned)) return false;
+  const pathPart = cleaned.split(/[?#]/, 1)[0];
+  if (pathPart.includes("\\")) return false;
+  if (cleaned.startsWith("/")) return true;
+  if (/^https?:\/\//i.test(cleaned)) return true;
+  const firstSlash = cleaned.indexOf("/");
+  const firstColon = cleaned.indexOf(":");
+  if (firstColon !== -1 && (firstSlash === -1 || firstColon < firstSlash)) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Extracts a safe decoded POSIX/host path from a `file:///...` link.
  */
 export function parseLocalFileUrl(rawUrl = "") {
@@ -133,9 +162,7 @@ function attachmentPathKey(path: string): string {
   return "path:" + normalized.replace(/^\/?([a-z]):(?=\/)/i, (_, drive: string) => `${drive.toUpperCase()}:`);
 }
 
-function attachmentBlockKey(line: string): string | undefined {
-  if (!/^!?\[/.test(line.trim())) return;
-  const [block] = parseMarkdownBlocks(line);
+function attachmentKeyForBlock(block: any): string | undefined {
   if (block?.type === "attachment_file") {
     return attachmentPathKey(block.path);
   }
@@ -151,10 +178,30 @@ function attachmentBlockKey(line: string): string | undefined {
     }
     return `url:${block.url}`;
   }
+  return undefined;
+}
+
+function attachmentBlockKeys(markdown: string): string[] {
+  const keys: string[] = [];
+  for (const block of parseMarkdownBlocks(markdown)) {
+    const key = attachmentKeyForBlock(block);
+    if (key) keys.push(key);
+  }
+  return keys;
+}
+
+function attachmentBlockKey(line: string): string | undefined {
+  if (!/^!?\[/.test(line.trim())) return;
+  return attachmentBlockKeys(line)[0];
 }
 
 export function omitDeliveredAttachments(text: string, deliveries: string[]): string {
-  const keys = new Set(deliveries.map(attachmentBlockKey).filter(Boolean));
+  const keys = new Set<string>();
+  for (const delivery of deliveries) {
+    for (const key of attachmentBlockKeys(delivery)) {
+      keys.add(key);
+    }
+  }
   if (!keys.size) return text;
 
   let removed = false;
@@ -162,7 +209,8 @@ export function omitDeliveredAttachments(text: string, deliveries: string[]): st
     if (segment.type === "fence") return segment.raw;
     if (segment.type === "raw_markup") return segment.code;
     return String(segment.text).split("\n").filter(line => {
-      if (!keys.has(attachmentBlockKey(line))) return true;
+      const key = attachmentBlockKey(line);
+      if (!key || !keys.has(key)) return true;
       removed = true;
       return false;
     }).join("\n");
@@ -254,13 +302,16 @@ export function parseMarkdownBlocks(rawText = "", locale: "zh-CN" | "en" = "zh-C
     // 3. Image attachment (`[图片附件: ...](url)` or `![alt](url)`)
     const imgMatch = trimmed.match(IMG_ATTACH_RE) || trimmed.match(MD_IMG_RE);
     if (imgMatch) {
-      blocks.push({
-        type: "attachment_image",
-        name: (imgMatch[1] || (isEn ? "AI Generated Image" : "AI 生成图片")).trim(),
-        url: imgMatch[2].trim(),
-      });
-      i += 1;
-      continue;
+      const candidateUrl = imgMatch[2].trim();
+      if (isSafeMarkdownImageUrl(candidateUrl)) {
+        blocks.push({
+          type: "attachment_image",
+          name: (imgMatch[1] || (isEn ? "AI Generated Image" : "AI 生成图片")).trim(),
+          url: candidateUrl,
+        });
+        i += 1;
+        continue;
+      }
     }
 
     // 4. File attachment (`[文件附件: name · 路径: path]` or standalone `[name](file:///...)`)

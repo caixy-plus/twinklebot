@@ -61,11 +61,78 @@ function isHtmlContentType(res: Response | any): boolean {
   return ct.includes("text/html") || ct.includes("application/xhtml");
 }
 
+function getFallbackOrigin(): string {
+  if (
+    typeof window !== "undefined" &&
+    window.location?.origin &&
+    window.location.origin !== "null"
+  ) {
+    return window.location.origin;
+  }
+  return "http://127.0.0.1:3230";
+}
+
+function getActiveBackendTarget(s = getState()): { origin: string; basePath: string } | null {
+  const fallbackOrigin = getFallbackOrigin();
+  if (!s.activeBaseUrl) {
+    return { origin: fallbackOrigin, basePath: "" };
+  }
+  try {
+    const cleanBase = normalizeBaseUrl(s.activeBaseUrl);
+    if (!cleanBase) return null;
+    const baseUrl = new URL(cleanBase, fallbackOrigin);
+    if (baseUrl.protocol !== "http:" && baseUrl.protocol !== "https:") return null;
+    const basePath =
+      baseUrl.pathname && baseUrl.pathname !== "/"
+        ? baseUrl.pathname.replace(/\/+$/, "")
+        : "";
+    return { origin: baseUrl.origin, basePath };
+  } catch {
+    return null;
+  }
+}
+
+export function isActiveBackendUrl(urlOrPath: string, s = getState()): boolean {
+  const raw = String(urlOrPath || "").trim();
+  if (!raw || /^(?:blob:|data:|javascript:|vbscript:|file:)/i.test(raw)) return false;
+  const target = getActiveBackendTarget(s);
+  if (!target) return false;
+  try {
+    const reqUrl = new URL(raw, getFallbackOrigin());
+    if (reqUrl.protocol !== "http:" && reqUrl.protocol !== "https:") return false;
+    if (reqUrl.origin !== target.origin) return false;
+    if (
+      target.basePath &&
+      reqUrl.pathname !== target.basePath &&
+      !reqUrl.pathname.startsWith(`${target.basePath}/`)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isActiveBackendFileUrl(urlOrPath: string, s = getState()): boolean {
+  if (!isActiveBackendUrl(urlOrPath, s)) return false;
+  const target = getActiveBackendTarget(s);
+  if (!target) return false;
+  try {
+    const reqUrl = new URL(String(urlOrPath || "").trim(), getFallbackOrigin());
+    const relPath = target.basePath
+      ? reqUrl.pathname.slice(target.basePath.length)
+      : reqUrl.pathname;
+    return relPath === "/api/workspace/file" || relPath.startsWith("/api/screens/");
+  } catch {
+    return false;
+  }
+}
+
 export function apiUrl(pathOrUrl = ""): string {
   const s = getState();
   const raw = String(pathOrUrl || "").trim();
-  const fallbackOrigin =
-    typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3230";
+  const fallbackOrigin = getFallbackOrigin();
   if (!raw) return s.activeBaseUrl || "";
   if (/^(?:blob:|data:)/i.test(raw)) {
     return raw;
@@ -142,9 +209,6 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
     ...fetchOptions
   } = options || {};
   const headers: Record<string, string> = { ...(fetchOptions.headers || {}) };
-  if (!localOnly && s.activeAuthToken && !headers.Authorization) {
-    headers.Authorization = `Bearer ${s.activeAuthToken}`;
-  }
 
   const accMeta = getActiveAccountMeta(s);
   const accountType = accMeta.type;
@@ -159,6 +223,15 @@ export async function apiFetch(url: string, options: any = {}): Promise<Response
     requestUrl = new URL(url, location.origin).href;
     fetchOptions.mode = "same-origin";
     fetchOptions.redirect = "error";
+  }
+  if (
+    !localOnly &&
+    s.activeAuthToken &&
+    !headers.Authorization &&
+    !headers.authorization &&
+    isActiveBackendUrl(requestUrl, s)
+  ) {
+    headers.Authorization = `Bearer ${s.activeAuthToken}`;
   }
   const isLanNode = accountType === "lan";
   const isRemote = isRemoteAccountType(accountType);

@@ -259,10 +259,19 @@ export function attachMobileGestures() {
   }
 }
 
-export function initKeyboardViewportSync({ onKeyboardOpen }: any = {}) {
+export function initKeyboardViewportSync({ onKeyboardOpen }: any = {}): () => void {
   const vv = typeof window !== "undefined" ? window.visualViewport : null;
-  if (!vv) return;
+  if (!vv) return () => {};
   let prevHeight = vv.height;
+  let disposed = false;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const schedule = (fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timers.delete(id);
+      if (!disposed) fn();
+    }, ms);
+    timers.add(id);
+  };
   const resetWindowScroll = () => {
     if (!isMobileViewport()) return;
     if (window.scrollX !== 0 || window.scrollY !== 0) {
@@ -276,6 +285,7 @@ export function initKeyboardViewportSync({ onKeyboardOpen }: any = {}) {
     }
   };
   const syncHeight = () => {
+    if (disposed) return;
     const shell = el("app-shell");
     if (!shell || !isMobileViewport()) {
       if (shell) {
@@ -299,14 +309,15 @@ export function initKeyboardViewportSync({ onKeyboardOpen }: any = {}) {
     syncMobileChatBottomMetrics();
     if (shrank || offsetShifted) {
       requestAnimationFrame(() => {
+        if (disposed) return;
         resetWindowScroll();
         onKeyboardOpen?.();
       });
-      setTimeout(() => {
+      schedule(() => {
         resetWindowScroll();
         if (shrank) onKeyboardOpen?.();
       }, 60);
-      setTimeout(() => {
+      schedule(() => {
         resetWindowScroll();
         if (shrank) onKeyboardOpen?.();
       }, 180);
@@ -314,30 +325,50 @@ export function initKeyboardViewportSync({ onKeyboardOpen }: any = {}) {
   };
   const handleOrientationSync = () => {
     if (!isMobileViewport()) return;
-    requestAnimationFrame(syncHeight);
-    setTimeout(syncHeight, 80);
-    setTimeout(syncHeight, 260);
+    requestAnimationFrame(() => {
+      if (!disposed) syncHeight();
+    });
+    schedule(syncHeight, 80);
+    schedule(syncHeight, 260);
+  };
+  const handleFocusIn = () => {
+    if (!isMobileViewport()) return;
+    requestAnimationFrame(() => {
+      if (!disposed) syncHeight();
+    });
+    schedule(syncHeight, 80);
+  };
+  const handleFocusOut = () => {
+    if (!isMobileViewport()) return;
+    schedule(syncHeight, 80);
+    schedule(syncHeight, 240);
+  };
+  const blockPinchZoom = (e: Event) => {
+    if (!isMobileViewport()) return;
+    e.preventDefault();
   };
   vv.addEventListener("resize", syncHeight);
   vv.addEventListener("scroll", syncHeight);
   window.addEventListener("resize", syncHeight);
   window.addEventListener("orientationchange", handleOrientationSync);
   window.addEventListener("scroll", resetWindowScroll, { passive: true });
-  document.addEventListener("focusin", () => {
-    if (!isMobileViewport()) return;
-    requestAnimationFrame(syncHeight);
-    setTimeout(syncHeight, 80);
-  });
-  document.addEventListener("focusout", () => {
-    if (!isMobileViewport()) return;
-    setTimeout(syncHeight, 80);
-    setTimeout(syncHeight, 240);
-  });
-  const blockPinchZoom = (e: Event) => {
-    if (!isMobileViewport()) return;
-    e.preventDefault();
-  };
+  document.addEventListener("focusin", handleFocusIn);
+  document.addEventListener("focusout", handleFocusOut);
   document.addEventListener("gesturestart", blockPinchZoom, { passive: false });
   document.addEventListener("gesturechange", blockPinchZoom, { passive: false });
   syncHeight();
+  return () => {
+    disposed = true;
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
+    vv.removeEventListener("resize", syncHeight);
+    vv.removeEventListener("scroll", syncHeight);
+    window.removeEventListener("resize", syncHeight);
+    window.removeEventListener("orientationchange", handleOrientationSync);
+    window.removeEventListener("scroll", resetWindowScroll);
+    document.removeEventListener("focusin", handleFocusIn);
+    document.removeEventListener("focusout", handleFocusOut);
+    document.removeEventListener("gesturestart", blockPinchZoom);
+    document.removeEventListener("gesturechange", blockPinchZoom);
+  };
 }

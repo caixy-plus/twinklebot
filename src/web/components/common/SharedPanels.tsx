@@ -326,7 +326,7 @@ export function LibraryItemsPanel({
       openLocalFile(item.path, { reveal: false });
     } else if (item.url) {
       const dlUrl = item.url.includes("?") ? `${item.url}&download=1` : `${item.url}?download=1`;
-      window.open(apiUrl(dlUrl), "_blank");
+      window.open(apiUrl(dlUrl), "_blank", "noopener,noreferrer");
     }
   };
 
