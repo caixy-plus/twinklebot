@@ -93,8 +93,9 @@ export function useChatScrollPin(
     };
 
     const updateScrollIndicator = () => {
-      const trackHeight = indicator?.clientHeight ?? 0;
-      if (!indicator || trackHeight === 0) return;
+      if (!indicator || !isMobileViewport()) return;
+      const trackHeight = indicator.clientHeight;
+      if (trackHeight === 0) return;
       const { clientHeight, scrollHeight, scrollTop } = streamEl;
       const scrollRange = scrollHeight - clientHeight;
       if (scrollRange <= 0) {
@@ -172,8 +173,11 @@ export function useChatScrollPin(
       observer = new ResizeObserver(() => {
         syncMobileChatBottomMetrics();
         if (getState().autoScrollPinned) {
-          markProgrammaticScroll(140);
-          streamEl.scrollTop = streamEl.scrollHeight;
+          const maxScrollTop = Math.max(0, streamEl.scrollHeight - streamEl.clientHeight);
+          if (maxScrollTop > 0 && Math.abs(streamEl.scrollTop - maxScrollTop) > 1) {
+            markProgrammaticScroll(140);
+            streamEl.scrollTop = maxScrollTop;
+          }
         }
       });
       observer.observe(streamEl);

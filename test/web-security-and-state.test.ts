@@ -520,3 +520,161 @@ test("zh-CN and en-US i18n strings replace legacy node/节点 jargon with accoun
     );
   }
 });
+
+test("computeDesktopResponsivePanePatch batches breakpoint crossings and skips same-band resizes", () => {
+  assert.deepEqual(
+    ssr.computeDesktopResponsivePanePatch({
+      width: 680,
+      prevWidth: 1200,
+      currentInspectorOpen: true,
+      currentSidebarCompact: false,
+      preferredInspectorOpen: true,
+      preferredSidebarCompact: false,
+    }),
+    { inspectorOpen: false, sidebarCompact: true }
+  );
+
+  assert.equal(
+    ssr.computeDesktopResponsivePanePatch({
+      width: 1050,
+      prevWidth: 1100,
+      currentInspectorOpen: true,
+      currentSidebarCompact: false,
+      preferredInspectorOpen: true,
+      preferredSidebarCompact: false,
+    }),
+    null
+  );
+  assert.equal(
+    ssr.computeDesktopResponsivePanePatch({
+      width: 960,
+      prevWidth: 1050,
+      currentInspectorOpen: true,
+      currentSidebarCompact: false,
+      preferredInspectorOpen: true,
+      preferredSidebarCompact: false,
+    }),
+    null
+  );
+  assert.equal(
+    ssr.computeDesktopResponsivePanePatch({
+      width: 800,
+      prevWidth: 880,
+      currentInspectorOpen: false,
+      currentSidebarCompact: false,
+      preferredInspectorOpen: true,
+      preferredSidebarCompact: false,
+    }),
+    null
+  );
+
+  assert.deepEqual(
+    ssr.computeDesktopResponsivePanePatch({
+      width: 1280,
+      prevWidth: 680,
+      currentInspectorOpen: false,
+      currentSidebarCompact: true,
+      preferredInspectorOpen: true,
+      preferredSidebarCompact: false,
+    }),
+    { inspectorOpen: true, sidebarCompact: false }
+  );
+});
+
+test("initKeyboardViewportSync avoids redundant desktop style mutations and cleans up after mobile->desktop transition", async (t) => {
+  const mobileUi: any = await import(MOBILE_UI_URL);
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+
+  const makeTarget = () => {
+    const map = new Map<string, Set<Function>>();
+    return {
+      addEventListener(type: string, fn: Function) {
+        if (!map.has(type)) map.set(type, new Set());
+        map.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: Function) {
+        map.get(type)?.delete(fn);
+      },
+      emit(type: string) {
+        for (const fn of map.get(type) || []) fn();
+      },
+    };
+  };
+
+  let removeCalls = 0;
+  let setCalls = 0;
+  let mobileMode = false;
+  const shell = {
+    style: { height: "" },
+    dataset: {} as Record<string, string>,
+    classList: {
+      remove() {},
+      toggle() {},
+    },
+  };
+  const vv = Object.assign(makeTarget(), { height: 800, width: 1280, offsetTop: 0 });
+  const win: any = Object.assign(makeTarget(), {
+    visualViewport: vv,
+    twinklebotDesktop: { isElectron: true },
+    Capacitor: { isNativePlatform: () => mobileMode },
+    innerWidth: 1280,
+    innerHeight: 800,
+    scrollX: 0,
+    scrollY: 0,
+    scrollTo() {},
+  });
+  const doc = Object.assign(makeTarget(), {
+    getElementById(id: string) {
+      return id === "app-shell" ? shell : null;
+    },
+    querySelector() {
+      return null;
+    },
+    documentElement: {
+      dataset: { electron: "true" },
+      scrollTop: 0,
+      style: {
+        removeProperty() {
+          removeCalls += 1;
+        },
+        setProperty() {
+          setCalls += 1;
+        },
+      },
+    },
+    body: { scrollTop: 0 },
+  });
+
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+  t.after(() => {
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+  });
+
+  const dispose = mobileUi.initKeyboardViewportSync({ onKeyboardOpen() {} });
+  win.emit("resize");
+  win.emit("resize");
+  vv.emit("resize");
+  assert.equal(removeCalls, 0);
+  assert.equal(setCalls, 0);
+
+  // Switch to non-Electron mobile viewport, apply metrics once, then transition back to desktop
+  win.twinklebotDesktop = undefined;
+  doc.documentElement.dataset.electron = "false";
+  mobileMode = true;
+  win.emit("resize");
+  assert.equal(setCalls, 1);
+
+  mobileMode = false;
+  win.twinklebotDesktop = { isElectron: true };
+  doc.documentElement.dataset.electron = "true";
+  win.emit("resize");
+  assert.equal(removeCalls, 1);
+
+  win.emit("resize");
+  assert.equal(removeCalls, 1);
+
+  dispose();
+});

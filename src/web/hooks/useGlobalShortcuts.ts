@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { isMobileViewport } from "../mobile-ui.js";
+import { prefersReducedMotion } from "../motion-spring.js";
 import {
   applyThemePreference,
   closeAllPopovers,
@@ -25,6 +26,87 @@ import {
 
 export const DESKTOP_INSPECTOR_COLLAPSE_W = 920;
 export const DESKTOP_SIDEBAR_COMPACT_W = 720;
+
+const PANE_TRANSITION_MS = 240;
+const WINDOW_RESIZE_IDLE_MS = 160;
+let paneTransitionTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelPaneTransition(): void {
+  if (paneTransitionTimer !== null) {
+    clearTimeout(paneTransitionTimer);
+    paneTransitionTimer = null;
+  }
+  if (typeof document !== "undefined") {
+    document.getElementById("app-shell")?.classList.remove("is-pane-animating");
+  }
+}
+
+function triggerPaneTransition(): void {
+  if (typeof document === "undefined" || prefersReducedMotion()) return;
+  const shell = document.getElementById("app-shell");
+  if (!shell) return;
+  if (
+    shell.classList.contains("is-resizing") ||
+    shell.classList.contains("is-window-resizing")
+  ) {
+    return;
+  }
+  shell.classList.add("is-pane-animating");
+  if (paneTransitionTimer !== null) {
+    clearTimeout(paneTransitionTimer);
+  }
+  paneTransitionTimer = setTimeout(() => {
+    paneTransitionTimer = null;
+    document.getElementById("app-shell")?.classList.remove("is-pane-animating");
+  }, PANE_TRANSITION_MS);
+}
+
+export function computeDesktopResponsivePanePatch(input: {
+  width: number;
+  prevWidth: number | null;
+  currentInspectorOpen: boolean;
+  currentSidebarCompact: boolean;
+  preferredInspectorOpen: boolean;
+  preferredSidebarCompact: boolean;
+}): Partial<{ inspectorOpen: boolean; sidebarCompact: boolean }> | null {
+  const {
+    width,
+    prevWidth,
+    currentInspectorOpen,
+    currentSidebarCompact,
+    preferredInspectorOpen,
+    preferredSidebarCompact,
+  } = input;
+  const patch: Partial<{ inspectorOpen: boolean; sidebarCompact: boolean }> = {};
+
+  if (prevWidth === null) {
+    if (width < DESKTOP_INSPECTOR_COLLAPSE_W && currentInspectorOpen !== false) {
+      patch.inspectorOpen = false;
+    }
+    if (width < DESKTOP_SIDEBAR_COMPACT_W && currentSidebarCompact !== true) {
+      patch.sidebarCompact = true;
+    }
+    return Object.keys(patch).length > 0 ? patch : null;
+  }
+
+  if (prevWidth >= DESKTOP_INSPECTOR_COLLAPSE_W && width < DESKTOP_INSPECTOR_COLLAPSE_W) {
+    if (currentInspectorOpen !== false) patch.inspectorOpen = false;
+  } else if (prevWidth < DESKTOP_INSPECTOR_COLLAPSE_W && width >= DESKTOP_INSPECTOR_COLLAPSE_W) {
+    if (currentInspectorOpen !== preferredInspectorOpen) {
+      patch.inspectorOpen = preferredInspectorOpen;
+    }
+  }
+
+  if (prevWidth >= DESKTOP_SIDEBAR_COMPACT_W && width < DESKTOP_SIDEBAR_COMPACT_W) {
+    if (currentSidebarCompact !== true) patch.sidebarCompact = true;
+  } else if (prevWidth < DESKTOP_SIDEBAR_COMPACT_W && width >= DESKTOP_SIDEBAR_COMPACT_W) {
+    if (currentSidebarCompact !== preferredSidebarCompact) {
+      patch.sidebarCompact = preferredSidebarCompact;
+    }
+  }
+
+  return Object.keys(patch).length > 0 ? patch : null;
+}
 
 export interface ShortcutKeyEventLike {
   key: string;
@@ -179,6 +261,7 @@ export function handleGlobalShortcutKeyDown(
       window.innerWidth < DESKTOP_INSPECTOR_COLLAPSE_W &&
       s.inspectorOpen
     ) {
+      triggerPaneTransition();
       setState({ inspectorOpen: false });
     }
     return true;
@@ -194,6 +277,7 @@ export function useGlobalShortcuts() {
 
   const toggleCompactSidebar = useCallback(() => {
     const next = !getState().sidebarCompact;
+    triggerPaneTransition();
     setState({ sidebarCompact: next });
     if (typeof window !== "undefined" && window.innerWidth >= DESKTOP_SIDEBAR_COMPACT_W) {
       preferredSidebarCompactRef.current = next;
@@ -202,7 +286,10 @@ export function useGlobalShortcuts() {
   }, []);
 
   const setInspectorOpen = useCallback((open: boolean) => {
-    setState({ inspectorOpen: open });
+    if (getState().inspectorOpen !== open) {
+      triggerPaneTransition();
+      setState({ inspectorOpen: open });
+    }
     if (typeof window !== "undefined" && window.innerWidth >= DESKTOP_INSPECTOR_COLLAPSE_W) {
       preferredInspectorOpenRef.current = open;
       writeUiPrefs({ inspectorOpen: open });
@@ -216,40 +303,62 @@ export function useGlobalShortcuts() {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
+    let windowResizeTimer: ReturnType<typeof setTimeout> | null = null;
+    let resizeRafId: number | null = null;
+
     const syncDesktopResponsivePanes = () => {
       if (isMobileViewport()) return;
       const w = window.innerWidth;
       const prev = lastDesktopWidthRef.current;
       lastDesktopWidthRef.current = w;
-
-      if (prev === null) {
-        if (w < DESKTOP_INSPECTOR_COLLAPSE_W) {
-          setState({ inspectorOpen: false });
-        }
-        if (w < DESKTOP_SIDEBAR_COMPACT_W) {
-          setState({ sidebarCompact: true });
-        }
-        return;
-      }
-
-      if (prev >= DESKTOP_INSPECTOR_COLLAPSE_W && w < DESKTOP_INSPECTOR_COLLAPSE_W) {
-        setState({ inspectorOpen: false });
-      } else if (prev < DESKTOP_INSPECTOR_COLLAPSE_W && w >= DESKTOP_INSPECTOR_COLLAPSE_W) {
-        setState({ inspectorOpen: preferredInspectorOpenRef.current });
-      }
-
-      if (prev >= DESKTOP_SIDEBAR_COMPACT_W && w < DESKTOP_SIDEBAR_COMPACT_W) {
-        setState({ sidebarCompact: true });
-      } else if (prev < DESKTOP_SIDEBAR_COMPACT_W && w >= DESKTOP_SIDEBAR_COMPACT_W) {
-        setState({ sidebarCompact: preferredSidebarCompactRef.current });
+      const s = getState();
+      const patch = computeDesktopResponsivePanePatch({
+        width: w,
+        prevWidth: prev,
+        currentInspectorOpen: s.inspectorOpen,
+        currentSidebarCompact: s.sidebarCompact,
+        preferredInspectorOpen: preferredInspectorOpenRef.current,
+        preferredSidebarCompact: preferredSidebarCompactRef.current,
+      });
+      if (patch) {
+        setState(patch);
       }
     };
 
     syncDesktopResponsivePanes();
 
-    const handleResize = () => {
+    const flushResizeWork = () => {
       syncDesktopResponsivePanes();
       syncBotScreenLandscapeState();
+    };
+
+    const handleResize = () => {
+      cancelPaneTransition();
+      const shell =
+        typeof document !== "undefined" ? document.getElementById("app-shell") : null;
+      if (shell && !shell.classList.contains("is-window-resizing")) {
+        shell.classList.add("is-window-resizing");
+      }
+      if (windowResizeTimer !== null) {
+        clearTimeout(windowResizeTimer);
+      }
+      windowResizeTimer = setTimeout(() => {
+        windowResizeTimer = null;
+        if (typeof document !== "undefined") {
+          document.getElementById("app-shell")?.classList.remove("is-window-resizing");
+        }
+      }, WINDOW_RESIZE_IDLE_MS);
+
+      if (typeof requestAnimationFrame === "function") {
+        if (resizeRafId === null) {
+          resizeRafId = requestAnimationFrame(() => {
+            resizeRafId = null;
+            flushResizeWork();
+          });
+        }
+      } else {
+        flushResizeWork();
+      }
     };
 
     const handlePreviewResizeMessage = (event: MessageEvent) => {
@@ -345,6 +454,18 @@ export function useGlobalShortcuts() {
     document.addEventListener("keydown", handleDocumentKeyDown);
 
     return () => {
+      if (resizeRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(resizeRafId);
+        resizeRafId = null;
+      }
+      if (windowResizeTimer !== null) {
+        clearTimeout(windowResizeTimer);
+        windowResizeTimer = null;
+      }
+      cancelPaneTransition();
+      if (typeof document !== "undefined") {
+        document.getElementById("app-shell")?.classList.remove("is-window-resizing");
+      }
       window.removeEventListener("resize", handleResize);
       window.removeEventListener("orientationchange", syncBotScreenLandscapeState);
       window.removeEventListener("message", handlePreviewResizeMessage);

@@ -47,7 +47,10 @@ import {
   resolveVaultDeepLinkTransition,
   revealVaultSecretForEditor,
 } from "./components/modals/SettingsModal.js";
-import { handleGlobalShortcutKeyDown } from "./hooks/useGlobalShortcuts.js";
+import {
+  computeDesktopResponsivePanePatch,
+  handleGlobalShortcutKeyDown,
+} from "./hooks/useGlobalShortcuts.js";
 import { tokenizeInlineMarkdown } from "./markdown-utils.js";
 import {
   apiFetch,
@@ -105,6 +108,7 @@ export {
   applySessionRedactedUI,
   clearNetworkMonitorTimers,
   clearStagingVaultItems,
+  computeDesktopResponsivePanePatch,
   computeReconnectDelayMs,
   connectGlobalSse,
   connectRealtimeTransport,

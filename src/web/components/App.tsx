@@ -1,4 +1,10 @@
-import { useEffect, useRef, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { useGlobalShortcuts } from "../hooks/useGlobalShortcuts.js";
 import { useMobileViewport } from "../hooks/useMobileViewport.js";
 import { isMobileViewport } from "../mobile-ui.js";
@@ -16,6 +22,26 @@ import { SecondaryModals } from "./modals/SecondaryModals.js";
 import { SettingsModal } from "./modals/SettingsModal.js";
 import { SkillsStoreModal } from "./modals/SkillsStoreModal.js";
 import { LeftSidebar, SidebarContextMenu } from "./sidebar/LeftSidebar.js";
+
+const MemoLeftSidebar = memo(LeftSidebar);
+const MemoChatStage = memo(ChatStage);
+const MemoRightInspector = memo(RightInspector);
+const MemoAppOverlays = memo(function AppOverlays() {
+  return (
+    <>
+      <SidebarContextMenu />
+      <BotComputerOverlay />
+      <SecondaryModals />
+      <SkillsStoreModal />
+      <SettingsModal />
+      <ConfirmDialog />
+      <AccountDisconnectedGate />
+      <OnboardingOverlay />
+      <MobileSheets />
+      <Toast />
+    </>
+  );
+});
 
 export function App() {
   const sidebarCompact = useStore((s) => s.sidebarCompact);
@@ -70,10 +96,11 @@ export function App() {
     bootstrapApp().catch(() => {});
   }, []);
 
-  const startPaneResize = (isLeft: boolean) => (e: ReactMouseEvent<HTMLDivElement>) => {
+  const beginPaneResize = useCallback((isLeft: boolean, e: ReactMouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     const shell = appShellRef.current;
     const splitterEl = e.currentTarget;
+    shell?.classList.remove("is-pane-animating");
     shell?.classList.add("is-resizing");
     splitterEl.classList.add("is-dragging");
     let lastWidth = 0;
@@ -102,7 +129,21 @@ export function App() {
 
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-  };
+  }, []);
+
+  const startLeftResize = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => beginPaneResize(true, e),
+    [beginPaneResize]
+  );
+
+  const startRightResize = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => beginPaneResize(false, e),
+    [beginPaneResize]
+  );
+
+  const handleCloseInspector = useCallback(() => {
+    setInspectorOpen(false);
+  }, [setInspectorOpen]);
 
   return (
     <div
@@ -115,31 +156,22 @@ export function App() {
       data-mobile-view={mobileView}
       data-accent-color={accentColor || "black"}
     >
-      <LeftSidebar
+      <MemoLeftSidebar
         onToggleCompact={toggleCompactSidebar}
-        onStartLeftResize={startPaneResize(true)}
+        onStartLeftResize={startLeftResize}
       />
 
-      <ChatStage
+      <MemoChatStage
         chatStageRef={chatStageRef}
         onToggleInspector={toggleInspector}
       />
 
-      <RightInspector
-        onCloseInspector={() => setInspectorOpen(false)}
-        onStartRightResize={startPaneResize(false)}
+      <MemoRightInspector
+        onCloseInspector={handleCloseInspector}
+        onStartRightResize={startRightResize}
       />
 
-      <SidebarContextMenu />
-      <BotComputerOverlay />
-      <SecondaryModals />
-      <SkillsStoreModal />
-      <SettingsModal />
-      <ConfirmDialog />
-      <AccountDisconnectedGate />
-      <OnboardingOverlay />
-      <MobileSheets />
-      <Toast />
+      <MemoAppOverlays />
     </div>
   );
 }

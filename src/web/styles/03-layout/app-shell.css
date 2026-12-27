@@ -10,7 +10,7 @@
   background: var(--bg-stage);
 }
 
-.app-shell:not(.is-resizing) {
+.app-shell.is-pane-animating:not(.is-resizing):not(.is-window-resizing) {
   transition: grid-template-columns 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -63,7 +63,14 @@
     width: min(316px, calc(100vw - 86px));
     z-index: 45;
     box-shadow: -14px 0 40px rgba(0, 0, 0, 0.36);
-    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  }
+
+  .app-shell.is-pane-animating:not(.is-resizing):not(.is-window-resizing) .inspector-right {
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, visibility 0s linear 0s;
+  }
+
+  .app-shell.is-pane-animating:not(.is-resizing):not(.is-window-resizing)[data-inspector-open="false"] .inspector-right {
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, visibility 0s linear 0.18s;
   }
 
   .app-shell[data-inspector-open="false"] .inspector-right {

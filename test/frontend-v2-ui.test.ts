@@ -364,3 +364,36 @@ test("no visible native <select>, native alert/confirm/prompt, or unguarded HTML
   assert.ok(desktopImportantCount <= 10, `desktop !important budget exceeded: ${desktopImportantCount}`);
   assert.ok(mobileImportantCount <= 55, `mobile !important budget exceeded: ${mobileImportantCount}`);
 });
+
+test("desktop pane transitions are opt-in and suppressed during window resize, with memoized top-level panes", () => {
+  assert.equal(
+    /\.app-shell:not\(\.is-resizing\)\s*\{[^}]*transition:\s*grid-template-columns/.test(styleCss),
+    false,
+    ".app-shell must not run grid-template-columns transition unconditionally on window resize"
+  );
+  assert.match(
+    styleCss,
+    /\.app-shell\.is-pane-animating:not\(\.is-resizing\):not\(\.is-window-resizing\)\s*\{[^}]*transition:\s*grid-template-columns/
+  );
+  assert.match(
+    styleCss,
+    /@media\s*\(max-width:\s*919px\)\s*\{[\s\S]*?\.app-shell\.is-pane-animating:not\(\.is-resizing\):not\(\.is-window-resizing\)\s+\.inspector-right\s*\{[^}]*transition:\s*transform/
+  );
+  const narrowMediaStart = styleCss.indexOf("@media (max-width: 919px)");
+  assert.ok(narrowMediaStart >= 0, "narrow desktop @media (max-width: 919px) block must exist");
+  const narrowInspectorBlock =
+    styleCss.slice(narrowMediaStart).match(/\.inspector-right\s*\{[^}]*\}/)?.[0] || "";
+  assert.equal(
+    narrowInspectorBlock.includes("transition:"),
+    false,
+    "narrow-screen .inspector-right must not apply unconditional transform/opacity transition during resize"
+  );
+
+  const appTsx = fs.readFileSync(
+    path.join(PROJECT_ROOT, "src", "web", "components", "App.tsx"),
+    "utf8"
+  );
+  assert.ok(appTsx.includes("memo(LeftSidebar)"));
+  assert.ok(appTsx.includes("memo(ChatStage)"));
+  assert.ok(appTsx.includes("memo(RightInspector)"));
+});

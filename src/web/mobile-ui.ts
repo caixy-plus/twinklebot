@@ -22,17 +22,23 @@ export function isMobileViewport() {
 }
 
 const MOBILE_LIVE_BUBBLE_GAP = 10;
+let mobileChatMetricsApplied = false;
 
 export function syncMobileChatBottomMetrics() {
   if (typeof document === "undefined") return;
-  const chatStage = document.querySelector(".chat-stage") as HTMLElement | null;
-  if (!chatStage) return;
   if (!isMobileViewport()) {
-    chatStage.style.removeProperty("--mobile-composer-bottom");
-    chatStage.style.removeProperty("--mobile-live-bubble-reserve");
-    chatStage.style.removeProperty("--mobile-scroll-btn-height");
+    if (!mobileChatMetricsApplied) return;
+    const chatStage = document.querySelector(".chat-stage") as HTMLElement | null;
+    if (chatStage) {
+      chatStage.style.removeProperty("--mobile-composer-bottom");
+      chatStage.style.removeProperty("--mobile-live-bubble-reserve");
+      chatStage.style.removeProperty("--mobile-scroll-btn-height");
+    }
+    mobileChatMetricsApplied = false;
     return;
   }
+  const chatStage = document.querySelector(".chat-stage") as HTMLElement | null;
+  if (!chatStage) return;
   const liveBubble = el("live-working-bubble");
   const liveBubbleVisible = Boolean(
     liveBubble && !liveBubble.hidden && liveBubble.offsetHeight > 0
@@ -43,6 +49,7 @@ export function syncMobileChatBottomMetrics() {
   const nextLiveReserve = `${liveReserve}px`;
   if (chatStage.style.getPropertyValue("--mobile-live-bubble-reserve") !== nextLiveReserve) {
     chatStage.style.setProperty("--mobile-live-bubble-reserve", nextLiveReserve);
+    mobileChatMetricsApplied = true;
   }
   const composerWrap = el("composer-wrap");
   if (composerWrap && chatStage.clientHeight > 0 && composerWrap.offsetHeight > 0) {
@@ -53,6 +60,7 @@ export function syncMobileChatBottomMetrics() {
     const nextComposerBottom = `${baseComposerBottom + liveReserve}px`;
     if (chatStage.style.getPropertyValue("--mobile-composer-bottom") !== nextComposerBottom) {
       chatStage.style.setProperty("--mobile-composer-bottom", nextComposerBottom);
+      mobileChatMetricsApplied = true;
     }
   }
   const scrollBtn = el("scroll-bottom-btn");
@@ -61,6 +69,7 @@ export function syncMobileChatBottomMetrics() {
     const nextBtnHeight = `${btnHeight}px`;
     if (chatStage.style.getPropertyValue("--mobile-scroll-btn-height") !== nextBtnHeight) {
       chatStage.style.setProperty("--mobile-scroll-btn-height", nextBtnHeight);
+      mobileChatMetricsApplied = true;
     }
   }
 }
@@ -264,6 +273,7 @@ export function initKeyboardViewportSync({ onKeyboardOpen }: any = {}): () => vo
   if (!vv) return () => {};
   let prevHeight = vv.height;
   let disposed = false;
+  let mobileViewportApplied = false;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const schedule = (fn: () => void, ms: number) => {
     const id = setTimeout(() => {
@@ -286,16 +296,25 @@ export function initKeyboardViewportSync({ onKeyboardOpen }: any = {}): () => vo
   };
   const syncHeight = () => {
     if (disposed) return;
-    const shell = el("app-shell");
-    if (!shell || !isMobileViewport()) {
-      if (shell) {
-        shell.style.height = "";
-        shell.classList.remove("is-keyboard-open");
+    if (!isMobileViewport()) {
+      if (mobileViewportApplied) {
+        const shell = el("app-shell");
+        if (shell) {
+          shell.style.height = "";
+          shell.classList.remove("is-keyboard-open");
+        }
+        document.documentElement.style.removeProperty("--mobile-vv-height");
+        mobileViewportApplied = false;
       }
-      document.documentElement.style.removeProperty("--mobile-vv-height");
       prevHeight = vv.height;
       return;
     }
+    const shell = el("app-shell");
+    if (!shell) {
+      prevHeight = vv.height;
+      return;
+    }
+    mobileViewportApplied = true;
     const nextHeight = Math.round(vv.height);
     const nextWidth = Math.round(vv.width || window.innerWidth);
     const shrank = nextHeight < prevHeight - 60;

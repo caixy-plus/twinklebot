@@ -33,6 +33,14 @@ export interface SsrTestModule {
     [key: string]: any;
   };
   handleGlobalShortcutKeyDown: (e: any, actions: any) => boolean;
+  computeDesktopResponsivePanePatch: (input: {
+    width: number;
+    prevWidth: number | null;
+    currentInspectorOpen: boolean;
+    currentSidebarCompact: boolean;
+    preferredInspectorOpen: boolean;
+    preferredSidebarCompact: boolean;
+  }) => Partial<{ inspectorOpen: boolean; sidebarCompact: boolean }> | null;
   handleComposerEscapeKey: (e?: { preventDefault?: () => void; stopPropagation?: () => void }) => boolean;
   shouldSubmitComposerVaultOnEnter: (
     e: {
